@@ -1457,7 +1457,7 @@ export default class JamesSettings extends View {
                   .child(tr("set.title"))
               )
           )
-          .child(tipAbove("close-settings", "Esc", closeBtn, t))
+          .child(closeBtn.tooltip("Esc"))
       )
       .child(
         // Modal Body: Left Sidebar + Right Content
