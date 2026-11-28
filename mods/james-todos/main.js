@@ -448,9 +448,26 @@ export default class JamesTodos extends View {
   buildPrompt(todo) {
     const shortId = String(todo.id ?? "").slice(0, 8);
     const body = todo.note?.trim() ? `${todo.text}\n\n${todo.note.trim()}` : todo.text;
-    return this.agentCliReady
-      ? `${body}\n\n(Herdr To-do ID: ${shortId} — run \`james-todo done ${shortId}\` when completed. CLI guide: ${GUIDE_FILE})`
-      : body;
+    const activeSpace = spaces().find((s) => s.active);
+    const bucket = this.bucketOf(todo.id);
+    const targetSpaceId = bucket && bucket !== GLOBAL_KEY ? bucket : activeSpace?.id;
+    const proj = targetSpaceId
+      ? (shared("james.projects.v2")?.projects ?? []).find((p) => (p.spaceIds ?? []).includes(targetSpaceId)) ?? null
+      : null;
+    const parts = [body];
+    if (this.agentCliReady) {
+      parts.push(`(Herdr To-do ID: ${shortId} — run \`james-todo done ${shortId}\` when completed. CLI guide: ${GUIDE_FILE})`);
+    }
+    if (proj && (proj.instructions?.trim() || (proj.folders?.length ?? 0) > 0)) {
+      const linked = (proj.folders ?? [])
+        .map((f) => `${f.path}${f.role ? ` (${f.role})` : ""}`)
+        .join(", ");
+      parts.push(
+        `Project "${proj.name}" context: ${STORE_DIR}/projects/${proj.id}.md` +
+          (linked ? ` | Linked folders: ${linked}` : "")
+      );
+    }
+    return parts.join("\n\n");
   }
 
   copyPrompt(todo, cx) {
@@ -496,11 +513,14 @@ export default class JamesTodos extends View {
       allSpaces.find((s) => s.folder === bucket || s.id === bucket) ??
       allSpaces.find((s) => s.active) ??
       allSpaces[0];
+    const prompt = this.buildPrompt(todo);
+    const bin = (def.run?.[0] ?? "").split("/").pop();
+    const isAgy = bin === "agy";
     run("tab.new", {
       name: todo.text.slice(0, 28),
       space: targetSpace?.id,
-      argv: def.run,
-      task: this.buildPrompt(todo),
+      argv: isAgy ? [...def.run, "-i", prompt] : def.run,
+      ...(isAgy ? {} : { task: prompt }),
     });
     cx.notify();
   }
