@@ -136,6 +136,7 @@ func cmdQueueFile() string    { return filepath.Join(dataDir(), "cmd-queue.jsonl
 func guideFile() string       { return filepath.Join(dataDir(), "HERDR_AGENT.md") }
 func todosFile() string       { return filepath.Join(dataDir(), "todos.json") }
 func notesFile() string       { return filepath.Join(dataDir(), "notes.json") }
+func runbookFile() string     { return filepath.Join(dataDir(), "runbook.json") }
 func routinesFile() string    { return filepath.Join(dataDir(), "routines.json") }
 
 func ensureDirs() {
@@ -1044,9 +1045,78 @@ func saveTodos(m map[string][]TodoItem) {
 	_ = writeAtomic(todosFile(), append(b, '\n'))
 }
 
-func detectTodoBucket(general bool, space string) string {
+func findProjectForContext(projArg, spaceArg string) *Project {
+	doc := loadProjects()
+	if projArg != "" {
+		if idx := findProjectIdx(doc, projArg); idx >= 0 {
+			p := doc.Projects[idx]
+			return &p
+		}
+		return nil
+	}
+	st := loadState()
+	var targetSpace *SpaceInfo
+	if spaceArg != "" {
+		sid := resolveSpaceID(spaceArg)
+		for i := range st.Spaces {
+			if st.Spaces[i].ID == sid {
+				targetSpace = &st.Spaces[i]
+				break
+			}
+		}
+	} else {
+		for i := range st.Spaces {
+			if st.Spaces[i].Active {
+				targetSpace = &st.Spaces[i]
+				break
+			}
+		}
+	}
+	if targetSpace != nil {
+		for i := range doc.Projects {
+			for _, sid := range doc.Projects[i].SpaceIDs {
+				if sid == targetSpace.ID {
+					p := doc.Projects[i]
+					return &p
+				}
+			}
+		}
+		if targetSpace.Folder != "" {
+			nf := normPath(targetSpace.Folder)
+			for i := range doc.Projects {
+				for _, f := range doc.Projects[i].Folders {
+					fp := normPath(f.Path)
+					if fp != "" && (nf == fp || strings.HasPrefix(nf, fp+"/")) {
+						p := doc.Projects[i]
+						return &p
+					}
+				}
+			}
+		}
+	}
+	if spaceArg == "" {
+		if cwd, err := os.Getwd(); err == nil && cwd != "" {
+			nc := normPath(cwd)
+			for i := range doc.Projects {
+				for _, f := range doc.Projects[i].Folders {
+					fp := normPath(f.Path)
+					if fp != "" && (nc == fp || strings.HasPrefix(nc, fp+"/")) {
+						p := doc.Projects[i]
+						return &p
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func detectTodoBucket(general bool, space, projArg string) string {
 	if general {
 		return globalKey
+	}
+	if p := findProjectForContext(projArg, space); p != nil {
+		return p.ID
 	}
 	if space != "" {
 		abs, err := filepath.Abs(expandHome(space))
@@ -1135,7 +1205,7 @@ func runTodo(args []string) int {
 	rest := args[1:]
 
 	var general, all, pending, doneOnly, asJSON bool
-	var space, prio, note string
+	var space, projArg, prio, note string
 	prio = "medium"
 	var pos []string
 
@@ -1151,6 +1221,11 @@ func runTodo(args []string) int {
 			doneOnly = true
 		case "--json":
 			asJSON = true
+		case "-p", "--project":
+			if i+1 < len(rest) {
+				i++
+				projArg = rest[i]
+			}
 		case "-s", "--space":
 			if i+1 < len(rest) {
 				i++
@@ -1181,7 +1256,7 @@ func runTodo(args []string) int {
 			}
 			sort.Strings(buckets)
 		} else {
-			buckets = []string{detectTodoBucket(general, space)}
+			buckets = []string{detectTodoBucket(general, space, projArg)}
 		}
 		out := map[string][]TodoItem{}
 		for _, b := range buckets {
@@ -1241,7 +1316,7 @@ func runTodo(args []string) int {
 			prio = "medium"
 		}
 		data := loadTodos()
-		bucket := detectTodoBucket(general, space)
+		bucket := detectTodoBucket(general, space, projArg)
 		item := TodoItem{
 			ID:       randHex(4),
 			Text:     text,
@@ -1260,10 +1335,10 @@ func runTodo(args []string) int {
 		query := pos[0]
 		data := loadTodos()
 		var search []string
-		if general || space != "" {
-			search = []string{detectTodoBucket(general, space)}
+		if general || space != "" || projArg != "" {
+			search = []string{detectTodoBucket(general, space, projArg)}
 		} else {
-			b := detectTodoBucket(false, "")
+			b := detectTodoBucket(false, "", "")
 			search = append(search, b)
 			if b != globalKey {
 				search = append(search, globalKey)
@@ -1455,9 +1530,12 @@ func detectAiMemory() map[string]any {
 	return info
 }
 
-func resolveNoteBucket(general bool, spaceArg string) string {
+func resolveNoteBucket(general bool, spaceArg, projArg string) string {
 	if general {
 		return globalKey
+	}
+	if p := findProjectForContext(projArg, spaceArg); p != nil {
+		return p.ID
 	}
 	if spaceArg != "" {
 		st := loadState()
@@ -1480,18 +1558,24 @@ func resolveNoteBucket(general bool, spaceArg string) string {
 
 func runNote(args []string) int {
 	if len(args) == 0 {
-		return outErr("usage", "Usage: james-herdr note <list|get|set|append> [--general] [--space S] [text]")
+		return outErr("usage", "Usage: james-herdr note <list|get|set|append> [--general] [--project P] [--space S] [text]")
 	}
 	sub := args[0]
 	rest := args[1:]
 	general := false
 	spaceArg := ""
+	projArg := ""
 	var pos []string
 	for i := 0; i < len(rest); i++ {
 		switch rest[i] {
 		case "--general", "-g":
 			general = true
-		case "--space":
+		case "--project", "-p":
+			if i+1 < len(rest) {
+				i++
+				projArg = rest[i]
+			}
+		case "--space", "-s":
 			if i+1 < len(rest) {
 				i++
 				spaceArg = rest[i]
@@ -1529,12 +1613,12 @@ func runNote(args []string) int {
 		return 0
 
 	case "get":
-		bucket := resolveNoteBucket(general, spaceArg)
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
 		val := notes[bucket]
 		return outOK(map[string]any{"bucket": bucket, "content": val}, val)
 
 	case "set":
-		bucket := resolveNoteBucket(general, spaceArg)
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
 		text := strings.Join(pos, " ")
 		notes[bucket] = text
 		saveNotes(notes)
@@ -1542,9 +1626,9 @@ func runNote(args []string) int {
 
 	case "append":
 		if len(pos) == 0 {
-			return outErr("usage", "Usage: james-herdr note append [--general] [--space S] \"<text>\"")
+			return outErr("usage", "Usage: james-herdr note append [--general] [--project P] [--space S] \"<text>\"")
 		}
-		bucket := resolveNoteBucket(general, spaceArg)
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
 		cur := strings.TrimRight(notes[bucket], "\n")
 		add := strings.Join(pos, " ")
 		if cur != "" {
@@ -1838,7 +1922,7 @@ func runContext(args []string) int {
 	repos := scanGitRepos(dirs)
 
 	todos := loadTodos()
-	todoBucket := detectTodoBucket(false, "")
+	todoBucket := detectTodoBucket(false, spaceArg, projArg)
 	var pendingLocal, pendingGlobal []TodoItem
 	for _, it := range todos[todoBucket] {
 		if !it.Done {
@@ -1854,7 +1938,7 @@ func runContext(args []string) int {
 	}
 
 	notes := loadNotes()
-	noteBucket := resolveNoteBucket(false, spaceArg)
+	noteBucket := resolveNoteBucket(false, spaceArg, projArg)
 	mem := detectAiMemory()
 
 	payload := map[string]any{
@@ -1914,6 +1998,174 @@ func runContext(args []string) int {
 	return 0
 }
 
+type RunbookItem struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Cmd      string   `json:"cmd"`
+	Cmds     []string `json:"cmds,omitempty"`
+	Cwd      string   `json:"cwd,omitempty"`
+	Kind     string   `json:"kind,omitempty"`
+	SplitDir string   `json:"splitDir,omitempty"`
+	AgentKey *string  `json:"agentKey,omitempty"`
+}
+
+func loadRunbooks() map[string][]RunbookItem {
+	raw, err := os.ReadFile(runbookFile())
+	if err != nil {
+		return map[string][]RunbookItem{}
+	}
+	var m map[string][]RunbookItem
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return map[string][]RunbookItem{}
+	}
+	return m
+}
+
+func saveRunbooks(m map[string][]RunbookItem) {
+	b, _ := json.MarshalIndent(m, "", "  ")
+	_ = writeAtomic(runbookFile(), append(b, '\n'))
+}
+
+func runRunbook(args []string) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		return outErr("usage", "Usage: james-herdr runbook <list|add|rm> [--general] [--project P] [--space S] [--all]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	var general, all bool
+	var projArg, spaceArg, nameArg, cwdArg, kindArg string
+	kindArg = "shell"
+	var pos []string
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "-g", "--general":
+			general = true
+		case "-a", "--all":
+			all = true
+		case "-p", "--project":
+			if i+1 < len(rest) {
+				i++
+				projArg = rest[i]
+			}
+		case "-s", "--space":
+			if i+1 < len(rest) {
+				i++
+				spaceArg = rest[i]
+			}
+		case "--name":
+			if i+1 < len(rest) {
+				i++
+				nameArg = rest[i]
+			}
+		case "--cwd":
+			if i+1 < len(rest) {
+				i++
+				cwdArg = expandHome(rest[i])
+			}
+		case "--kind":
+			if i+1 < len(rest) {
+				i++
+				kindArg = rest[i]
+			}
+		default:
+			pos = append(pos, rest[i])
+		}
+	}
+	data := loadRunbooks()
+	bucket := resolveNoteBucket(general, spaceArg, projArg)
+	switch sub {
+	case "list", "ls":
+		if all {
+			if agentMode {
+				return outOK(data, "")
+			}
+			keys := make([]string, 0, len(data))
+			for k := range data {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				items := data[k]
+				if len(items) == 0 {
+					continue
+				}
+				fmt.Printf("== %s (%d) ==\n", k, len(items))
+				for _, it := range items {
+					fmt.Printf("  %-14s  %-6s  %s  ->  %s\n", it.ID, it.Kind, it.Name, it.Cmd)
+				}
+			}
+			return 0
+		}
+		items := data[bucket]
+		if items == nil {
+			items = []RunbookItem{}
+		}
+		if agentMode {
+			return outOK(map[string]any{"bucket": bucket, "items": items}, "")
+		}
+		if len(items) == 0 {
+			fmt.Println("(no custom runbook commands)")
+			return 0
+		}
+		for _, it := range items {
+			k := it.Kind
+			if k == "" {
+				k = "shell"
+			}
+			fmt.Printf("%-14s  %-6s  %s  ->  %s\n", it.ID, k, it.Name, it.Cmd)
+		}
+		return 0
+
+	case "add":
+		cmdText := strings.TrimSpace(strings.Join(pos, " "))
+		if cmdText == "" {
+			return outErr("validation", "Error: runbook command cannot be empty")
+		}
+		if kindArg != "agent" && kindArg != "shell" {
+			kindArg = "shell"
+		}
+		name := strings.TrimSpace(nameArg)
+		if name == "" {
+			fields := strings.Fields(cmdText)
+			if len(fields) > 0 {
+				name = fields[0]
+			}
+		}
+		item := RunbookItem{
+			ID:   fmt.Sprintf("%d-%s", time.Now().UnixMilli(), randHex(2)),
+			Name: name,
+			Cmd:  cmdText,
+			Cwd:  cwdArg,
+			Kind: kindArg,
+		}
+		data[bucket] = append(data[bucket], item)
+		saveRunbooks(data)
+		return outOK(map[string]any{"bucket": bucket, "item": item}, fmt.Sprintf("Added runbook command %s (%s) to %s.", item.Name, item.ID, bucket))
+
+	case "rm", "del", "delete":
+		if len(pos) < 1 {
+			return outErr("usage", "Usage: james-herdr runbook rm <id-or-name>")
+		}
+		q := strings.ToLower(strings.TrimSpace(pos[0]))
+		items := data[bucket]
+		idx := -1
+		for i, it := range items {
+			if strings.ToLower(it.ID) == q || strings.ToLower(it.Name) == q || strings.Contains(strings.ToLower(it.Name), q) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return outErr("not_found", fmt.Sprintf("Runbook command not found in %s: %s", bucket, pos[0]))
+		}
+		removed := items[idx]
+		data[bucket] = append(items[:idx], items[idx+1:]...)
+		saveRunbooks(data)
+		return outOK(map[string]any{"bucket": bucket, "removed": removed.ID}, fmt.Sprintf("Removed runbook command %s (%s).", removed.Name, removed.ID))
+	}
+	return outErr("unknown_command", fmt.Sprintf("Unknown runbook command: %s", sub))
+}
+
 func printHelp() {
 	fmt.Println(`james-herdr (jh) — Fast Go CLI for JamesHerdr workspace
 
@@ -1926,7 +2178,8 @@ Usage:
   james-herdr [--agent] project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status>
   james-herdr [--agent] space <list|current|new|select>
   james-herdr [--agent] agent <list|launch|send|focus>
-  james-herdr [--agent] note <list|get|set|append> [--general] [--space S] [text]
+  james-herdr [--agent] note <list|get|set|append> [--general] [--project P] [--space S] [text]
+  james-herdr [--agent] runbook <list|add|rm> [--general] [--project P] [--space S]
   james-herdr [--agent] routine <list|run|toggle> [id-or-name]
   james-herdr [--agent] memory <status|run|search|...>   (optional akitaonrails/ai-memory integration)
   james-herdr [--agent] config <get [key] | set <key> <value>>
@@ -1971,6 +2224,8 @@ func main() {
 		os.Exit(runAgent(rest))
 	case "note", "notes":
 		os.Exit(runNote(rest))
+	case "runbook", "runbooks":
+		os.Exit(runRunbook(rest))
 	case "routine", "routines":
 		os.Exit(runRoutine(rest))
 	case "memory", "mem":

@@ -1,4 +1,4 @@
-// Persistent Markdown Scratchpad / Notes mod with per-Space and General scopes.
+// Persistent Markdown Scratchpad / Notes mod with per-Project/Space and General scopes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Popup } from "gpui-base";
 import { spaces, panes, focused, theme, settings, shared, setShared, props } from "herdr";
@@ -35,14 +35,34 @@ function tipAbove(id, label, triggerEl, t, anchor = "bottom_center") {
     );
 }
 
+function findProject(space, folder) {
+  const projects = shared("james.projects.v2")?.projects ?? [];
+  if (space?.id) {
+    const bySpace = projects.find((p) => (p.spaceIds ?? []).includes(space.id));
+    if (bySpace) return bySpace;
+  }
+  if (folder) {
+    const norm = folder.replace(/\/+$/, "");
+    const byFolder = projects.find((p) =>
+      (p.folders ?? []).some((f) => {
+        const fp = (f.path ?? "").replace(/\/+$/, "");
+        return fp && (norm === fp || norm.startsWith(fp + "/"));
+      })
+    );
+    if (byFolder) return byFolder;
+  }
+  return null;
+}
+
 function activeSpaceInfo() {
   const space = spaces().find((s) => s.active);
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const folder = pane?.cwd || f?.cwd || space?.folder || "";
-  const scopeId = folder || space?.id || GLOBAL_KEY;
-  const label = space?.name || folder.split(/[\\/]/).pop() || "Space";
-  return { scopeId, label };
+  const proj = findProject(space, folder);
+  const scopeId = proj?.id || folder || space?.id || GLOBAL_KEY;
+  const label = proj?.name || space?.name || folder.split(/[\\/]/).pop() || "Space";
+  return { scopeId, label, proj, space, folder };
 }
 
 export default class JamesNotes extends View {
@@ -107,6 +127,30 @@ export default class JamesNotes extends View {
     return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   }
 
+  migrateLegacyIfNeeded(info) {
+    if (!info?.proj) return;
+    const data = this.getData();
+    const pid = info.proj.id;
+    const legacyKeys = new Set([
+      ...(info.proj.spaceIds ?? []),
+      ...(info.proj.folders ?? []).map((f) => f.path).filter(Boolean),
+      info.space?.id,
+      info.folder,
+    ].filter((k) => k && k !== pid && k !== GLOBAL_KEY));
+    let next = null;
+    for (const k of legacyKeys) {
+      if (!(k in data)) continue;
+      const val = (data[k] ?? "").trim();
+      if (!next) next = { ...data };
+      if (val) {
+        const cur = (next[pid] ?? "").trim();
+        next[pid] = cur ? `${cur}\n\n${val}` : data[k];
+      }
+      delete next[k];
+    }
+    if (next) setShared(STORE_KEY, next);
+  }
+
   currentBucket() {
     return this.tab === "general" ? GLOBAL_KEY : activeSpaceInfo().scopeId;
   }
@@ -130,6 +174,7 @@ export default class JamesNotes extends View {
   render() {
     const t = theme();
     const info = activeSpaceInfo();
+    this.migrateLegacyIfNeeded(info);
     const wantBucket = this.currentBucket();
     if (wantBucket !== this.loadedBucket) {
       this.switchBucket(wantBucket);
@@ -230,7 +275,7 @@ export default class JamesNotes extends View {
             .gap(6)
             .border_b(1)
             .border_color(t.border)
-            .child(tabBtn("space", tr("todos.space")))
+            .child(tabBtn("space", info.proj ? "Project" : tr("todos.space")))
             .child(tabBtn("general", tr("todos.general")))
         )
       )

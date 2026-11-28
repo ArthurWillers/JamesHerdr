@@ -149,18 +149,40 @@ function formatDoneAt(ts) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+function findProject(space, folder) {
+  const projects = shared("james.projects.v2")?.projects ?? [];
+  if (space?.id) {
+    const bySpace = projects.find((p) => (p.spaceIds ?? []).includes(space.id));
+    if (bySpace) return bySpace;
+  }
+  if (folder) {
+    const norm = folder.replace(/\/+$/, "");
+    const byFolder = projects.find((p) =>
+      (p.folders ?? []).some((f) => {
+        const fp = (f.path ?? "").replace(/\/+$/, "");
+        return fp && (norm === fp || norm.startsWith(fp + "/"));
+      })
+    );
+    if (byFolder) return byFolder;
+  }
+  return null;
+}
+
 function activeSpaceInfo() {
   const space = spaces().find((s) => s.active);
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const folder = space?.folder || pane?.cwd || f?.cwd || "";
-  const scopeId = folder || space?.id || GLOBAL_KEY;
-  const label = space?.name || folder.split(/[\\/]/).pop() || "Space";
-  return { space, scopeId, label };
+  const proj = findProject(space, folder);
+  const scopeId = proj?.id || folder || space?.id || GLOBAL_KEY;
+  const label = proj?.name || space?.name || folder.split(/[\\/]/).pop() || "Space";
+  return { space, scopeId, label, proj, folder };
 }
 
 function bucketLabel(bucketKey) {
   if (bucketKey === GLOBAL_KEY) return "General";
+  const proj = (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === bucketKey);
+  if (proj) return proj.name;
   const match = spaces().find((s) => s.folder === bucketKey || s.id === bucketKey);
   return match?.name || bucketKey.split(/[\\/]/).pop() || "Space";
 }
@@ -284,14 +306,22 @@ export default class JamesTodos extends View {
           if (raw !== this.lastDiskJson) {
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              this.lastDiskJson = raw;
-              setShared(STORE_KEY, parsed);
+              const migrated = this.migrateLegacyBuckets(parsed);
+              if (migrated.changed) {
+                this.saveAll(migrated.data);
+              } else {
+                this.lastDiskJson = raw;
+                setShared(STORE_KEY, parsed);
+              }
               spawnCx.notify();
             }
           }
         } else if (migrateIfMissing) {
           const existing = this.getData();
-          if (Object.keys(existing).length > 0) this.persistToDisk(existing);
+          if (Object.keys(existing).length > 0) {
+            const migrated = this.migrateLegacyBuckets(existing);
+            this.saveAll(migrated.data);
+          }
         }
       } catch {
         // ignore partial writes
@@ -312,6 +342,37 @@ export default class JamesTodos extends View {
       "-c",
       'mkdir -p "$JT_DIR" && printf "%s" "$JT_DATA" > "$JT_FILE.tmp" && mv "$JT_FILE.tmp" "$JT_FILE"',
     ]).catch(() => {});
+  }
+
+  migrateLegacyBuckets(data) {
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    if (!projects.length) return { data, changed: false };
+    let next = null;
+    for (const proj of projects) {
+      const pid = proj.id;
+      if (!pid) continue;
+      const legacyKeys = new Set([
+        ...(proj.spaceIds ?? []),
+        ...(proj.folders ?? []).map((f) => f.path).filter(Boolean),
+      ].filter((k) => k && k !== pid && k !== GLOBAL_KEY));
+      for (const k of legacyKeys) {
+        if (!(k in data)) continue;
+        if (!next) next = { ...data };
+        const existing = Array.isArray(next[pid]) ? next[pid] : [];
+        const seen = new Set(existing.map((x) => x.id));
+        const incoming = Array.isArray(next[k]) ? next[k] : [];
+        const merged = [...existing];
+        for (const item of incoming) {
+          if (item && !seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        next[pid] = merged;
+        delete next[k];
+      }
+    }
+    return next ? { data: next, changed: true } : { data, changed: false };
   }
 
   getData() {

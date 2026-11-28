@@ -57,7 +57,8 @@ Spaces can belong to a Project or live standalone (e.g. scratch `~` space withou
 - `james-herdr agent launch [--space <id>] [--cli <bin>] [--model <m>] [--prompt "..."] [--memory|--no-memory] [--central]` — launch an agent in Herdr
 - `james-herdr agent send <address-or-space> "<message>"` — send a message to a running agent
 - `james-herdr agent focus <address-or-space>` — focus a running agent pane
-- `james-herdr note <list|get|set|append> [--general] [--space <id>] [text]` — read/write Herdr Notes
+- `james-herdr note <list|get|set|append> [--general] [--project <p>] [--space <id>] [text]` — read/write Herdr Notes (scoped by Project by default)
+- `james-herdr runbook <list|add|rm> [--general] [--project <p>] [--space <id>]` — list, add, or remove custom Runbook commands (scoped by Project by default)
 - `james-herdr routine <list|run|toggle> [id-or-name]` — list, run, or toggle Herdr Routines
 - `james-herdr config get [key]` — inspect JamesHerdr settings
 - `james-herdr config set autoPrompt|useAiMemory true|false` — configure automatic prompt injection or optional `ai-memory` wrapping

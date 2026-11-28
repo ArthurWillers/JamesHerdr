@@ -64,6 +64,8 @@ export class Lists {
     this.lastNotesShared = "";
     this.lastRoutinesDisk = "";
     this.lastRoutinesShared = "";
+    this.lastRunbookDisk = "";
+    this.lastRunbookShared = "";
     this.pendingAttachProjId = null;
     this.pendingSpaceIdsBefore = null;
     this.pendingLaunchSpec = null;
@@ -321,6 +323,14 @@ export class Lists {
       this.lastRoutinesDisk = routinesStr;
     }
 
+    const runbookObj = shared("james-runbook.custom");
+    const runbookStr = runbookObj && typeof runbookObj === "object" && !Array.isArray(runbookObj) ? JSON.stringify(runbookObj, null, 2) : "";
+    const needRunbookWrite = Boolean(runbookStr) && runbookStr !== this.lastRunbookShared;
+    if (needRunbookWrite) {
+      this.lastRunbookShared = runbookStr;
+      this.lastRunbookDisk = runbookStr;
+    }
+
     cx.spawn(async (spawnCx) => {
       try {
         if (needStateWrite) {
@@ -350,11 +360,21 @@ export class Lists {
             routinesStr,
           ]);
         }
-        const [projRaw, cfgRaw, notesRaw, routinesRaw, queueRes] = await Promise.all([
+        if (needRunbookWrite) {
+          await exec("sh", [
+            "-c",
+            'mkdir -p "$1" && printf %s "$2" > "$1/runbook.json"',
+            "runbook",
+            dir,
+            runbookStr,
+          ]);
+        }
+        const [projRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, queueRes] = await Promise.all([
           readTextFile(`${dir}/projects.json`).catch(() => null),
           readTextFile(`${dir}/config.json`).catch(() => null),
           readTextFile(`${dir}/notes.json`).catch(() => null),
           readTextFile(`${dir}/routines.json`).catch(() => null),
+          readTextFile(`${dir}/runbook.json`).catch(() => null),
           exec("sh", [
             "-c",
             'q="$1/cmd-queue.jsonl"; [ -s "$q" ] || exit 0; tmp="$q.$$"; mv "$q" "$tmp" 2>/dev/null || exit 0; cat "$tmp"; rm -f "$tmp"',
@@ -391,6 +411,17 @@ export class Lists {
             if (Array.isArray(parsed)) {
               this.lastRoutinesShared = JSON.stringify(parsed, null, 2);
               setShared("james-routines.data", parsed);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (runbookRaw && runbookRaw.trim() !== this.lastRunbookDisk.trim()) {
+          this.lastRunbookDisk = runbookRaw;
+          try {
+            const parsed = JSON.parse(runbookRaw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              this.lastRunbookShared = JSON.stringify(parsed, null, 2);
+              setShared("james-runbook.custom", parsed);
               changed = true;
             }
           } catch {}
