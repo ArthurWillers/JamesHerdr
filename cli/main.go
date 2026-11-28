@@ -48,10 +48,68 @@ type SpaceInfo struct {
 	Machine *string `json:"machine"`
 }
 
+type AgentInfo struct {
+	Address string  `json:"address"`
+	Space   string  `json:"space"`
+	Name    string  `json:"name"`
+	Status  string  `json:"status"`
+	Cwd     string  `json:"cwd"`
+	Kind    string  `json:"kind,omitempty"`
+	Machine *string `json:"machine,omitempty"`
+}
+
 type StateDoc struct {
-	UpdatedAt  int64       `json:"updatedAt"`
-	AutoPrompt bool        `json:"autoPrompt"`
-	Spaces     []SpaceInfo `json:"spaces"`
+	UpdatedAt   int64       `json:"updatedAt"`
+	AutoPrompt  bool        `json:"autoPrompt"`
+	UseAiMemory bool        `json:"useAiMemory,omitempty"`
+	Spaces      []SpaceInfo `json:"spaces"`
+	Agents      []AgentInfo `json:"agents,omitempty"`
+}
+
+type RoutineItem struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Enabled         bool   `json:"enabled"`
+	Engine          string `json:"engine"`
+	Mode            string `json:"mode"`
+	Cmd             string `json:"cmd"`
+	ScheduleType    string `json:"scheduleType,omitempty"`
+	IntervalMinutes int    `json:"intervalMinutes,omitempty"`
+	DailyTime       string `json:"dailyTime,omitempty"`
+	SpaceID         string `json:"spaceId,omitempty"`
+	LastStatus      string `json:"lastStatus,omitempty"`
+	LastRunAt       int64  `json:"lastRunAt,omitempty"`
+	RunCount        int    `json:"runCount,omitempty"`
+}
+
+var agentMode bool
+
+func outOK(data any, human string) int {
+	if agentMode {
+		b, _ := json.Marshal(map[string]any{"ok": true, "data": data})
+		fmt.Println(string(b))
+		return 0
+	}
+	if human != "" {
+		fmt.Print(human)
+		if !strings.HasSuffix(human, "\n") {
+			fmt.Println()
+		}
+	}
+	return 0
+}
+
+func outErr(code, msg string) int {
+	if agentMode {
+		b, _ := json.Marshal(map[string]any{
+			"ok":    false,
+			"error": map[string]string{"code": code, "message": msg},
+		})
+		fmt.Println(string(b))
+		return 1
+	}
+	fmt.Fprintln(os.Stderr, msg)
+	return 1
 }
 
 type TodoItem struct {
@@ -77,6 +135,8 @@ func stateFile() string       { return filepath.Join(dataDir(), "state.json") }
 func cmdQueueFile() string    { return filepath.Join(dataDir(), "cmd-queue.jsonl") }
 func guideFile() string       { return filepath.Join(dataDir(), "HERDR_AGENT.md") }
 func todosFile() string       { return filepath.Join(dataDir(), "todos.json") }
+func notesFile() string       { return filepath.Join(dataDir(), "notes.json") }
+func routinesFile() string    { return filepath.Join(dataDir(), "routines.json") }
 
 func ensureDirs() {
 	_ = os.MkdirAll(projectsMDDir(), 0o755)
@@ -328,6 +388,41 @@ func inspectGitRepo(dir string) *gitRepoInfo {
 	return &gitRepoInfo{Root: root, Branch: branch, Dirty: dirty, Ahead: ahead, Behind: behind}
 }
 
+func scanGitRepos(dirs []string) []gitRepoInfo {
+	seenIn := map[string]bool{}
+	var uniq []string
+	for _, d := range dirs {
+		n := normPath(d)
+		if n == "" || seenIn[n] {
+			continue
+		}
+		if st, err := os.Stat(n); err == nil && st.IsDir() {
+			seenIn[n] = true
+			uniq = append(uniq, n)
+		}
+	}
+	results := make([]*gitRepoInfo, len(uniq))
+	var wg sync.WaitGroup
+	for i, d := range uniq {
+		wg.Add(1)
+		go func(idx int, dir string) {
+			defer wg.Done()
+			results[idx] = inspectGitRepo(dir)
+		}(i, d)
+	}
+	wg.Wait()
+	seenRoot := map[string]bool{}
+	var out []gitRepoInfo
+	for _, r := range results {
+		if r == nil || seenRoot[r.Root] {
+			continue
+		}
+		seenRoot[r.Root] = true
+		out = append(out, *r)
+	}
+	return out
+}
+
 func runGitScan(args []string) int {
 	autoScan := false
 	primary := ""
@@ -406,6 +501,9 @@ func runProject(args []string) int {
 
 	switch sub {
 	case "list", "ls":
+		if agentMode {
+			return outOK(doc.Projects, "")
+		}
 		asJSON := len(rest) > 0 && rest[0] == "--json"
 		if asJSON {
 			b, _ := json.MarshalIndent(doc.Projects, "", "  ")
@@ -489,13 +587,11 @@ func runProject(args []string) int {
 		}
 		doc.Projects = append(doc.Projects, p)
 		saveProjects(doc, true)
-		fmt.Printf("Created project %s: %s\n", pid, name)
-		return 0
+		return outOK(p, fmt.Sprintf("Created project %s: %s", pid, name))
 
 	case "detach-space":
 		if len(rest) < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr project detach-space <space>")
-			return 1
+			return outErr("usage", "Usage: james-herdr project detach-space <space>")
 		}
 		sid := resolveSpaceID(rest[0])
 		for i := range doc.Projects {
@@ -508,39 +604,43 @@ func runProject(args []string) int {
 			doc.Projects[i].SpaceIDs = kept
 		}
 		saveProjects(doc, true)
-		fmt.Printf("Detached space %s (now standalone)\n", sid)
-		return 0
+		return outOK(map[string]any{"spaceId": sid, "detached": true}, fmt.Sprintf("Detached space %s (now standalone)", sid))
 	}
 
-	if len(rest) < 1 {
-		fmt.Fprintln(os.Stderr, "Error: project ID or name required")
-		return 1
-	}
-	idx := findProjectIdx(doc, rest[0])
-	if idx < 0 {
-		fmt.Fprintf(os.Stderr, "Project not found: %s\n", rest[0])
-		return 1
+	var idx int
+	if sub == "status" && len(rest) == 0 {
+		st := loadState()
+		if cp := detectCurrentProject(doc, st, ""); cp != nil {
+			idx = findProjectIdx(doc, cp.ID)
+		} else {
+			return outErr("not_found", "No current project detected; pass a project ID or name.")
+		}
+	} else {
+		if len(rest) < 1 {
+			return outErr("usage", "Error: project ID or name required")
+		}
+		idx = findProjectIdx(doc, rest[0])
+		if idx < 0 {
+			return outErr("not_found", fmt.Sprintf("Project not found: %s", rest[0]))
+		}
 	}
 	p := &doc.Projects[idx]
 
 	switch sub {
 	case "rename":
 		if len(rest) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr project rename <project> <new-name>")
-			return 1
+			return outErr("usage", "Usage: james-herdr project rename <project> <new-name>")
 		}
 		p.Name = strings.TrimSpace(strings.Join(rest[1:], " "))
 		saveProjects(doc, true)
-		fmt.Printf("Renamed %s to %s\n", p.ID, p.Name)
-		return 0
+		return outOK(p, fmt.Sprintf("Renamed %s to %s", p.ID, p.Name))
 
 	case "rm":
 		id, name := p.ID, p.Name
 		doc.Projects = append(doc.Projects[:idx], doc.Projects[idx+1:]...)
 		saveProjects(doc, true)
 		_ = os.Remove(filepath.Join(projectsMDDir(), id+".md"))
-		fmt.Printf("Removed project %s (%s)\n", id, name)
-		return 0
+		return outOK(map[string]any{"id": id, "name": name, "removed": true}, fmt.Sprintf("Removed project %s (%s)", id, name))
 
 	case "instructions":
 		var text, file string
@@ -558,20 +658,17 @@ func runProject(args []string) int {
 		if file != "" {
 			b, err := os.ReadFile(expandHome(file))
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
+				return outErr("read_failed", err.Error())
 			}
 			text = string(b)
 		}
 		p.Instructions = strings.TrimSpace(text)
 		saveProjects(doc, true)
-		fmt.Printf("Updated instructions for %s\n", p.Name)
-		return 0
+		return outOK(map[string]any{"id": p.ID, "name": p.Name, "instructions": p.Instructions}, fmt.Sprintf("Updated instructions for %s", p.Name))
 
 	case "add-folder":
 		if len(rest) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr project add-folder <project> <path> [--label L] [--role R]")
-			return 1
+			return outErr("usage", "Usage: james-herdr project add-folder <project> <path> [--label L] [--role R]")
 		}
 		pathArg := rest[1]
 		var label, role string
@@ -599,13 +696,11 @@ func runProject(args []string) int {
 			p.Folders = append(p.Folders, Folder{Path: pathArg, Label: label, Role: role})
 			saveProjects(doc, true)
 		}
-		fmt.Printf("Added folder %s to %s\n", pathArg, p.Name)
-		return 0
+		return outOK(p, fmt.Sprintf("Added folder %s to %s", pathArg, p.Name))
 
 	case "rm-folder":
 		if len(rest) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr project rm-folder <project> <path-or-label>")
-			return 1
+			return outErr("usage", "Usage: james-herdr project rm-folder <project> <path-or-label>")
 		}
 		q := strings.ToLower(strings.TrimSpace(rest[1]))
 		before := len(p.Folders)
@@ -617,13 +712,11 @@ func runProject(args []string) int {
 		}
 		p.Folders = kept
 		saveProjects(doc, true)
-		fmt.Printf("Removed %d folder(s) from %s\n", before-len(kept), p.Name)
-		return 0
+		return outOK(map[string]any{"id": p.ID, "removed": before - len(kept)}, fmt.Sprintf("Removed %d folder(s) from %s", before-len(kept), p.Name))
 
 	case "attach-space":
 		if len(rest) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr project attach-space <project> <space>")
-			return 1
+			return outErr("usage", "Usage: james-herdr project attach-space <project> <space>")
 		}
 		sid := resolveSpaceID(rest[1])
 		for i := range doc.Projects {
@@ -637,27 +730,42 @@ func runProject(args []string) int {
 		}
 		doc.Projects[idx].SpaceIDs = append(doc.Projects[idx].SpaceIDs, sid)
 		saveProjects(doc, true)
-		fmt.Printf("Attached space %s to project %s\n", sid, doc.Projects[idx].Name)
-		return 0
+		return outOK(map[string]any{"projectId": doc.Projects[idx].ID, "spaceId": sid}, fmt.Sprintf("Attached space %s to project %s", sid, doc.Projects[idx].Name))
 
 	case "context":
 		saveProjects(doc, false)
-		fmt.Print(buildProjectMD(*p))
+		md := buildProjectMD(*p)
+		if agentMode {
+			return outOK(map[string]any{"project": p, "markdown": md, "path": filepath.Join(projectsMDDir(), p.ID+".md")}, "")
+		}
+		fmt.Print(md)
+		return 0
+
+	case "status":
+		var dirs []string
+		for _, f := range p.Folders {
+			dirs = append(dirs, expandHome(f.Path))
+		}
+		infos := scanGitRepos(dirs)
+		if agentMode {
+			return outOK(map[string]any{"project": p.Name, "id": p.ID, "repos": infos}, "")
+		}
+		fmt.Printf("Project: %s (%d repo(s))\n", p.Name, len(infos))
+		for _, r := range infos {
+			fmt.Printf("  %-35s  %s  dirty:%d  ahead:%d  behind:%d\n", r.Root, r.Branch, r.Dirty, r.Ahead, r.Behind)
+		}
 		return 0
 
 	case "sync-agents":
 		saveProjects(doc, false)
 		n, err := syncAgentFiles(*p)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
+			return outErr("sync_failed", err.Error())
 		}
-		fmt.Printf("%d\n", n)
-		return 0
+		return outOK(map[string]any{"updated": n}, fmt.Sprintf("%d", n))
 	}
 
-	fmt.Fprintf(os.Stderr, "Unknown project command: %s\n", sub)
-	return 1
+	return outErr("unknown_command", fmt.Sprintf("Unknown project command: %s", sub))
 }
 
 // ── Space / Agent / Config Commands ─────────────────────────────────────────
@@ -672,6 +780,9 @@ func runSpace(args []string) int {
 	switch sub {
 	case "list", "ls":
 		st := loadState()
+		if agentMode {
+			return outOK(st.Spaces, "")
+		}
 		if len(rest) > 0 && rest[0] == "--json" {
 			b, _ := json.MarshalIndent(st.Spaces, "", "  ")
 			fmt.Println(string(b))
@@ -696,6 +807,36 @@ func runSpace(args []string) int {
 			fmt.Printf("%s %s  %s %s  %s\n", mark, s.ID, s.Name, tag, s.Folder)
 		}
 		return 0
+
+	case "current":
+		st := loadState()
+		var cur *SpaceInfo
+		for i := range st.Spaces {
+			if st.Spaces[i].Active {
+				cur = &st.Spaces[i]
+				break
+			}
+		}
+		if cur == nil {
+			return outErr("no_active_space", "No active space found.")
+		}
+		doc := loadProjects()
+		var proj *Project
+		for i := range doc.Projects {
+			for _, sid := range doc.Projects[i].SpaceIDs {
+				if sid == cur.ID {
+					proj = &doc.Projects[i]
+					break
+				}
+			}
+		}
+		var projSummary any
+		pName := "[standalone]"
+		if proj != nil {
+			projSummary = map[string]any{"id": proj.ID, "name": proj.Name}
+			pName = "[" + proj.Name + "]"
+		}
+		return outOK(map[string]any{"space": cur, "project": projSummary}, fmt.Sprintf("%s  %s %s  %s", cur.ID, cur.Name, pName, cur.Folder))
 
 	case "new":
 		payload := map[string]any{"action": "space.new"}
@@ -724,57 +865,137 @@ func runSpace(args []string) int {
 			}
 		}
 		enqueueCmd(payload)
-		fmt.Println("Queued new space creation in Herdr.")
-		return 0
+		return outOK(payload, "Queued new space creation in Herdr.")
 
 	case "select":
 		if len(rest) < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr space select <space>")
-			return 1
+			return outErr("usage", "Usage: james-herdr space select <space>")
 		}
 		sid := resolveSpaceID(rest[0])
 		enqueueCmd(map[string]any{"action": "space.select", "spaceId": sid})
-		fmt.Printf("Queued focus on space %s.\n", sid)
-		return 0
+		return outOK(map[string]any{"spaceId": sid, "queued": true}, fmt.Sprintf("Queued focus on space %s.", sid))
 	}
-	return 1
+	return outErr("unknown_command", fmt.Sprintf("Unknown space command: %s", sub))
+}
+
+func resolveAgentAddr(needle string) string {
+	st := loadState()
+	q := strings.ToLower(strings.TrimSpace(needle))
+	for _, a := range st.Agents {
+		if strings.ToLower(a.Address) == q || strings.ToLower(a.Name) == q || strings.ToLower(a.Space) == q {
+			return a.Address
+		}
+	}
+	sid := resolveSpaceID(needle)
+	for _, a := range st.Agents {
+		if a.Space == sid {
+			return a.Address
+		}
+	}
+	for _, a := range st.Agents {
+		if strings.Contains(strings.ToLower(a.Name), q) || strings.HasPrefix(strings.ToLower(a.Address), q) {
+			return a.Address
+		}
+	}
+	return needle
 }
 
 func runAgent(args []string) int {
-	if len(args) == 0 || args[0] != "launch" {
-		fmt.Println("Usage: james-herdr agent launch [--space S] [--prompt P] [--central]")
-		return 1
+	if len(args) == 0 {
+		return outErr("usage", "Usage: james-herdr agent <list|launch|send|focus>")
 	}
-	payload := map[string]any{"action": "agent.launch", "central": false}
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "--central":
-			payload["central"] = true
-		case "--space":
-			if i+1 < len(args) {
-				i++
-				payload["spaceId"] = resolveSpaceID(args[i])
-			}
-		case "--prompt":
-			if i+1 < len(args) {
-				i++
-				payload["prompt"] = args[i]
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "list", "ls":
+		st := loadState()
+		if agentMode {
+			return outOK(st.Agents, "")
+		}
+		if len(rest) > 0 && rest[0] == "--json" {
+			b, _ := json.MarshalIndent(st.Agents, "", "  ")
+			fmt.Println(string(b))
+			return 0
+		}
+		if len(st.Agents) == 0 {
+			fmt.Println("(no running agents)")
+			return 0
+		}
+		for _, a := range st.Agents {
+			fmt.Printf("%-14s  %-10s  %-22s  %s\n", a.Address, a.Status, a.Name, a.Cwd)
+		}
+		return 0
+
+	case "launch":
+		payload := map[string]any{"action": "agent.launch", "central": false}
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--central":
+				payload["central"] = true
+			case "--memory":
+				payload["memory"] = true
+			case "--no-memory":
+				payload["memory"] = false
+			case "--space":
+				if i+1 < len(rest) {
+					i++
+					payload["spaceId"] = resolveSpaceID(rest[i])
+				}
+			case "--cli":
+				if i+1 < len(rest) {
+					i++
+					payload["cli"] = rest[i]
+				}
+			case "--model":
+				if i+1 < len(rest) {
+					i++
+					payload["model"] = rest[i]
+				}
+			case "--prompt":
+				if i+1 < len(rest) {
+					i++
+					payload["prompt"] = rest[i]
+				}
 			}
 		}
+		enqueueCmd(payload)
+		return outOK(payload, "Queued agent launch in Herdr.")
+
+	case "send":
+		if len(rest) < 2 {
+			return outErr("usage", "Usage: james-herdr agent send <address-or-space> \"<message>\"")
+		}
+		addr := resolveAgentAddr(rest[0])
+		msg := strings.Join(rest[1:], " ")
+		payload := map[string]any{"action": "agent.send", "address": addr, "message": msg}
+		enqueueCmd(payload)
+		return outOK(payload, fmt.Sprintf("Queued message to agent %s.", addr))
+
+	case "focus":
+		if len(rest) < 1 {
+			return outErr("usage", "Usage: james-herdr agent focus <address-or-space>")
+		}
+		addr := resolveAgentAddr(rest[0])
+		payload := map[string]any{"action": "agent.focus", "address": addr}
+		enqueueCmd(payload)
+		return outOK(payload, fmt.Sprintf("Queued focus on agent %s.", addr))
 	}
-	enqueueCmd(payload)
-	fmt.Println("Queued agent launch in Herdr.")
-	return 0
+	return outErr("unknown_command", fmt.Sprintf("Unknown agent command: %s", sub))
 }
 
 func runConfig(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("Usage: james-herdr config <get [key] | set <key> <value>>")
-		return 1
+		return outErr("usage", "Usage: james-herdr config <get [key] | set <key> <value>>")
 	}
 	cfg := loadConfig()
 	switch args[0] {
 	case "get":
+		if agentMode {
+			if len(args) > 1 {
+				return outOK(map[string]any{"key": args[1], "value": cfg[args[1]]}, "")
+			}
+			return outOK(cfg, "")
+		}
 		if len(args) > 1 {
 			b, _ := json.Marshal(cfg[args[1]])
 			fmt.Println(string(b))
@@ -785,8 +1006,7 @@ func runConfig(args []string) int {
 		return 0
 	case "set":
 		if len(args) < 3 {
-			fmt.Fprintln(os.Stderr, "Usage: james-herdr config set <key> <value>")
-			return 1
+			return outErr("usage", "Usage: james-herdr config set <key> <value>")
 		}
 		k, v := args[1], args[2]
 		var parsed any = v
@@ -800,10 +1020,9 @@ func runConfig(args []string) int {
 		saveConfig(cfg)
 		enqueueCmd(map[string]any{"action": "config.set", "key": k, "value": parsed})
 		b, _ := json.Marshal(parsed)
-		fmt.Printf("Set %s = %s\n", k, string(b))
-		return 0
+		return outOK(map[string]any{"key": k, "value": parsed}, fmt.Sprintf("Set %s = %s", k, string(b)))
 	}
-	return 1
+	return outErr("unknown_command", fmt.Sprintf("Unknown config command: %s", args[0]))
 }
 
 // ── To-do CLI (100% compatible with james-todo) ─────────────────────────────
@@ -909,7 +1128,7 @@ func formatTodoItem(it TodoItem) string {
 
 func runTodo(args []string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Println("Usage: james-todo <list|add|done|reopen|note|rm> [options]")
+		fmt.Println("Usage: jh todo <list|add|done|reopen|note|rm> [options]")
 		return 0
 	}
 	cmd := args[0]
@@ -981,6 +1200,9 @@ func runTodo(args []string) int {
 			}
 			out[b] = filtered
 		}
+		if agentMode {
+			return outOK(out, "")
+		}
 		if asJSON {
 			b, _ := json.MarshalIndent(out, "", "  ")
 			fmt.Println(string(b))
@@ -1013,8 +1235,7 @@ func runTodo(args []string) int {
 	case "add":
 		text := strings.TrimSpace(strings.Join(pos, " "))
 		if text == "" {
-			fmt.Fprintln(os.Stderr, "Error: to-do text cannot be empty")
-			return 1
+			return outErr("validation", "Error: to-do text cannot be empty")
 		}
 		if prio != "high" && prio != "medium" && prio != "low" {
 			prio = "medium"
@@ -1030,13 +1251,11 @@ func runTodo(args []string) int {
 		}
 		data[bucket] = append([]TodoItem{item}, data[bucket]...)
 		saveTodos(data)
-		fmt.Printf("Added %s: %s\n", item.ID, text)
-		return 0
+		return outOK(map[string]any{"bucket": bucket, "item": item}, fmt.Sprintf("Added %s: %s", item.ID, text))
 
 	case "done", "tick", "reopen", "undo", "note", "rm", "del", "delete":
 		if len(pos) < 1 {
-			fmt.Fprintf(os.Stderr, "Error: query required for %s\n", cmd)
-			return 1
+			return outErr("usage", fmt.Sprintf("Error: query required for %s", cmd))
 		}
 		query := pos[0]
 		data := loadTodos()
@@ -1084,55 +1303,54 @@ func runTodo(args []string) int {
 				}
 				data[b] = items
 				saveTodos(data)
-				fmt.Println(msg)
-				return 0
+				return outOK(map[string]any{"bucket": b, "id": it.ID, "action": cmd}, msg)
 			}
 			if strings.HasPrefix(errMsg, "Ambiguous") || strings.HasPrefix(errMsg, "Multiple") {
-				fmt.Fprintf(os.Stderr, "Error: %s\n", errMsg)
-				return 1
+				return outErr("ambiguous", errMsg)
 			}
 		}
-		fmt.Fprintf(os.Stderr, "Error: No to-do matching '%s'\n", query)
-		return 1
+		return outErr("not_found", fmt.Sprintf("No to-do matching '%s'", query))
 	}
 
-	fmt.Fprintf(os.Stderr, "Unknown todo command: %s\n", cmd)
-	return 1
+	return outErr("unknown_command", fmt.Sprintf("Unknown todo command: %s", cmd))
 }
 
 func runSetupRules() int {
 	ensureDirs()
-	binPath := filepath.Join(homeDir(), ".local", "bin", "james-todo")
-	guide := fmt.Sprintf(`# Herdr To-dos — Agent CLI Guide (`+"`james-todo`"+`)
+	binPath := filepath.Join(homeDir(), ".local", "bin", "jh")
+	guide := fmt.Sprintf(`# Herdr To-dos — Agent CLI Guide (`+"`jh todo`"+`)
 
-Manage the user's Herdr To-do list from any directory using `+"`%s`"+` (or `+"`james-todo`"+`):
+Manage the user's Herdr To-do list from any directory using `+"`%s todo`"+` (or `+"`jh todo`"+`):
 
 ## Commands
-- `+"`james-todo list [--pending|--done|--all|--general|--json]`"+` — list to-dos (auto-detects current git repo / folder; `+"`--general`"+` for global to-dos; `+"`--all`"+` for every space)
-- `+"`james-todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+` — create a new to-do
-- `+"`james-todo done <id-or-text>`"+` — mark a to-do completed (searches current repo, General, and all other spaces)
-- `+"`james-todo reopen <id-or-text>`"+` — reopen a completed to-do
-- `+"`james-todo note <id-or-text> \"<note>\"`"+` — set or update a to-do's note
-- `+"`james-todo rm <id-or-text>`"+` — delete a to-do
+- `+"`jh [--agent] todo list [--pending|--done|--all|--general|--json]`"+` — list to-dos (auto-detects current git repo / folder; `+"`--general`"+` for global to-dos; `+"`--all`"+` for every space; `+"`--agent`"+` for compact JSON)
+- `+"`jh [--agent] todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+` — create a new to-do
+- `+"`jh [--agent] todo done <id-or-text>`"+` — mark a to-do completed (searches current repo, General, and all other spaces)
+- `+"`jh [--agent] todo reopen <id-or-text>`"+` — reopen a completed to-do
+- `+"`jh [--agent] todo note <id-or-text> \"<note>\"`"+` — set or update a to-do's note
+- `+"`jh [--agent] todo rm <id-or-text>`"+` — delete a to-do
 
 ## Workflow
-- Always run `+"`james-todo done <id>`"+` once you finish a task assigned from Herdr To-dos.
-- If a task reveals follow-up work, add it with `+"`james-todo add \"<follow-up>\"`"+`.
+- Always run `+"`jh todo done <id>`"+` once you finish a task assigned from Herdr To-dos.
+- If a task reveals follow-up work, add it with `+"`jh todo add \"<follow-up>\"`"+`.
+- For full workspace context (project, git status, to-dos, notes, running agents, `+"`ai-memory`"+`), run `+"`jh --agent context`"+`.
 `, binPath)
 	_ = os.WriteFile(filepath.Join(dataDir(), "AGENT_GUIDE.md"), []byte(guide), 0o644)
 
 	startMark := "<!-- james-todo:start -->"
 	endMark := "<!-- james-todo:end -->"
 	block := fmt.Sprintf(`%s
-## Herdr To-dos (`+"`james-todo`"+`)
-You can read and manage the user's Herdr To-do list from any directory using `+"`%s`"+` (or `+"`james-todo`"+`):
-- `+"`james-todo list [--pending|--done|--all|--general]`"+` — list to-dos (auto-detects current repo/folder; `+"`--general`"+` for global to-dos)
-- `+"`james-todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+` — create a to-do
-- `+"`james-todo done <id-or-text>`"+` — mark a to-do completed
-- `+"`james-todo reopen <id-or-text>`"+` — reopen a completed to-do
-- `+"`james-todo note <id-or-text> \"<note>\"`"+` — update a to-do's note
-- `+"`james-todo rm <id-or-text>`"+` — delete a to-do
-When finishing a task assigned from Herdr To-dos, mark it done with `+"`james-todo done <id>`"+`.
+## JamesHerdr Workspace & To-dos (`+"`jh`"+`)
+You can inspect and manage the user's JamesHerdr workspace from any directory using `+"`%s`"+` (`+"`jh`"+` / `+"`james-herdr`"+`). Pass `+"`--agent`"+` (or `+"`JAMES_AGENT=1`"+`) for compact JSON output:
+- `+"`jh --agent context`"+` — 1-call snapshot (active space, project, git status, pending to-dos, notes, running agents, optional `+"`ai-memory`"+`)
+- `+"`jh --agent project status [proj]`"+` / `+"`jh --agent agent list`"+` / `+"`jh --agent note get`"+` / `+"`jh --agent memory status`"+`
+- `+"`jh todo list [--pending|--done|--all|--general]`"+` — list to-dos (auto-detects current repo/folder; `+"`--general`"+` for global to-dos)
+- `+"`jh todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+` — create a to-do
+- `+"`jh todo done <id-or-text>`"+` — mark a to-do completed
+- `+"`jh todo reopen <id-or-text>`"+` — reopen a completed to-do
+- `+"`jh todo note <id-or-text> \"<note>\"`"+` — update a to-do's note
+- `+"`jh todo rm <id-or-text>`"+` — delete a to-do
+Full workspace CLI guide: `+"`~/.local/share/james-herdr/HERDR_AGENT.md`"+`. When finishing a task assigned from Herdr To-dos, mark it done with `+"`jh todo done <id>`"+`.
 %s`, startMark, binPath, endMark)
 
 	re := regexp.MustCompile(`(?s)<!-- james-todo:start -->.*?<!-- james-todo:end -->\n?`)
@@ -1167,37 +1385,596 @@ When finishing a task assigned from Herdr To-dos, mark it done with `+"`james-to
 	return 0
 }
 
+// ── Notes, Routines, Context & Optional ai-memory ───────────────────────────
+
+func loadNotes() map[string]string {
+	raw, err := os.ReadFile(notesFile())
+	if err != nil {
+		return map[string]string{}
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func saveNotes(m map[string]string) {
+	b, _ := json.MarshalIndent(m, "", "  ")
+	_ = writeAtomic(notesFile(), append(b, '\n'))
+}
+
+func loadRoutines() []RoutineItem {
+	raw, err := os.ReadFile(routinesFile())
+	if err != nil {
+		return []RoutineItem{}
+	}
+	var list []RoutineItem
+	if err := json.Unmarshal(raw, &list); err != nil || list == nil {
+		return []RoutineItem{}
+	}
+	return list
+}
+
+func saveRoutines(list []RoutineItem) {
+	b, _ := json.MarshalIndent(list, "", "  ")
+	_ = writeAtomic(routinesFile(), append(b, '\n'))
+}
+
+func findAiMemoryBin() string {
+	if p, err := exec.LookPath("ai-memory"); err == nil && p != "" {
+		return p
+	}
+	local := filepath.Join(homeDir(), ".local", "bin", "ai-memory")
+	if st, err := os.Stat(local); err == nil && !st.IsDir() {
+		return local
+	}
+	return ""
+}
+
+func detectAiMemory() map[string]any {
+	bin := findAiMemoryBin()
+	cfg := loadConfig()
+	enabled, _ := cfg["useAiMemory"].(bool)
+	info := map[string]any{
+		"installed": bin != "",
+		"path":      bin,
+		"enabled":   enabled,
+		"running":   false,
+	}
+	if bin != "" {
+		if out, err := exec.Command("systemctl", "--user", "is-active", "ai-memory").Output(); err == nil {
+			if strings.TrimSpace(string(out)) == "active" {
+				info["running"] = true
+			}
+		}
+		if v, err := exec.Command(bin, "--version").Output(); err == nil {
+			info["version"] = strings.TrimSpace(string(v))
+		}
+	}
+	return info
+}
+
+func resolveNoteBucket(general bool, spaceArg string) string {
+	if general {
+		return globalKey
+	}
+	if spaceArg != "" {
+		st := loadState()
+		sid := resolveSpaceID(spaceArg)
+		for _, s := range st.Spaces {
+			if s.ID == sid {
+				if s.Folder != "" {
+					return normPath(s.Folder)
+				}
+				return s.ID
+			}
+		}
+		return normPath(spaceArg)
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		return normPath(cwd)
+	}
+	return globalKey
+}
+
+func runNote(args []string) int {
+	if len(args) == 0 {
+		return outErr("usage", "Usage: james-herdr note <list|get|set|append> [--general] [--space S] [text]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	general := false
+	spaceArg := ""
+	var pos []string
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "--general", "-g":
+			general = true
+		case "--space":
+			if i+1 < len(rest) {
+				i++
+				spaceArg = rest[i]
+			}
+		default:
+			pos = append(pos, rest[i])
+		}
+	}
+	notes := loadNotes()
+	switch sub {
+	case "list", "ls":
+		if agentMode {
+			return outOK(notes, "")
+		}
+		if len(notes) == 0 {
+			fmt.Println("(no notes)")
+			return 0
+		}
+		keys := make([]string, 0, len(notes))
+		for k := range notes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := strings.TrimSpace(notes[k])
+			if v == "" {
+				continue
+			}
+			first := strings.SplitN(v, "\n", 2)[0]
+			if len(first) > 80 {
+				first = first[:79] + "…"
+			}
+			fmt.Printf("%s: %s\n", k, first)
+		}
+		return 0
+
+	case "get":
+		bucket := resolveNoteBucket(general, spaceArg)
+		val := notes[bucket]
+		return outOK(map[string]any{"bucket": bucket, "content": val}, val)
+
+	case "set":
+		bucket := resolveNoteBucket(general, spaceArg)
+		text := strings.Join(pos, " ")
+		notes[bucket] = text
+		saveNotes(notes)
+		return outOK(map[string]any{"bucket": bucket, "bytes": len(text)}, fmt.Sprintf("Saved note for %s (%d bytes).", bucket, len(text)))
+
+	case "append":
+		if len(pos) == 0 {
+			return outErr("usage", "Usage: james-herdr note append [--general] [--space S] \"<text>\"")
+		}
+		bucket := resolveNoteBucket(general, spaceArg)
+		cur := strings.TrimRight(notes[bucket], "\n")
+		add := strings.Join(pos, " ")
+		if cur != "" {
+			notes[bucket] = cur + "\n" + add + "\n"
+		} else {
+			notes[bucket] = add + "\n"
+		}
+		saveNotes(notes)
+		return outOK(map[string]any{"bucket": bucket, "bytes": len(notes[bucket])}, fmt.Sprintf("Appended to note for %s.", bucket))
+	}
+	return outErr("unknown_command", fmt.Sprintf("Unknown note command: %s", sub))
+}
+
+func runRoutine(args []string) int {
+	if len(args) == 0 {
+		return outErr("usage", "Usage: james-herdr routine <list|run|toggle> [id-or-name]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	list := loadRoutines()
+	switch sub {
+	case "list", "ls":
+		if agentMode {
+			return outOK(list, "")
+		}
+		if len(list) == 0 {
+			fmt.Println("(no routines)")
+			return 0
+		}
+		for _, r := range list {
+			st := "off"
+			if r.Enabled {
+				st = "on"
+			}
+			fmt.Printf("%-10s  %-3s  %-10s  %-10s  %s\n", r.ID, st, r.Engine, r.Mode, r.Name)
+		}
+		return 0
+
+	case "run":
+		if len(rest) < 1 {
+			return outErr("usage", "Usage: james-herdr routine run <id-or-name>")
+		}
+		q := strings.ToLower(strings.TrimSpace(rest[0]))
+		var found *RoutineItem
+		for i := range list {
+			if strings.ToLower(list[i].ID) == q || strings.ToLower(list[i].Name) == q || strings.Contains(strings.ToLower(list[i].Name), q) {
+				found = &list[i]
+				break
+			}
+		}
+		if found == nil {
+			return outErr("not_found", fmt.Sprintf("Routine not found: %s", rest[0]))
+		}
+		enqueueCmd(map[string]any{"action": "routine.run", "id": found.ID})
+		return outOK(map[string]any{"id": found.ID, "name": found.Name, "queued": true}, fmt.Sprintf("Queued routine %s (%s).", found.Name, found.ID))
+
+	case "toggle":
+		if len(rest) < 1 {
+			return outErr("usage", "Usage: james-herdr routine toggle <id-or-name>")
+		}
+		q := strings.ToLower(strings.TrimSpace(rest[0]))
+		idx := -1
+		for i := range list {
+			if strings.ToLower(list[i].ID) == q || strings.ToLower(list[i].Name) == q || strings.Contains(strings.ToLower(list[i].Name), q) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return outErr("not_found", fmt.Sprintf("Routine not found: %s", rest[0]))
+		}
+		list[idx].Enabled = !list[idx].Enabled
+		saveRoutines(list)
+		return outOK(map[string]any{"id": list[idx].ID, "name": list[idx].Name, "enabled": list[idx].Enabled}, fmt.Sprintf("Routine %s enabled=%v", list[idx].Name, list[idx].Enabled))
+	}
+	return outErr("unknown_command", fmt.Sprintf("Unknown routine command: %s", sub))
+}
+
+func runMemory(args []string) int {
+	if len(args) == 0 || args[0] == "status" {
+		info := detectAiMemory()
+		if agentMode {
+			return outOK(info, "")
+		}
+		if info["installed"].(bool) {
+			fmt.Printf("ai-memory: installed (%s)\n", info["path"])
+			if v, ok := info["version"].(string); ok && v != "" {
+				fmt.Printf("  version: %s\n", v)
+			}
+			fmt.Printf("  service active: %v\n", info["running"])
+			fmt.Printf("  useAiMemory config: %v\n", info["enabled"])
+		} else {
+			fmt.Println("ai-memory: not installed (optional)")
+			fmt.Println("  Install guide: https://aimemory.sh/install/")
+		}
+		return 0
+	}
+	bin := findAiMemoryBin()
+	if bin == "" {
+		return outErr("not_installed", "ai-memory is not installed. See https://aimemory.sh/install/")
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return exitErr.ExitCode()
+		}
+		return outErr("exec_failed", err.Error())
+	}
+	return 0
+}
+
+func detectCurrentProject(doc ProjectsDoc, st StateDoc, spaceArg string) *Project {
+	var curSpace *SpaceInfo
+	if spaceArg != "" {
+		sid := resolveSpaceID(spaceArg)
+		for i := range st.Spaces {
+			if st.Spaces[i].ID == sid {
+				curSpace = &st.Spaces[i]
+				break
+			}
+		}
+	} else {
+		for i := range st.Spaces {
+			if st.Spaces[i].Active {
+				curSpace = &st.Spaces[i]
+				break
+			}
+		}
+	}
+	if curSpace != nil {
+		for i := range doc.Projects {
+			for _, sid := range doc.Projects[i].SpaceIDs {
+				if sid == curSpace.ID {
+					return &doc.Projects[i]
+				}
+			}
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		nc := normPath(cwd)
+		for i := range doc.Projects {
+			for _, f := range doc.Projects[i].Folders {
+				nf := normPath(f.Path)
+				if nc == nf || strings.HasPrefix(nc, nf+"/") {
+					return &doc.Projects[i]
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func runPrompt(args []string) int {
+	var projArg, spaceArg string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--project":
+			if i+1 < len(args) {
+				i++
+				projArg = args[i]
+			}
+		case "--space":
+			if i+1 < len(args) {
+				i++
+				spaceArg = args[i]
+			}
+		}
+	}
+	st := loadState()
+	doc := loadProjects()
+	var proj *Project
+	if projArg != "" {
+		if idx := findProjectIdx(doc, projArg); idx >= 0 {
+			proj = &doc.Projects[idx]
+		}
+	} else {
+		proj = detectCurrentProject(doc, st, spaceArg)
+	}
+	dir := dataDir()
+	lines := []string{
+		fmt.Sprintf("Live workspace context (git, to-dos, notes, agents): run `jh --agent context`"),
+		fmt.Sprintf("Workspace CLI guide (`jh`): %s/HERDR_AGENT.md", dir),
+	}
+	if proj != nil {
+		lines = append(lines, fmt.Sprintf("You are working on project \"%s\".", proj.Name))
+		lines = append(lines, fmt.Sprintf("Project context & instructions: %s/projects/%s.md", dir, proj.ID))
+		if len(proj.Folders) > 0 {
+			lines = append(lines, "Project folders:")
+			for _, f := range proj.Folders {
+				role := ""
+				if strings.TrimSpace(f.Role) != "" {
+					role = " (" + strings.TrimSpace(f.Role) + ")"
+				}
+				lines = append(lines, fmt.Sprintf("- %s%s", f.Path, role))
+			}
+		}
+		if strings.TrimSpace(proj.Instructions) != "" {
+			lines = append(lines, "", "Instructions:", strings.TrimSpace(proj.Instructions))
+		}
+	}
+	text := strings.Join(lines, "\n")
+	if agentMode {
+		var pid, pname string
+		if proj != nil {
+			pid, pname = proj.ID, proj.Name
+		}
+		return outOK(map[string]any{"projectId": pid, "projectName": pname, "prompt": text}, "")
+	}
+	fmt.Println(text)
+	return 0
+}
+
+func runContext(args []string) int {
+	var projArg, spaceArg string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--project":
+			if i+1 < len(args) {
+				i++
+				projArg = args[i]
+			}
+		case "--space":
+			if i+1 < len(args) {
+				i++
+				spaceArg = args[i]
+			}
+		}
+	}
+	st := loadState()
+	doc := loadProjects()
+
+	var curSpace *SpaceInfo
+	if spaceArg != "" {
+		sid := resolveSpaceID(spaceArg)
+		for i := range st.Spaces {
+			if st.Spaces[i].ID == sid {
+				curSpace = &st.Spaces[i]
+				break
+			}
+		}
+	} else {
+		for i := range st.Spaces {
+			if st.Spaces[i].Active {
+				curSpace = &st.Spaces[i]
+				break
+			}
+		}
+	}
+
+	var curProj *Project
+	if projArg != "" {
+		if idx := findProjectIdx(doc, projArg); idx >= 0 {
+			curProj = &doc.Projects[idx]
+		}
+	} else if curSpace != nil {
+		for i := range doc.Projects {
+			for _, sid := range doc.Projects[i].SpaceIDs {
+				if sid == curSpace.ID {
+					curProj = &doc.Projects[i]
+					break
+				}
+			}
+		}
+	}
+	if curProj == nil {
+		if cwd, err := os.Getwd(); err == nil {
+			nc := normPath(cwd)
+			for i := range doc.Projects {
+				for _, f := range doc.Projects[i].Folders {
+					nf := normPath(f.Path)
+					if nc == nf || strings.HasPrefix(nc, nf+"/") {
+						curProj = &doc.Projects[i]
+						break
+					}
+				}
+			}
+		}
+	}
+
+	var dirs []string
+	if curProj != nil {
+		for _, f := range curProj.Folders {
+			dirs = append(dirs, expandHome(f.Path))
+		}
+	} else if curSpace != nil && curSpace.Folder != "" {
+		dirs = append(dirs, expandHome(curSpace.Folder))
+	}
+	repos := scanGitRepos(dirs)
+
+	todos := loadTodos()
+	todoBucket := detectTodoBucket(false, "")
+	var pendingLocal, pendingGlobal []TodoItem
+	for _, it := range todos[todoBucket] {
+		if !it.Done {
+			pendingLocal = append(pendingLocal, it)
+		}
+	}
+	if todoBucket != globalKey {
+		for _, it := range todos[globalKey] {
+			if !it.Done {
+				pendingGlobal = append(pendingGlobal, it)
+			}
+		}
+	}
+
+	notes := loadNotes()
+	noteBucket := resolveNoteBucket(false, spaceArg)
+	mem := detectAiMemory()
+
+	payload := map[string]any{
+		"space":   curSpace,
+		"project": curProj,
+		"repos":   repos,
+		"todos": map[string]any{
+			"bucket": todoBucket,
+			"local":  pendingLocal,
+			"global": pendingGlobal,
+		},
+		"notes": map[string]any{
+			"bucket": noteBucket,
+			"local":  notes[noteBucket],
+			"global": notes[globalKey],
+		},
+		"agents":   st.Agents,
+		"aiMemory": mem,
+	}
+	if agentMode {
+		return outOK(payload, "")
+	}
+	var b strings.Builder
+	if curSpace != nil {
+		b.WriteString(fmt.Sprintf("## Active Space\n- %s (%s) — %s\n\n", curSpace.Name, curSpace.ID, curSpace.Folder))
+	}
+	if curProj != nil {
+		b.WriteString(fmt.Sprintf("## Project: %s (%s)\n", curProj.Name, curProj.ID))
+		if strings.TrimSpace(curProj.Instructions) != "" {
+			b.WriteString(strings.TrimSpace(curProj.Instructions) + "\n")
+		}
+		b.WriteString("\n")
+	}
+	if len(repos) > 0 {
+		b.WriteString("## Git Repositories\n")
+		for _, r := range repos {
+			b.WriteString(fmt.Sprintf("- %s [%s] dirty:%d ahead:%d behind:%d\n", r.Root, r.Branch, r.Dirty, r.Ahead, r.Behind))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(fmt.Sprintf("## Pending To-dos (%d local, %d global)\n", len(pendingLocal), len(pendingGlobal)))
+	for _, it := range pendingLocal {
+		b.WriteString(fmt.Sprintf("- [%s] %s (%s)\n", it.Priority, it.Text, it.ID[:min(8, len(it.ID))]))
+	}
+	for _, it := range pendingGlobal {
+		b.WriteString(fmt.Sprintf("- [global/%s] %s (%s)\n", it.Priority, it.Text, it.ID[:min(8, len(it.ID))]))
+	}
+	if strings.TrimSpace(notes[noteBucket]) != "" {
+		b.WriteString("\n## Space Notes\n" + strings.TrimSpace(notes[noteBucket]) + "\n")
+	}
+	b.WriteString(fmt.Sprintf("\n## Running Agents (%d)\n", len(st.Agents)))
+	for _, a := range st.Agents {
+		b.WriteString(fmt.Sprintf("- %s [%s] %s (%s)\n", a.Address, a.Status, a.Name, a.Cwd))
+	}
+	b.WriteString(fmt.Sprintf("\n## ai-memory\n- installed: %v, running: %v, enabled: %v\n", mem["installed"], mem["running"], mem["enabled"]))
+	fmt.Print(b.String())
+	return 0
+}
+
 func printHelp() {
 	fmt.Println(`james-herdr (jh) — Fast Go CLI for JamesHerdr workspace
 
+Global flags:
+  --agent        Agent-friendly compact JSON output {"ok":true,"data":...} (also JAMES_AGENT=1)
+
 Usage:
-  james-herdr project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|sync-agents>
-  james-herdr space <list|new|select>
-  james-herdr agent launch [--space S] [--prompt P] [--central]
-  james-herdr config <get [key] | set <key> <value>>
-  james-herdr todo <list|add|done|reopen|note|rm>
+  james-herdr [--agent] context [--project P] [--space S]
+  james-herdr [--agent] prompt [--project P] [--space S]
+  james-herdr [--agent] project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status>
+  james-herdr [--agent] space <list|current|new|select>
+  james-herdr [--agent] agent <list|launch|send|focus>
+  james-herdr [--agent] note <list|get|set|append> [--general] [--space S] [text]
+  james-herdr [--agent] routine <list|run|toggle> [id-or-name]
+  james-herdr [--agent] memory <status|run|search|...>   (optional akitaonrails/ai-memory integration)
+  james-herdr [--agent] config <get [key] | set <key> <value>>
+  james-herdr [--agent] todo <list|add|done|reopen|note|rm>
   james-herdr git-scan [--auto-scan] [--primary DIR] [DIRS...]
   james-herdr guide`)
 }
 
 func main() {
-	prog := filepath.Base(os.Args[0])
-	if prog == "james-todo" {
-		os.Exit(runTodo(os.Args[1:]))
+	if os.Getenv("JAMES_AGENT") == "1" || strings.EqualFold(os.Getenv("JAMES_AGENT"), "true") {
+		agentMode = true
 	}
-	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" {
+	prog := filepath.Base(os.Args[0])
+	rawArgs := os.Args[1:]
+	var args []string
+	for _, a := range rawArgs {
+		if a == "--agent" {
+			agentMode = true
+			continue
+		}
+		args = append(args, a)
+	}
+	if prog == "james-todo" {
+		os.Exit(runTodo(args))
+	}
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		printHelp()
 		os.Exit(0)
 	}
-	cmd := os.Args[1]
-	rest := os.Args[2:]
+	cmd := args[0]
+	rest := args[1:]
 	switch cmd {
+	case "context":
+		os.Exit(runContext(rest))
+	case "prompt":
+		os.Exit(runPrompt(rest))
 	case "project":
 		os.Exit(runProject(rest))
 	case "space":
 		os.Exit(runSpace(rest))
 	case "agent":
 		os.Exit(runAgent(rest))
+	case "note", "notes":
+		os.Exit(runNote(rest))
+	case "routine", "routines":
+		os.Exit(runRoutine(rest))
+	case "memory", "mem":
+		os.Exit(runMemory(rest))
 	case "config":
 		os.Exit(runConfig(rest))
 	case "todo":
@@ -1209,8 +1986,7 @@ func main() {
 	case "guide":
 		b, err := os.ReadFile(guideFile())
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Guide not found at %s\n", guideFile())
-			os.Exit(1)
+			os.Exit(outErr("not_found", fmt.Sprintf("Guide not found at %s", guideFile())))
 		}
 		fmt.Print(string(b))
 		os.Exit(0)
