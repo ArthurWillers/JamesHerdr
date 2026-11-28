@@ -1009,27 +1009,28 @@ fi
     cx.notify();
   }
 
+  flashStatus(text, cx) {
+    this.statusFlash = text;
+    this.statusFlashSeq = (this.statusFlashSeq || 0) + 1;
+    const seq = this.statusFlashSeq;
+    cx.notify();
+    cx.timer.after(2500, (timerCx) => {
+      if (this.statusFlashSeq === seq) {
+        this.statusFlash = null;
+        timerCx.notify();
+      }
+    });
+  }
+
   gitActions(argsList, cx, label = "Git command") {
     if (!this.root || this.busy || !argsList.length) return;
     const root = this.root;
     const on = this.on;
     const isRemoteOp = label === "Pull" || label === "Push" || label === "Fetch";
-    const branchName = this.branch || "current branch";
     this.busy = true;
     this.busyAction = label;
     this.note = null;
     this.asking = null;
-    if (isRemoteOp) {
-      notify({
-        title: tr("sc.in_progress", { action: label }),
-        body:
-          label === "Push"
-            ? tr("sc.pushing_msg", { branch: branchName })
-            : label === "Pull"
-            ? tr("sc.pulling_msg", { branch: branchName })
-            : tr("sc.fetching_msg"),
-      });
-    }
     cx.spawn(async (cx) => {
       try {
         for (const args of argsList) {
@@ -1038,15 +1039,10 @@ fi
             throw new Error((r.stderr || r.stdout || `${label} failed`).trim());
         }
         if (isRemoteOp) {
-          notify({
-            title: tr("sc.completed", { action: label }),
-            body:
-              label === "Push"
-                ? tr("sc.pushed_ok")
-                : label === "Pull"
-                ? tr("sc.pulled_ok")
-                : tr("sc.fetched_ok"),
-          });
+          this.flashStatus(
+            label === "Push" ? "✓ Pushed" : label === "Pull" ? "✓ Pulled" : "✓ Fetched",
+            cx
+          );
         }
       } catch (e) {
         this.note = String(e);
@@ -1219,14 +1215,6 @@ fi
     this.busyAction = andPush ? "Push" : "Commit";
     this.note = null;
     this.showCommitMenu = false;
-    if (andPush) {
-      notify({
-        title: tr("sc.commit_push_progress"),
-        body: tr("sc.commit_push_progress_body", {
-          branch: this.branch || "changes",
-        }),
-      });
-    }
     cx.spawn(async (cx) => {
       try {
         if (shouldStageAll) {
@@ -1252,10 +1240,9 @@ fi
           const pushRes = await exec("git", pushArgs, { cwd: root, on });
           if (pushRes.code !== 0)
             throw new Error((pushRes.stderr || pushRes.stdout).trim());
-          notify({
-            title: tr("sc.commit_push_done"),
-            body: tr("sc.commit_push_done_body"),
-          });
+          this.flashStatus("✓ Pushed", cx);
+        } else {
+          this.flashStatus("✓ Committed", cx);
         }
       } catch (e) {
         if (this.repoKey === targetRepoKey)
@@ -1655,6 +1642,20 @@ fi
               .text_color(t.accent)
               .child(this.branch || "git")
           )
+      )
+      .when(Boolean(this.statusFlash), (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .px(6)
+            .py(1)
+            .rounded(4)
+            .bg((t.ansi2 || t.accent) + "22")
+            .text_size(10.5)
+            .font_weight(600)
+            .text_color(t.ansi2 || t.accent)
+            .child(this.statusFlash)
+        )
       )
       .child(
         syncPill(
@@ -3496,6 +3497,18 @@ fi
                 .text_size(11)
                 .text_color(t.ansi1)
                 .child(this.note ?? "")
+            )
+            .child(
+              this.iconBtn(
+                "sc-copy-note",
+                ICON.copy,
+                "Copy error",
+                (cx) => {
+                  if (this.note) cx.write_to_clipboard(this.note);
+                  this.flashStatus("✓ Copied", cx);
+                },
+                t
+              )
             )
             .child(
               this.iconBtn(

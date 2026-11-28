@@ -18,13 +18,25 @@ const SCREEN_LINES = 80;
 
 // Linux. Detached, with its output closed, so exec answers at once and a click still works
 // after exec's 30-second limit.
-const DETACH = `setsid -f sh -c "$1" sh "$2" "$3" "$4" "$5" >/dev/null 2>&1 </dev/null`;
+const DETACH = `setsid -f sh -c "$1" sh "$2" "$3" "$4" "$5" "$6" >/dev/null 2>&1 </dev/null`;
 
-// $1 the title, $2 the body, $3 the agent.focus arguments, $4 optional urgency.
+// $1 the title, $2 the body, $3 the agent.focus arguments, $4 optional urgency, $5 optional raw text to copy on click.
 // Hyprland 0.56's Lua config takes only the first focus form, older Hyprland only the second.
 const SCRIPT = `
 u="$4"
 [ -n "$u" ] || u=normal
+if [ -n "$5" ]; then
+  action=$(notify-send -a Herdr -i herdr-app -u "$u" -A default="Copy error" -- "$1" "$2")
+  [ "$action" = default ] || exit 0
+  if command -v wl-copy >/dev/null 2>&1; then
+    printf '%s' "$5" | wl-copy
+  elif command -v xclip >/dev/null 2>&1; then
+    printf '%s' "$5" | xclip -selection clipboard
+  elif command -v xsel >/dev/null 2>&1; then
+    printf '%s' "$5" | xsel --clipboard --input
+  fi
+  exit 0
+fi
 action=$(notify-send -a Herdr -i herdr-app -u "$u" -A default=Open -- "$1" "$2")
 [ "$action" = default ] || exit 0
 if [ -n "$3" ]; then
@@ -83,10 +95,12 @@ class BetterAlerts extends View {
       const before = this.seen.get(a.address);
       this.seen.set(a.address, a.status);
       if (before === a.status || subAgents.has(a.address)) continue;
-      // Only needs-you and finished have a setting, so this also skips every other status.
-      if (!this.settings.alerts[a.status]) continue;
-      if (a.status === "done" && (!BUSY.has(before) || looking(a))) continue;
-      this.post(a);
+      // Treat working/blocked -> idle as "done" too, since focused tabs in Herdr
+      // can flip straight to idle even when the user switched to another OS window.
+      const effectiveStatus = a.status === "idle" && BUSY.has(before) ? "done" : a.status;
+      if (!this.settings.alerts[effectiveStatus]) continue;
+      if (effectiveStatus === "done" && !BUSY.has(before)) continue;
+      this.post({ ...a, status: effectiveStatus }, effectiveStatus === "done");
     }
     for (const address of this.seen.keys()) if (!live.has(address)) this.seen.delete(address);
     this.checkQueue();
@@ -120,12 +134,32 @@ class BetterAlerts extends View {
     }
   }
 
-  async post(agent) {
+  async isHerdrFocusedOnLinux() {
+    try {
+      const res = await exec("sh", [
+        "-c",
+        'command -v hyprctl >/dev/null 2>&1 || exit 2; hyprctl activewindow -j 2>/dev/null',
+      ]);
+      if (res.code === 0 && res.stdout?.trim()) {
+        const win = JSON.parse(res.stdout);
+        const cls = String(win?.class ?? win?.initialClass ?? "").toLowerCase();
+        return cls === "herdr-app" || cls.includes("herdr");
+      }
+    } catch {}
+    return Boolean(window()?.active);
+  }
+
+  async post(agent, checkLooking = false) {
+    if (checkLooking) {
+      const activeHere = this.platform === "linux" ? await this.isHerdrFocusedOnLinux() : Boolean(window()?.active);
+      if (activeHere) return;
+    }
     const said = alert(agent, await this.screen(agent.address));
+    const body = said.body || (agent.status === "blocked" ? "Waiting for your input." : "Finished.");
     const target = JSON.stringify({ terminal: agent.address });
     const args = this.platform === "macos"
-      ? ["-c", MAC_SCRIPT, "sh", this.helper, said.title, said.tab, said.message, target]
-      : ["-c", DETACH, "sh", SCRIPT, said.title, escapeMarkup(said.body), target, "normal"];
+      ? ["-c", MAC_SCRIPT, "sh", this.helper, said.title, said.tab, said.message || body, target]
+      : ["-c", DETACH, "sh", SCRIPT, said.title, escapeMarkup(body), target, "normal", ""];
     try {
       await exec("sh", args);
     } catch (error) {
@@ -137,9 +171,10 @@ class BetterAlerts extends View {
 
   async postCustom({ title = "Herdr", body = "", level = "info" }) {
     const urgency = level === "error" ? "critical" : "normal";
+    const copyText = level === "error" ? (body ? `${title}: ${body}` : String(title)) : "";
     const args = this.platform === "macos"
       ? ["-c", MAC_SCRIPT, "sh", this.helper, String(title), "", String(body), ""]
-      : ["-c", DETACH, "sh", SCRIPT, String(title), escapeMarkup(String(body)), "", urgency];
+      : ["-c", DETACH, "sh", SCRIPT, String(title), escapeMarkup(String(body)), "", urgency, copyText];
     try {
       await exec("sh", args);
     } catch (error) {

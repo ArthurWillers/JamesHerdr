@@ -1,5 +1,6 @@
 {
   "id": "root",
+  "toast": "james-toast",
   "cloned_from": {
     "name": "main",
     "version": "0.1.16"

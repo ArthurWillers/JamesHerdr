@@ -828,15 +828,35 @@ export default class JamesGithub extends View {
           .gap(8)
           .when(Boolean(this.error), (col) =>
             col.child(
-              div()
+              h_flex()
                 .p(12)
+                .gap(10)
+                .items_center()
                 .rounded(8)
                 .border_1()
                 .border_color("#f14c4c55")
                 .bg("#f14c4c15")
-                .text_size(12)
-                .text_color("#f14c4c")
-                .child(this.error)
+                .child(div().flex_1().min_w(0).text_size(12).text_color("#f14c4c").child(this.error))
+                .child(
+                  h_flex()
+                    .id("gh-copy-error")
+                    .flex_none()
+                    .px(8)
+                    .py(4)
+                    .gap(4)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color("#f14c4c55")
+                    .hover((s) => s.bg(t.hover))
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      cx.write_to_clipboard(this.error);
+                    })
+                    .child(svg(ICON.copy).size(11).text_color("#f14c4c"))
+                    .child(div().text_size(11).text_color("#f14c4c").child("Copy error"))
+                )
             )
           )
           .when(filtered.length === 0 && !this.loading && !this.error, (col) =>
