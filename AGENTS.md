@@ -25,6 +25,12 @@ Personal Herdr desktop layout, mods, themes, and i18n repository (`/home/avw/Cod
   ```bash
   herdr-app check /home/avw/.config/herdr-app/mods/<mod-name>
   ```
+- **Visual & runtime verification** (when changing UI, layout, or styling):
+  ```bash
+  herdr-app status
+  herdr-app shot /tmp/herdr-check.png
+  ```
+  Check `errors` in `herdr-app status` and open the screenshot image to verify alignment, spacing, and visual state.
 - **Colors**: Never pass `"transparent"` to `.bg(...)`. Use `.when(Boolean(color), d => d.bg(color))`.
 - **Flex grow**: Always pass a numeric weight: `.flex_grow(1)`, `.flex_grow(2)`.
 - **Rounded containers**: Children with backgrounds inside `.rounded(10).overflow_hidden()` need `.rounded_t(9)` / `.rounded_b(9)` to prevent square corner bleed.
