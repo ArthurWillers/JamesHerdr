@@ -51,8 +51,8 @@ export class Footer {
             openOverlay({
               mod: "james-settings",
               kind: "dialog",
-              width: 660,
-              height: 540,
+              width: 720,
+              height: 580,
             }),
           t,
           [Icon("sliders")],

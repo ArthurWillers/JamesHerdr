@@ -1,6 +1,6 @@
 // The spaces list: right-aligned branches, nested worktrees and a PR status line.
 // Repository facts follow each space's first terminal.
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   spaces,
@@ -530,13 +530,127 @@ export class Spaces {
     cx.notify();
   }
 
-  // The rows, under a header per machine once one isn't this computer.
+  toggleProjectCollapse(projId, cx) {
+    const doc = shared("james.projects.v2");
+    if (!doc || !Array.isArray(doc.projects)) return;
+    setShared("james.projects.v2", {
+      ...doc,
+      projects: doc.projects.map((p) => (p.id === projId ? { ...p, collapsed: !p.collapsed } : p)),
+    });
+    cx.notify();
+  }
+
+  openProjectSettings(projId = "", machine = null) {
+    openOverlay({
+      mod: "james-settings",
+      kind: "dialog",
+      width: 720,
+      height: 580,
+      props: {
+        section: "projects",
+        ...(projId ? { projectId: projId } : {}),
+        ...(machine ? { machine } : {}),
+      },
+    });
+  }
+
+  renderMachineProjects(m, rows, draw, t) {
+    const projects = (shared("james.projects.v2")?.projects ?? []).filter(
+      (p) => (p.machine ?? null) === m,
+    );
+    return projects.map((p) => {
+      const isFolded = Boolean(p.collapsed);
+      const memberRows = rows.filter((r) => (p.spaceIds ?? []).includes(r.w.id));
+      return v_flex()
+        .id(`sidebar-project-${p.id}`)
+        .flex_none()
+        .pb(2)
+        .child(
+          h_flex()
+            .id(`sidebar-project-hdr-${p.id}`)
+            .h(28)
+            .px(8)
+            .gap(6)
+            .rounded(7)
+            .items_center()
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.toggleProjectCollapse(p.id, cx);
+            })
+            .child(Icon(isFolded ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
+            .child(svg("mods/activity-bar/icons/folder.svg").size(13).flex_none().text_color(t.accent))
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .text_size(TEXT.body)
+                .font_medium()
+                .text_color(t.foreground)
+                .child(p.name),
+            )
+            .child(
+              h_flex()
+                .id(`sidebar-project-new-${p.id}`)
+                .size(18)
+                .flex_none()
+                .rounded(4)
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(t.dim)
+                .hover((s) => s.bg(t.selected).text_color(t.foreground))
+                .tooltip(`New Terminal or Agent in ${p.name}`)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_mouse_up("left", (_e, cx) => {
+                  cx.stop_propagation();
+                  openOverlay({
+                    mod: "james-new-menu",
+                    kind: "popup",
+                    width: 270,
+                    height: 540,
+                    props: { projectId: p.id },
+                  });
+                })
+                .child(Icon("plus", 11)),
+            )
+            .child(
+              h_flex()
+                .id(`sidebar-project-cfg-${p.id}`)
+                .size(18)
+                .flex_none()
+                .rounded(4)
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(t.dim)
+                .hover((s) => s.bg(t.selected).text_color(t.foreground))
+                .tooltip("Project Settings")
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_mouse_up("left", (_e, cx) => {
+                  cx.stop_propagation();
+                  this.openProjectSettings(p.id, p.machine ?? null);
+                })
+                .child(Icon("settings", 11)),
+            ),
+        )
+        .when(!isFolded && memberRows.length > 0, (box) =>
+          box.child(
+            v_flex()
+              .pl(10)
+              .children(memberRows.flatMap(draw)),
+          ),
+        );
+    });
+  }
+
+  // The rows, grouped by machine with each machine's Projects on top and standalone Spaces below.
   grouped(t, collapsed) {
     const rows = this.ordered();
     // The shown space's group, so the list can scroll to it.
     this.shownGroup = null;
-    // `under`, set by the lists view, adds rows beneath a space: its tabs and agents. A space
-    // and its rows are one child of the list, so scrolling to it brings in all of them.
     const draw = (r) => {
       const isFolded = this.collapsedSpaces.has(r.w.id);
       const group = collapsed
@@ -548,25 +662,42 @@ export class Spaces {
       if (r.w.active) this.shownGroup = group;
       return [group];
     };
+
+    const allProjects = shared("james.projects.v2")?.projects ?? [];
+    const assignedIds = new Set();
+    if (!collapsed) {
+      for (const p of allProjects) {
+        for (const sid of p.spaceIds ?? []) assignedIds.add(sid);
+      }
+    }
+
+    const standaloneRows = collapsed ? rows : rows.filter((r) => !assignedIds.has(r.w.id));
     const remote = [
       ...new Set([
         ...rows.map((r) => r.w.machine).filter(Boolean),
+        ...allProjects.map((p) => p.machine).filter(Boolean),
         ...this.machines.map((m) => m.name),
         ...Object.keys(this.reconnecting),
       ]),
     ].sort();
+
     if (!remote.length) {
-      return this.machineLoading(null) && !rows.length
-        ? [this.loadingRow(null, t, collapsed)]
-        : rows.flatMap(draw);
+      const localProjects = collapsed ? [] : this.renderMachineProjects(null, rows, draw, t);
+      const base =
+        this.machineLoading(null) && !standaloneRows.length && !localProjects.length
+          ? [this.loadingRow(null, t, collapsed)]
+          : standaloneRows.flatMap(draw);
+      return [...localProjects, ...base];
     }
+
     return [null, ...remote].flatMap((m) => {
       const head = this.machineHeader(m, t, collapsed);
       const login = this.loginRow(m, t);
       const items = login ? [head, login] : [head];
       if (this.folded.has(m)) return items;
-      const mine = rows.filter((r) => (r.w.machine ?? null) === m);
-      if (mine.length) return [...items, ...mine.flatMap(draw)];
+      const projEls = collapsed ? [] : this.renderMachineProjects(m, rows, draw, t);
+      const mine = standaloneRows.filter((r) => (r.w.machine ?? null) === m);
+      if (projEls.length || mine.length) return [...items, ...projEls, ...mine.flatMap(draw)];
       const placeholder = this.machineLoading(m)
         ? this.loadingRow(m, t, collapsed)
         : this.newSpaceRow(m, t, collapsed);
@@ -813,18 +944,42 @@ export class Spaces {
   }
 
   machineAddButton(m, t) {
-    return div()
-      .id(`machine-add-${m ?? "local"}`)
+    return h_flex()
       .flex_none()
-      .px(4)
-      .rounded(4)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        run("layout.select", { stack: "center-stage", child: "work" });
-        run("space.new", m ? { machine: m } : { machine: "", folder: home() });
-      })
-      .child("+");
+      .gap(2)
+      .items_center()
+      .child(
+        h_flex()
+          .id(`machine-new-proj-${m ?? "local"}`)
+          .size(18)
+          .rounded(4)
+          .items_center()
+          .justify_center()
+          .cursor_pointer()
+          .text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(`New Project on ${m ?? "This computer"}`)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.openProjectSettings("", m);
+          })
+          .child(svg("mods/activity-bar/icons/folder.svg").size(11).text_color(t.dim)),
+      )
+      .child(
+        div()
+          .id(`machine-add-${m ?? "local"}`)
+          .flex_none()
+          .px(4)
+          .rounded(4)
+          .tooltip(`New standalone Space on ${m ?? "This computer"}`)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            run("layout.select", { stack: "center-stage", child: "work" });
+            run("space.new", m ? { machine: m } : { machine: "", folder: home() });
+          })
+          .child("+"),
+      );
   }
 
   // ── Branch and PR descriptions ───────────────────────────────────────────
@@ -1077,6 +1232,33 @@ export class Spaces {
         div().flex_initial().min_w(48).truncate().tooltip(w.name).text_color(t.foreground).child(w.name),
       )
       .child(this.branchName(g, w.name, t))
+      .when(!tree, (el) =>
+        el.child(
+          h_flex()
+            .id(`space-add-${w.id}`)
+            .size(18)
+            .flex_none()
+            .rounded(4)
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(t.dim)
+            .hover((s) => s.bg(t.selected).text_color(t.foreground))
+            .tooltip(`New Terminal or Agent in ${w.name}`)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_mouse_up("left", (_e, cx) => {
+              cx.stop_propagation();
+              openOverlay({
+                mod: "james-new-menu",
+                kind: "popup",
+                width: 260,
+                height: 530,
+                props: { spaceId: w.id },
+              });
+            })
+            .child(Icon("plus", 11)),
+        ),
+      )
       .child(this.gitTail(g, w.active, t, w));
   }
 

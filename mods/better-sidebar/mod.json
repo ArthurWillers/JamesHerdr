@@ -4,6 +4,7 @@
   "place": "none",
   "title": "Better Sidebar",
   "settings": {
-    "combined": true
+    "combined": true,
+    "agent_name": "tab"
   }
 }

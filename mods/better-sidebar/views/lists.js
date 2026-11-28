@@ -4,11 +4,15 @@ import { v_flex, h_flex } from "gpui-base";
 import {
   spaces,
   agents,
+  panes,
   focused,
   theme,
   layout,
   run,
   exec,
+  home,
+  openOverlay,
+  readTextFile,
   notify as appNotify,
   shared,
   setShared,
@@ -52,9 +56,305 @@ export class Lists {
     this.runningRoutines = new Set();
     const saved = localStorage.getItem("lists.tab");
     this.tab = TABS.includes(saved) ? saved : "spaces";
+    this.lastProjectsRaw = "";
+    this.lastConfigRaw = "";
+    this.lastStateRaw = "";
+    this.pendingAttachProjId = null;
+    this.pendingSpaceIdsBefore = null;
+    this.pendingLaunchSpec = null;
+    this.lastProjectLaunchAt = 0;
     if (!checking()) {
+      this.pollCliBridge(cx);
       cx.timer.every(15000, (timerCx) => this.tickRoutines(timerCx));
+      cx.timer.every(2000, (timerCx) => this.pollCliBridge(timerCx));
+      cx.timer.every(250, (timerCx) => {
+        const req = shared("james.projectLaunchReq");
+        if (req && req.at !== this.lastProjectLaunchAt) {
+          this.handleProjectLaunchReq(req, timerCx);
+        }
+      });
     }
+  }
+
+  agentLaunchArgs(argv, task) {
+    if (!task) return { argv, task: undefined };
+    const bin = (argv?.[0] ?? "").split("/").pop();
+    if (bin === "agy") {
+      return { argv: [...argv, "-i", task], task: undefined };
+    }
+    return { argv, task };
+  }
+
+  buildProjectPrompt(proj) {
+    const dir = `${home()}/.local/share/james-herdr`;
+    const folders = (proj?.folders ?? [])
+      .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
+      .join("\n");
+    const lines = [
+      `You are working on project "${proj?.name || "Workspace"}".`,
+      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md`,
+      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+      ...(proj?.id ? [`Project context & instructions: ${dir}/projects/${proj.id}.md`] : []),
+      ...(folders ? ["Project folders:", folders] : []),
+    ];
+    return lines.join("\n");
+  }
+
+  handleProjectLaunchReq(req, cx) {
+    if (!req || !req.projectId || req.at === this.lastProjectLaunchAt) return;
+    this.lastProjectLaunchAt = req.at;
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const proj = projects.find((p) => p.id === req.projectId);
+    if (!proj) return;
+    const rawFolder = req.folder || proj.folders?.[0]?.path || (proj.machine ? "" : home());
+    const folder = !proj.machine
+      ? rawFolder.startsWith("~/")
+        ? `${home()}/${rawFolder.slice(2)}`
+        : rawFolder === "~"
+          ? home()
+          : rawFolder
+      : rawFolder;
+    this.pendingAttachProjId = proj.id;
+    this.pendingSpaceIdsBefore = new Set(spaces().map((s) => s.id));
+    this.pendingLaunchSpec = req.mode === "agent" ? req : null;
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.new", {
+      ...(folder ? { folder } : {}),
+      name: req.spaceName || proj.name,
+      ...(proj.machine ? { machine: proj.machine } : {}),
+    });
+    cx.timer.after(450, (timerCx) => this.pollCliBridge(timerCx));
+  }
+
+  launchCentralAgent(customPrompt = "", cx = null) {
+    const def = shared("james.defaultAgent");
+    if (!def?.run?.length) {
+      openOverlay({
+        mod: "james-settings",
+        kind: "dialog",
+        width: 720,
+        height: 580,
+        props: { section: "default-agent" },
+      });
+      return;
+    }
+    const centralDir = `${home()}/.local/share/james-herdr`;
+    const existing = spaces().find(
+      (s) => s.name === "Central" || (s.folder ?? "").replace(/\/+$/, "") === centralDir,
+    );
+    if (!customPrompt?.trim()) {
+      const runningCentral = agents().find(
+        (a) =>
+          (existing && a.space === existing.id) ||
+          (a.cwd ?? "").replace(/\/+$/, "") === centralDir,
+      );
+      if (runningCentral) {
+        run("layout.select", { stack: "center-stage", child: "work" });
+        if (runningCentral.space) run("space.select", { id: runningCentral.space });
+        run("pane.focus", { terminal: runningCentral.address });
+        return;
+      }
+      const existingTab = (existing?.tabs ?? []).find(
+        (t) => t.name === "Central Agent" && !t.settled,
+      );
+      if (existing && existingTab) {
+        run("layout.select", { stack: "center-stage", child: "work" });
+        run("space.select", { id: existing.id });
+        run("tab.select", { id: existingTab.id });
+        return;
+      }
+    }
+
+    const guidePath = `${centralDir}/HERDR_AGENT.md`;
+    const baseTask =
+      `You are the Central Workspace Agent for JamesHerdr (running in ${centralDir}, outside any project). ` +
+      `Read ${guidePath} for full CLI access via \`james-herdr\` (\`jh\`) and \`james-todo\`.`;
+    const fullTask = customPrompt?.trim() ? `${customPrompt.trim()}\n\n${baseTask}` : baseTask;
+    const launch = this.agentLaunchArgs(def.run, fullTask);
+    const wrappedArgv = [
+      "sh",
+      "-c",
+      'mkdir -p "$1" && cd "$1" && shift && exec "$@"',
+      "_",
+      centralDir,
+      ...launch.argv,
+    ];
+    const openInSpace = (spaceId) => {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      if (spaceId) run("space.select", { id: spaceId });
+      run("tab.new", {
+        name: "Central Agent",
+        ...(spaceId ? { space: spaceId } : {}),
+        argv: wrappedArgv,
+        ...(launch.task ? { task: launch.task } : {}),
+      });
+    };
+
+    if (existing) {
+      openInSpace(existing.id);
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.new", { folder: centralDir, name: "Central" });
+    if (cx) {
+      cx.timer.after(450, () => {
+        const created = spaces().find(
+          (s) => s.name === "Central" || (s.folder ?? "").replace(/\/+$/, "") === centralDir,
+        );
+        openInSpace(created?.id);
+      });
+    } else {
+      openInSpace(null);
+    }
+  }
+
+  pollCliBridge(cx) {
+    const launchReq = shared("james.projectLaunchReq");
+    if (launchReq && launchReq.at !== this.lastProjectLaunchAt) {
+      this.handleProjectLaunchReq(launchReq, cx);
+    }
+    const dir = `${home()}/.local/share/james-herdr`;
+    const spList = spaces();
+    const paneList = panes();
+    // If a CLI `space new --project ...` or Project `+` menu just created a space, auto-attach it!
+    if (this.pendingAttachProjId && this.pendingSpaceIdsBefore) {
+      const added = spList.find((s) => !this.pendingSpaceIdsBefore.has(s.id));
+      if (added) {
+        const projId = this.pendingAttachProjId;
+        const launchSpec = this.pendingLaunchSpec;
+        this.pendingAttachProjId = null;
+        this.pendingSpaceIdsBefore = null;
+        this.pendingLaunchSpec = null;
+        const cur = shared("james.projects.v2") ?? { version: 2, projects: [] };
+        const proj = (cur.projects ?? []).find((p) => p.id === projId);
+        const next = {
+          version: 2,
+          projects: (cur.projects ?? []).map((p) =>
+            p.id === projId
+              ? { ...p, collapsed: false, spaceIds: [...new Set([...(p.spaceIds ?? []), added.id])] }
+              : p,
+          ),
+        };
+        setShared("james.projects.v2", next);
+        const payload = JSON.stringify(next, null, 2);
+        cx.spawn(async () => {
+          try {
+            await exec("sh", ["-c", 'mkdir -p "$1" && printf %s "$2" > "$1/projects.json"', "att", dir, payload]);
+          } catch {}
+        });
+        if (launchSpec?.mode === "agent" && proj && launchSpec.argv?.length) {
+          const prompt = launchSpec.useAutoPrompt ? this.buildProjectPrompt(proj) : "";
+          const launch = this.agentLaunchArgs(launchSpec.argv, prompt);
+          run("tab.new", {
+            name: launchSpec.agentName || "Agent",
+            space: added.id,
+            argv: launch.argv,
+            ...(launch.task ? { task: launch.task } : {}),
+          });
+        }
+      }
+    }
+
+    const stateObj = {
+      updatedAt: Date.now(),
+      autoPrompt: shared("james.autoPrompt") !== false,
+      spaces: spList.map((s) => {
+        const tabIds = new Set((s.tabs ?? []).map((t) => t.id));
+        const live = paneList.find((p) => tabIds.has(p.tab) && p.cwd)?.cwd || s.folder || "";
+        return { id: s.id, name: s.name, folder: live, active: Boolean(s.active), machine: s.machine ?? null };
+      }),
+    };
+    const stateStr = JSON.stringify({ autoPrompt: stateObj.autoPrompt, spaces: stateObj.spaces });
+    const needStateWrite = stateStr !== this.lastStateRaw;
+    if (needStateWrite) this.lastStateRaw = stateStr;
+
+    cx.spawn(async (spawnCx) => {
+      try {
+        if (needStateWrite) {
+          await exec("sh", [
+            "-c",
+            'mkdir -p "$1" && printf %s "$2" > "$1/state.json"',
+            "state",
+            dir,
+            JSON.stringify(stateObj, null, 2),
+          ]);
+        }
+        const [projRaw, cfgRaw, queueRes] = await Promise.all([
+          readTextFile(`${dir}/projects.json`).catch(() => null),
+          readTextFile(`${dir}/config.json`).catch(() => null),
+          exec("sh", [
+            "-c",
+            'q="$1/cmd-queue.jsonl"; [ -s "$q" ] || exit 0; tmp="$q.$$"; mv "$q" "$tmp" 2>/dev/null || exit 0; cat "$tmp"; rm -f "$tmp"',
+            "drain",
+            dir,
+          ]).catch(() => ({ code: 1, stdout: "" })),
+        ]);
+        let changed = false;
+        if (projRaw && projRaw !== this.lastProjectsRaw) {
+          this.lastProjectsRaw = projRaw;
+          try {
+            const parsed = JSON.parse(projRaw);
+            if (parsed?.version === 2 && Array.isArray(parsed.projects)) {
+              setShared("james.projects.v2", parsed);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (cfgRaw && cfgRaw !== this.lastConfigRaw) {
+          this.lastConfigRaw = cfgRaw;
+          try {
+            const parsed = JSON.parse(cfgRaw);
+            if (typeof parsed?.autoPrompt === "boolean") {
+              setShared("james.autoPrompt", parsed.autoPrompt);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (queueRes?.code === 0 && queueRes.stdout?.trim()) {
+          for (const line of queueRes.stdout.split("\n")) {
+            if (!line.trim()) continue;
+            try {
+              const cmd = JSON.parse(line);
+              if (cmd.action === "space.new") {
+                if (cmd.projectId) {
+                  this.pendingAttachProjId = cmd.projectId;
+                  this.pendingSpaceIdsBefore = new Set(spaces().map((s) => s.id));
+                }
+                run("layout.select", { stack: "center-stage", child: "work" });
+                run("space.new", {
+                  ...(cmd.folder ? { folder: cmd.folder } : { folder: home() }),
+                  ...(cmd.name ? { name: cmd.name } : {}),
+                  ...(cmd.machine ? { machine: cmd.machine } : {}),
+                });
+              } else if (cmd.action === "space.select" && cmd.spaceId) {
+                run("layout.select", { stack: "center-stage", child: "work" });
+                run("space.select", { id: cmd.spaceId });
+              } else if (cmd.action === "agent.launch") {
+                if (cmd.central) {
+                  this.launchCentralAgent(cmd.prompt || "", spawnCx);
+                } else {
+                  const def = shared("james.defaultAgent");
+                  if (def?.run?.length) {
+                    const launch = this.agentLaunchArgs(def.run, cmd.prompt || "");
+                    run("layout.select", { stack: "center-stage", child: "work" });
+                    run("tab.new", {
+                      name: def.name,
+                      ...(cmd.spaceId ? { space: cmd.spaceId } : {}),
+                      argv: launch.argv,
+                      ...(launch.task ? { task: launch.task } : {}),
+                    });
+                  }
+                }
+              } else if (cmd.action === "config.set" && cmd.key === "autoPrompt") {
+                setShared("james.autoPrompt", Boolean(cmd.value));
+                changed = true;
+              }
+            } catch {}
+          }
+        }
+        if (changed) spawnCx.notify();
+      } catch {}
+    });
   }
 
   tickRoutines(cx) {
@@ -260,7 +560,25 @@ export class Lists {
               failedRoutines > 0 ? "#f14c4c" : t.accent,
             ),
           )
-          .child(dockItem("github-page", "mods/activity-bar/icons/github.svg", "GitHub", ghBadge, ghColor)),
+          .child(dockItem("github-page", "mods/activity-bar/icons/github.svg", "GitHub", ghBadge, ghColor))
+          .child(
+            h_flex()
+              .id("dock-central-agent")
+              .flex_1()
+              .min_w(0)
+              .h(30)
+              .rounded(6)
+              .items_center()
+              .justify_center()
+              .cursor_pointer()
+              .tooltip("Central Agent (Workspace)")
+              .hover((e) => e.bg(t.hover))
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                this.launchCentralAgent("", cx);
+              })
+              .child(svg("mods/source-control/icons/sparkles.svg").size(14).text_color(t.accent)),
+          ),
       );
   }
 

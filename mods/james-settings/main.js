@@ -21,11 +21,48 @@ import {
   checking,
   run,
   spaces,
+  panes,
+  machines,
   readTextFile,
   writeTextFile,
   appHome,
+  home,
+  notify as appNotify,
 } from "herdr";
 import { tr, supportedLangs, currentLang } from "./i18n.js";
+
+function notify(opts) {
+  appNotify(opts);
+  const q = shared("better-alerts.queue");
+  setShared("better-alerts.queue", [...(Array.isArray(q) ? q : []), opts]);
+}
+
+function expandHomePath(p, on) {
+  if (!p) return "";
+  const trimmed = String(p).trim();
+  if (!on && trimmed === "~") return home();
+  if (!on && trimmed.startsWith("~/")) return `${home()}/${trimmed.slice(2)}`;
+  return trimmed;
+}
+
+function normalizePath(p, on) {
+  const expanded = expandHomePath(p, on);
+  return expanded.length > 1 ? expanded.replace(/\/+$/, "") : expanded;
+}
+
+function liveSpaceFolder(space) {
+  if (!space) return "";
+  const tabIds = new Set((space.tabs ?? []).map((t) => t.id));
+  const pane = panes().find((p) => tabIds.has(p.tab) && p.cwd);
+  return pane?.cwd || space.folder || "";
+}
+
+const PROJECTS_KEY = "james.projects.v2";
+const PROJECTS_DIR = () => `${home()}/.local/share/james-herdr`;
+const PROJECTS_FILE = () => `${PROJECTS_DIR()}/projects.json`;
+const PROJECT_MD_FILE = (projId) => `${PROJECTS_DIR()}/projects/${projId}.md`;
+const CONFIG_FILE = () => `${PROJECTS_DIR()}/config.json`;
+const HERDR_GUIDE_FILE = () => `${PROJECTS_DIR()}/HERDR_AGENT.md`;
 
 const ICON = {
   sliders: "mods/source-control/icons/sliders.svg",
@@ -36,6 +73,10 @@ const ICON = {
   check: "mods/workspace-chrome/check.svg",
   chevronDown: "mods/workspace-chrome/chevron-down.svg",
   spinner: "mods/workspace-chrome/spinner.svg",
+  folder: "mods/activity-bar/icons/folder.svg",
+  plus: "mods/workspace-chrome/plus.svg",
+  copy: "mods/better-files/icons/copy.svg",
+  layers: "mods/james-chrome/layers.svg",
 };
 
 export const DEFAULT_PROMPT =
@@ -253,11 +294,336 @@ export default class JamesSettings extends View {
     this.filesCfg = { gutter: true, markdown: "preview", refresh: { tree: "10s", file: "2s" } };
     this.alertsCfg = { blocked: true, done: true };
 
+    this.autoPrompt = shared("james.autoPrompt") !== false;
+    const savedV2 = shared(PROJECTS_KEY);
+    this.projectsList = Array.isArray(savedV2?.projects) ? [...savedV2.projects] : [];
+    const reqProjId = props()?.projectId;
+    const reqSpaceId = props()?.spaceId || spaces().find((s) => s.active)?.id || "";
+    const matchBySpace = reqSpaceId
+      ? this.projectsList.find((p) => (p.spaceIds ?? []).includes(reqSpaceId))
+      : null;
+    this.projectId = reqProjId || matchBySpace?.id || this.projectsList[0]?.id || "";
+    this.newProjMachine = props()?.machine ?? "";
+    this.projSubfolders = [];
+    this.projScanning = false;
+    this.projSyncStatus = "";
+
+    const curProj = this.getProject(this.projectId);
+    this.newProjNameInput = InputState.new({
+      placeholder: "New project name (e.g. SGE Suite)...",
+    });
+    this.newProjNameInput.on("submit", (_ev, cx) => {
+      const val = this.newProjNameInput.value().trim();
+      if (val) this.createProject(val, cx);
+    });
+    this.projFolderInput = InputState.new({
+      placeholder: "/path/to/folder or ~/Code/...",
+    });
+    this.projFolderInput.on("submit", (_ev, cx) => {
+      const val = this.projFolderInput.value().trim();
+      if (val) this.addProjectFolder(val, this.projRoleInput.value().trim(), cx);
+    });
+    this.projRoleInput = InputState.new({
+      placeholder: "Optional role (e.g. backend, web app, infra)",
+    });
+    this.projRoleInput.on("submit", (_ev, cx) => {
+      const val = this.projFolderInput.value().trim();
+      if (val) this.addProjectFolder(val, this.projRoleInput.value().trim(), cx);
+    });
+    this.projInstrInput = TextareaState.new({
+      placeholder:
+        "Project instructions shared across all folders, spaces, and agents (architecture, conventions, how repos relate)...",
+      value: curProj?.instructions ?? "",
+      rows: 5,
+    });
+    this.projInstrInput.on("change", (_ev, cx) => {
+      if (!this.projectId) return;
+      this.mutateProject(this.projectId, (p) => ({ ...p, instructions: this.projInstrInput.value() }), cx);
+    });
+
     if (checking()) return;
     this.discoverAgents(cx);
     if (this.provider) this.discoverModels(this.provider, cx);
     this.checkOmarchyStatus(cx);
     this.loadExternalModConfigs(cx);
+    this.hydrateProjectsFromDisk(cx);
+  }
+
+  toggleAutoPrompt(cx) {
+    this.autoPrompt = !this.autoPrompt;
+    setShared("james.autoPrompt", this.autoPrompt);
+    const payload = JSON.stringify({ autoPrompt: this.autoPrompt }, null, 2);
+    cx.spawn(async () => {
+      try {
+        await exec("sh", [
+          "-c",
+          'mkdir -p "$1" && printf %s "$2" > "$1/config.json"',
+          "save-cfg",
+          PROJECTS_DIR(),
+          payload,
+        ]);
+      } catch {}
+    });
+    cx.notify();
+  }
+
+  getProject(projId) {
+    return this.projectsList.find((p) => p.id === projId) ?? null;
+  }
+
+  mutateProject(projId, fn, cx) {
+    this.projectsList = this.projectsList.map((p) => (p.id === projId ? fn(p) : p));
+    this.saveProjects(cx);
+  }
+
+  hydrateProjectsFromDisk(cx) {
+    cx.spawn(async (spawnCx) => {
+      try {
+        const raw = await readTextFile(PROJECTS_FILE()).catch(() => null);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed?.version === 2 && Array.isArray(parsed.projects) && this.projectsList.length === 0) {
+          this.projectsList = parsed.projects;
+          setShared(PROJECTS_KEY, { version: 2, projects: this.projectsList });
+          if (!this.projectId && this.projectsList[0]) {
+            this.projectId = this.projectsList[0].id;
+            this.projInstrInput.set_value(this.projectsList[0].instructions ?? "");
+          }
+          spawnCx.notify();
+        }
+      } catch {}
+    });
+  }
+
+  selectProject(projId, cx) {
+    this.projectId = projId;
+    this.projSubfolders = [];
+    this.projSyncStatus = "";
+    const cur = this.getProject(projId);
+    this.projInstrInput.set_value(cur?.instructions ?? "");
+    cx.notify();
+  }
+
+  createProject(name, cx) {
+    const clean = name.trim();
+    if (!clean) return;
+    const id = `proj_${Math.random().toString(16).slice(2, 10)}`;
+    const next = {
+      id,
+      name: clean,
+      machine: this.newProjMachine || null,
+      instructions: "",
+      folders: [],
+      spaceIds: [],
+      autoScanSubrepos: true,
+      collapsed: false,
+    };
+    this.projectsList = [...this.projectsList, next];
+    this.newProjNameInput.set_value("");
+    this.projectId = id;
+    this.projInstrInput.set_value("");
+    this.projSubfolders = [];
+    this.projSyncStatus = `Created project "${clean}".`;
+    this.saveProjects(cx);
+    cx.notify();
+  }
+
+  deleteProject(projId, cx) {
+    this.projectsList = this.projectsList.filter((p) => p.id !== projId);
+    this.projectId = this.projectsList[0]?.id ?? "";
+    const cur = this.getProject(this.projectId);
+    this.projInstrInput.set_value(cur?.instructions ?? "");
+    this.projSubfolders = [];
+    this.projSyncStatus = "";
+    this.saveProjects(cx);
+    cx.notify();
+  }
+
+  toggleSpaceInProject(projId, spaceId, cx) {
+    const proj = this.getProject(projId);
+    if (!proj) return;
+    const has = (proj.spaceIds ?? []).includes(spaceId);
+    this.projectsList = this.projectsList.map((p) => {
+      const cleaned = (p.spaceIds ?? []).filter((id) => id !== spaceId);
+      if (p.id === projId && !has) {
+        return { ...p, spaceIds: [...cleaned, spaceId] };
+      }
+      return { ...p, spaceIds: cleaned };
+    });
+    this.saveProjects(cx);
+    cx.notify();
+  }
+
+  buildProjectMarkdown(proj) {
+    const lines = [`# Project: ${proj?.name || "Untitled"}`, ""];
+    lines.push("## Linked Folders");
+    const folders = proj?.folders ?? [];
+    if (folders.length === 0) {
+      lines.push("- (none)");
+    } else {
+      for (const f of folders) {
+        const role = f.role?.trim() ? ` — ${f.role.trim()}` : f.label ? ` — ${f.label}` : "";
+        lines.push(`- \`${f.path}\`${role}`);
+      }
+    }
+    if (proj?.instructions?.trim()) {
+      lines.push("", "## Project Instructions", "", proj.instructions.trim());
+    }
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  saveProjects(cx) {
+    const doc = { version: 2, projects: this.projectsList };
+    setShared(PROJECTS_KEY, doc);
+    const proj = this.getProject(this.projectId);
+    const jsonPayload = JSON.stringify(doc, null, 2);
+    const mdPayload = proj ? this.buildProjectMarkdown(proj) : "";
+    const projId = proj?.id ?? "";
+    cx.spawn(async () => {
+      try {
+        await exec("sh", [
+          "-c",
+          'mkdir -p "$1/projects" && printf %s "$2" > "$1/projects.json"',
+          "save-proj",
+          PROJECTS_DIR(),
+          jsonPayload,
+        ]);
+        if (projId) {
+          await writeTextFile(PROJECT_MD_FILE(projId), mdPayload);
+        }
+      } catch {}
+    });
+  }
+
+  addProjectFolder(rawPath, role, cx) {
+    const proj = this.getProject(this.projectId);
+    if (!proj) return;
+    const norm = normalizePath(rawPath, null);
+    if (!norm) return;
+    if ((proj.folders ?? []).some((f) => normalizePath(f.path, null) === norm)) {
+      this.projFolderInput.set_value("");
+      this.projRoleInput.set_value("");
+      cx.notify();
+      return;
+    }
+    const label = norm.split("/").filter(Boolean).pop() || norm;
+    const nextFolders = [...(proj.folders ?? []), { path: rawPath.trim(), label, role: (role ?? "").trim() }];
+    this.mutateProject(proj.id, (p) => ({ ...p, folders: nextFolders }), cx);
+    this.projFolderInput.set_value("");
+    this.projRoleInput.set_value("");
+    cx.notify();
+  }
+
+  removeProjectFolder(idx, cx) {
+    const proj = this.getProject(this.projectId);
+    if (!proj) return;
+    const nextFolders = (proj.folders ?? []).filter((_, i) => i !== idx);
+    this.mutateProject(proj.id, (p) => ({ ...p, folders: nextFolders }), cx);
+    cx.notify();
+  }
+
+  toggleProjectAutoScan(cx) {
+    const proj = this.getProject(this.projectId);
+    if (!proj) return;
+    this.mutateProject(proj.id, (p) => ({ ...p, autoScanSubrepos: p.autoScanSubrepos === false }), cx);
+    cx.notify();
+  }
+
+  scanSubfolders(cx) {
+    const proj = this.getProject(this.projectId);
+    if (!proj || this.projScanning) return;
+    const on = proj.machine || null;
+    const firstFolder = proj.folders?.[0]?.path;
+    const firstSpace = spaces().find((s) => (proj.spaceIds ?? []).includes(s.id));
+    const baseFolder = firstFolder || liveSpaceFolder(firstSpace) || (on ? "~" : `${home()}/Code`);
+    this.projScanning = true;
+    cx.notify();
+    const root = expandHomePath(baseFolder, on);
+    const script =
+      'cd "$1" 2>/dev/null || exit 0; for d in */; do [ -d "$d" ] || continue; d="${d%/}"; g=0; [ -e "$d/.git" ] && g=1; printf "%s\\t%s\\t%s\\n" "$d" "$PWD/$d" "$g"; done';
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec("sh", ["-c", script, "scan", root], on ? { on } : undefined);
+        const rows = [];
+        if (res.code === 0 && res.stdout) {
+          for (const line of res.stdout.split("\n")) {
+            if (!line.trim()) continue;
+            const [name, fullPath, isGit] = line.split("\t");
+            if (name && fullPath) rows.push({ name, path: fullPath, isGit: isGit === "1" });
+          }
+        }
+        this.projSubfolders = rows;
+      } catch {
+        this.projSubfolders = [];
+      } finally {
+        this.projScanning = false;
+        spawnCx.notify();
+      }
+    });
+  }
+
+  browseProjectFolder(cx) {
+    const script =
+      'if command -v zenity >/dev/null 2>&1; then zenity --file-selection --directory --title="Add folder to project" 2>/dev/null; elif command -v kdialog >/dev/null 2>&1; then kdialog --getexistingdirectory "$HOME" 2>/dev/null; fi';
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec("sh", ["-c", script]);
+        const picked = (res.stdout ?? "").trim();
+        if (res.code === 0 && picked) {
+          this.projFolderInput.set_value(picked);
+          spawnCx.notify();
+        }
+      } catch {}
+    });
+  }
+
+  copyProjectContext(cx) {
+    const proj = this.getProject(this.projectId);
+    if (!proj) return;
+    this.saveProjects(cx);
+    const mdPath = PROJECT_MD_FILE(proj.id);
+    const folderList = (proj.folders ?? [])
+      .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
+      .join("\n");
+    const prompt =
+      `Project "${proj.name}" context (${mdPath}):\n` +
+      (folderList ? `Folders involved:\n${folderList}` : "Folders: (none)") +
+      (proj.instructions?.trim() ? `\n\nInstructions:\n${proj.instructions.trim()}` : "");
+    cx.write_to_clipboard(prompt);
+    this.projSyncStatus = "Copied project context to clipboard.";
+    notify({ title: "Project context copied", body: `${proj.name} (${(proj.folders ?? []).length} folders)` });
+    cx.notify();
+  }
+
+  syncProjectAgentFiles(cx) {
+    const proj = this.getProject(this.projectId);
+    if (!proj) return;
+    if ((proj.folders ?? []).length === 0) {
+      this.projSyncStatus = "Add at least one folder to sync AGENTS.md.";
+      cx.notify();
+      return;
+    }
+    this.saveProjects(cx);
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(`${home()}/.local/bin/james-herdr`, [
+          "project",
+          "sync-agents",
+          proj.id,
+        ]);
+        if (res.code !== 0) {
+          this.projSyncStatus = res.stderr?.trim() || "Failed to sync agent files.";
+        } else {
+          const n = (res.stdout ?? "").trim() || "1";
+          this.projSyncStatus = `Synced project context to ${n} agent file(s).`;
+          notify({ title: "Project context synced", body: `Updated ${n} file(s) for ${proj.name}` });
+        }
+      } catch (err) {
+        this.projSyncStatus = String(err);
+      }
+      spawnCx.notify();
+    });
   }
 
   loadExternalModConfigs(cx) {
@@ -1129,6 +1495,7 @@ export default class JamesSettings extends View {
                   .child(tr("set.modules"))
               )
               .child(navItem("default-agent", ICON.sparkles, "Default Agent"))
+              .child(navItem("projects", ICON.folder, "Projects"))
               .child(navItem("ai-commit", ICON.sliders, "AI Commit"))
               .child(navItem("sidebar", ICON.sliders, "Sidebar"))
               .child(navItem("files", ICON.sliders, "Files"))
@@ -1218,6 +1585,105 @@ export default class JamesSettings extends View {
                             )
                           );
                       })
+                    )
+                )
+                .child(
+                  v_flex()
+                    .w_full()
+                    .min_w(0)
+                    .p(12)
+                    .gap(8)
+                    .rounded(8)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .min_w(0)
+                        .items_center()
+                        .justify_between()
+                        .gap(8)
+                        .child(
+                          v_flex()
+                            .flex_1()
+                            .min_w(0)
+                            .gap(2)
+                            .child(
+                              div()
+                                .text_size(12)
+                                .font_weight(600)
+                                .child("Auto-inject workspace prompt on New Agent")
+                            )
+                            .child(
+                              div()
+                                .text_size(11)
+                                .text_color(t.muted)
+                                .child("Automatically passes HERDR_AGENT.md (and current Project context) when launching an agent. You can also toggle it per-launch in the New menu.")
+                            )
+                        )
+                        .child(
+                          h_flex()
+                            .id("def-autoprompt-toggle")
+                            .flex_none()
+                            .px(10)
+                            .py(5)
+                            .rounded(6)
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(this.autoPrompt ? t.accent : t.border)
+                            .when(this.autoPrompt, (e) => e.bg(t.accent + "22"))
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.toggleAutoPrompt(cx);
+                            })
+                            .child(
+                              div()
+                                .text_size(11)
+                                .font_weight(600)
+                                .text_color(this.autoPrompt ? t.accent : t.muted)
+                                .child(this.autoPrompt ? "On" : "Off")
+                            )
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .min_w(0)
+                        .items_center()
+                        .justify_between()
+                        .gap(8)
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_w(0)
+                            .truncate()
+                            .text_size(10.5)
+                            .text_color(t.dim)
+                            .child(HERDR_GUIDE_FILE())
+                        )
+                        .child(
+                          h_flex()
+                            .id("def-copy-guide")
+                            .flex_none()
+                            .px(8)
+                            .py(3)
+                            .gap(4)
+                            .rounded(5)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(t.border)
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              cx.write_to_clipboard(`Read ${HERDR_GUIDE_FILE()} for JamesHerdr CLI instructions (james-herdr / james-todo).`);
+                              notify({ title: "Guide prompt copied", body: "HERDR_AGENT.md reference copied." });
+                            })
+                            .child(svg(ICON.copy).size(11).text_color(t.muted))
+                            .child(div().text_size(10.5).text_color(t.muted).child("Copy prompt"))
+                        )
                     )
                 )
             )
@@ -2099,6 +2565,608 @@ export default class JamesSettings extends View {
                           .text_size(11)
                           .text_color(t.muted)
                           .child(info.statusMsg)
+                      )
+                    )
+                )
+            );
+          })
+          .when(this.section === "projects", (panel) => {
+            const allSpaces = spaces();
+            const allMachines = ["", ...machines().map((m) => m.name)];
+            const proj = this.getProject(this.projectId) ?? this.projectsList[0] ?? null;
+            const projOn = proj?.machine ?? null;
+            const machineSpaces = allSpaces.filter((sp) => (sp.machine ?? null) === projOn);
+            const addedSet = new Set((proj?.folders ?? []).map((f) => normalizePath(f.path, projOn)));
+            const candidates = this.projSubfolders.filter((s) => !addedSet.has(normalizePath(s.path, projOn)));
+
+            return panel.child(
+              v_flex()
+                .flex_1()
+                .h_full()
+                .min_w(0)
+                .min_h(0)
+                .justify_start()
+                .p(16)
+                .gap(12)
+                .overflow_y_scroll()
+                .child(
+                  v_flex()
+                    .w_full()
+                    .min_w(0)
+                    .gap(4)
+                    .child(div().text_size(12.5).font_weight(600).child("Projects (Groups Above Spaces)"))
+                    .child(
+                      div()
+                        .w_full()
+                        .min_w(0)
+                        .text_size(11.5)
+                        .text_color(t.muted)
+                        .child("Group related folders and Spaces under a Project with shared instructions. Unattached Spaces stay standalone.")
+                    )
+                )
+                .child(
+                  h_flex()
+                    .w_full()
+                    .min_w(0)
+                    .gap(6)
+                    .items_center()
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .rounded(6)
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.raised)
+                        .px(8)
+                        .py(4)
+                        .child(
+                          Input.new(this.newProjNameInput)
+                            .w_full()
+                            .text_size(11.5)
+                            .text_color(t.foreground)
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .id("proj-create-btn")
+                        .flex_none()
+                        .h(28)
+                        .px(12)
+                        .gap(4)
+                        .rounded(6)
+                        .items_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(t.accent)
+                        .bg(t.accent + "22")
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.createProject(this.newProjNameInput.value(), cx);
+                        })
+                        .child(svg(ICON.plus).size(11).text_color(t.accent))
+                        .child(div().text_size(11.5).font_weight(600).text_color(t.accent).child("New Project"))
+                    )
+                )
+                .when(allMachines.length > 1, (e) =>
+                  e.child(
+                    h_flex()
+                      .w_full()
+                      .min_w(0)
+                      .gap(5)
+                      .items_center()
+                      .flex_wrap()
+                      .child(div().text_size(10.5).text_color(t.dim).child("Machine:"))
+                      .children(
+                        allMachines.map((m) => {
+                          const active = (this.newProjMachine || "") === m;
+                          return h_flex()
+                            .id(`proj-new-mach-${m || "local"}`)
+                            .h(22)
+                            .px(8)
+                            .rounded(5)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(active ? t.accent : t.border)
+                            .when(active, (el) => el.bg(t.accent + "22"))
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.newProjMachine = m;
+                              cx.notify();
+                            })
+                            .child(
+                              div()
+                                .text_size(10.5)
+                                .text_color(active ? t.accent : t.muted)
+                                .child(m || "This computer")
+                            );
+                        })
+                      )
+                  )
+                )
+                .when(this.projectsList.length > 0, (e) =>
+                  e.child(
+                    h_flex()
+                      .w_full()
+                      .min_w(0)
+                      .gap(6)
+                      .flex_wrap()
+                      .children(
+                        this.projectsList.map((p) => {
+                          const active = p.id === proj?.id;
+                          return h_flex()
+                            .id(`proj-pick-${p.id}`)
+                            .h(26)
+                            .px(10)
+                            .gap(5)
+                            .rounded(6)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(active ? t.accent : t.border)
+                            .when(active, (el) => el.bg(t.accent + "22"))
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.selectProject(p.id, cx);
+                            })
+                            .child(svg(ICON.folder).size(12).text_color(active ? t.accent : t.muted))
+                            .child(
+                              div()
+                                .text_size(11.5)
+                                .font_weight(active ? 600 : 400)
+                                .text_color(active ? t.accent : t.foreground)
+                                .child(p.machine ? `${p.name} (${p.machine})` : p.name)
+                            )
+                            .child(
+                              div()
+                                .text_size(10)
+                                .text_color(t.dim)
+                                .child(`${(p.folders ?? []).length}f·${(p.spaceIds ?? []).length}s`)
+                            );
+                        })
+                      )
+                  )
+                )
+                .when(!proj, (e) =>
+                  e.child(
+                    div()
+                      .p(12)
+                      .rounded(8)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.raised)
+                      .text_size(11.5)
+                      .text_color(t.muted)
+                      .child("No projects yet. Type a name above and click New Project (or run `james-herdr project create \"Name\"` from any terminal).")
+                  )
+                )
+                .when(Boolean(proj), (body) =>
+                  body
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .min_w(0)
+                        .items_center()
+                        .justify_between()
+                        .gap(8)
+                        .child(
+                          div()
+                            .text_size(13)
+                            .font_weight(600)
+                            .text_color(t.foreground)
+                            .child(proj.name)
+                        )
+                        .child(
+                          h_flex()
+                            .gap(6)
+                            .items_center()
+                            .child(
+                              h_flex()
+                                .id("proj-autoscan-toggle")
+                                .flex_none()
+                                .px(8)
+                                .py(3)
+                                .rounded(5)
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(proj.autoScanSubrepos !== false ? t.accent : t.border)
+                                .when(proj.autoScanSubrepos !== false, (el) => el.bg(t.accent + "22"))
+                                .hover((s) => s.bg(t.hover))
+                                .on_mouse_down("left", (_ev, cx) => {
+                                  cx.stop_propagation();
+                                  this.toggleProjectAutoScan(cx);
+                                })
+                                .child(
+                                  div()
+                                    .text_size(10.5)
+                                    .text_color(proj.autoScanSubrepos !== false ? t.accent : t.muted)
+                                    .child(proj.autoScanSubrepos !== false ? "Auto-scan sub-repos: On" : "Auto-scan sub-repos: Off")
+                                )
+                            )
+                            .child(
+                              h_flex()
+                                .id("proj-delete-btn")
+                                .flex_none()
+                                .px(8)
+                                .py(3)
+                                .rounded(5)
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(t.border)
+                                .hover((s) => s.bg(t.hover))
+                                .on_mouse_down("left", (_ev, cx) => {
+                                  cx.stop_propagation();
+                                  this.deleteProject(proj.id, cx);
+                                })
+                                .child(div().text_size(10.5).text_color(t.ansi1).child("Delete"))
+                            )
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .min_w(0)
+                        .gap(6)
+                        .child(div().text_size(12).font_weight(600).child("Attached Spaces"))
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .min_w(0)
+                            .gap(6)
+                            .flex_wrap()
+                            .children(
+                              machineSpaces.map((sp) => {
+                                const attached = (proj.spaceIds ?? []).includes(sp.id);
+                                return h_flex()
+                                  .id(`proj-sp-toggle-${sp.id}`)
+                                  .h(24)
+                                  .px(8)
+                                  .gap(5)
+                                  .rounded(5)
+                                  .items_center()
+                                  .cursor_pointer()
+                                  .border_1()
+                                  .border_color(attached ? t.accent : t.border)
+                                  .when(attached, (el) => el.bg(t.accent + "22"))
+                                  .hover((s) => s.bg(t.hover))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.toggleSpaceInProject(proj.id, sp.id, cx);
+                                  })
+                                  .when(attached, (el) => el.child(svg(ICON.check).size(10).text_color(t.accent)))
+                                  .child(
+                                    div()
+                                      .text_size(11)
+                                      .text_color(attached ? t.accent : t.muted)
+                                      .child(sp.name)
+                                  );
+                              })
+                            )
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .min_w(0)
+                        .gap(6)
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .min_w(0)
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(12).font_weight(600).child("Project Folders"))
+                            .child(
+                              h_flex()
+                                .id("proj-scan-subfolders")
+                                .px(8)
+                                .py(3)
+                                .gap(4)
+                                .rounded(5)
+                                .items_center()
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(t.border)
+                                .hover((s) => s.bg(t.hover))
+                                .on_mouse_down("left", (_ev, cx) => {
+                                  cx.stop_propagation();
+                                  this.scanSubfolders(cx);
+                                })
+                                .child(
+                                  svg(ICON.refresh)
+                                    .size(11)
+                                    .text_color(t.muted)
+                                    .when(this.projScanning, (s) => s.spin(900))
+                                )
+                                .child(div().text_size(10.5).text_color(t.muted).child("Scan subfolders"))
+                            )
+                        )
+                        .when((proj.folders ?? []).length === 0, (e) =>
+                          e.child(
+                            div()
+                              .text_size(11)
+                              .text_color(t.dim)
+                              .child("No folders linked yet.")
+                          )
+                        )
+                        .children(
+                          (proj.folders ?? []).map((f, idx) =>
+                            h_flex()
+                              .id(`proj-folder-${idx}`)
+                              .w_full()
+                              .min_w(0)
+                              .px(10)
+                              .py(6)
+                              .gap(8)
+                              .rounded(6)
+                              .items_center()
+                              .border_1()
+                              .border_color(t.border)
+                              .bg(t.surface ?? t.raised)
+                              .child(svg(ICON.folder).size(13).flex_none().text_color(t.accent))
+                              .child(
+                                v_flex()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .gap(1)
+                                  .child(
+                                    h_flex()
+                                      .gap(6)
+                                      .items_center()
+                                      .child(div().text_size(12).font_weight(500).child(f.label || f.path))
+                                      .when(Boolean(f.role), (r) =>
+                                        r.child(
+                                          div()
+                                            .px(5)
+                                            .py(1)
+                                            .rounded(4)
+                                            .bg(t.accent + "22")
+                                            .text_size(10)
+                                            .text_color(t.accent)
+                                            .child(f.role)
+                                        )
+                                      )
+                                  )
+                                  .child(div().truncate().text_size(10.5).text_color(t.dim).child(f.path))
+                              )
+                              .child(
+                                h_flex()
+                                  .id(`proj-folder-rm-${idx}`)
+                                  .w(22)
+                                  .h(22)
+                                  .flex_none()
+                                  .rounded(5)
+                                  .items_center()
+                                  .justify_center()
+                                  .cursor_pointer()
+                                  .hover((s) => s.bg(t.hover))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.removeProjectFolder(idx, cx);
+                                  })
+                                  .child(svg(ICON.close).size(12).text_color(t.muted))
+                              )
+                          )
+                        )
+                        .when(candidates.length > 0, (e) =>
+                          e.child(
+                            h_flex()
+                              .gap(5)
+                              .flex_wrap()
+                              .pt(2)
+                              .children(
+                                candidates.map((sub, i) =>
+                                  h_flex()
+                                    .id(`proj-sub-${i}`)
+                                    .px(8)
+                                    .py(3)
+                                    .gap(4)
+                                    .rounded(5)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .bg(t.raised)
+                                    .hover((s) => s.bg(t.hover).border_color(t.accent))
+                                    .on_mouse_down("left", (_ev, cx) => {
+                                      cx.stop_propagation();
+                                      this.addProjectFolder(sub.path, sub.isGit ? "git repo" : "", cx);
+                                    })
+                                    .child(svg(ICON.plus).size(10).text_color(t.accent))
+                                    .child(
+                                      div()
+                                        .text_size(10.5)
+                                        .text_color(t.foreground)
+                                        .child(sub.isGit ? `${sub.name} (git)` : sub.name)
+                                    )
+                                )
+                              )
+                          )
+                        )
+                        .child(
+                          v_flex()
+                            .w_full()
+                            .min_w(0)
+                            .p(8)
+                            .gap(6)
+                            .rounded(8)
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.chrome ?? t.raised)
+                            .child(
+                              h_flex()
+                                .w_full()
+                                .min_w(0)
+                                .gap(6)
+                                .items_center()
+                                .child(
+                                  div()
+                                    .flex_1()
+                                    .min_w(0)
+                                    .rounded(6)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .bg(t.background)
+                                    .px(8)
+                                    .py(4)
+                                    .child(
+                                      Input.new(this.projFolderInput)
+                                        .w_full()
+                                        .text_size(11.5)
+                                        .text_color(t.foreground)
+                                    )
+                                )
+                                .when(!projOn, (row) =>
+                                  row.child(
+                                    h_flex()
+                                      .id("proj-browse-btn")
+                                      .flex_none()
+                                      .h(28)
+                                      .px(10)
+                                      .rounded(6)
+                                      .items_center()
+                                      .cursor_pointer()
+                                      .border_1()
+                                      .border_color(t.border)
+                                      .bg(t.raised)
+                                      .hover((s) => s.bg(t.hover))
+                                      .on_mouse_down("left", (_ev, cx) => {
+                                        cx.stop_propagation();
+                                        this.browseProjectFolder(cx);
+                                      })
+                                      .child(div().text_size(11.5).text_color(t.muted).child("Browse"))
+                                  )
+                                )
+                            )
+                            .child(
+                              h_flex()
+                                .w_full()
+                                .min_w(0)
+                                .gap(6)
+                                .items_center()
+                                .child(
+                                  div()
+                                    .flex_1()
+                                    .min_w(0)
+                                    .rounded(6)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .bg(t.background)
+                                    .px(8)
+                                    .py(4)
+                                    .child(
+                                      Input.new(this.projRoleInput)
+                                        .w_full()
+                                        .text_size(11.5)
+                                        .text_color(t.foreground)
+                                    )
+                                )
+                                .child(
+                                  h_flex()
+                                    .id("proj-add-folder-btn")
+                                    .flex_none()
+                                    .h(28)
+                                    .px(12)
+                                    .gap(4)
+                                    .rounded(6)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(t.accent)
+                                    .bg(t.accent + "22")
+                                    .hover((s) => s.bg(t.hover))
+                                    .on_mouse_down("left", (_ev, cx) => {
+                                      cx.stop_propagation();
+                                      this.addProjectFolder(
+                                        this.projFolderInput.value(),
+                                        this.projRoleInput.value(),
+                                        cx
+                                      );
+                                    })
+                                    .child(svg(ICON.plus).size(11).text_color(t.accent))
+                                    .child(div().text_size(11.5).font_weight(600).text_color(t.accent).child("Add Folder"))
+                                )
+                            )
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .min_w(0)
+                        .gap(6)
+                        .child(div().text_size(12).font_weight(600).child("Project Instructions"))
+                        .child(
+                          div()
+                            .h(110)
+                            .rounded(8)
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.raised)
+                            .p(8)
+                            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                            .child(
+                              Textarea.new(this.projInstrInput)
+                                .size_full()
+                                .text_size(11.5)
+                                .text_color(t.foreground)
+                            )
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .gap(8)
+                        .items_center()
+                        .child(
+                          h_flex()
+                            .id("proj-sync-agents")
+                            .px(12)
+                            .py(6)
+                            .gap(6)
+                            .rounded(6)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(t.accent)
+                            .bg(t.selected)
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.syncProjectAgentFiles(cx);
+                            })
+                            .child(svg(ICON.sparkles).size(12).text_color(t.accent))
+                            .child(div().text_size(11.5).font_weight(600).child("Sync to AGENTS.md"))
+                        )
+                        .child(
+                          h_flex()
+                            .id("proj-copy-ctx")
+                            .px(12)
+                            .py(6)
+                            .gap(6)
+                            .rounded(6)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.raised)
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.copyProjectContext(cx);
+                            })
+                            .child(svg(ICON.copy).size(12).text_color(t.muted))
+                            .child(div().text_size(11.5).text_color(t.foreground).child("Copy Project Context"))
+                        )
+                    )
+                    .when(Boolean(this.projSyncStatus), (e) =>
+                      e.child(
+                        div()
+                          .text_size(11)
+                          .text_color(t.muted)
+                          .child(this.projSyncStatus)
                       )
                     )
                 )
