@@ -38,8 +38,8 @@ export default class WorkspaceStatus extends View {
       ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
       : null;
     const parts = [
-      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md`,
-      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+      `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
+      `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md`,
     ];
     if (proj) {
       const folders = (proj.folders ?? [])

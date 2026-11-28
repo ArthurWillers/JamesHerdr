@@ -54,6 +54,8 @@ export default class NewMenu extends View {
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.useAutoPrompt = shared("james.autoPrompt") !== false;
+    this.aiMemoryAvailable = !machine && shared("james.aiMemoryAvailable") === true;
+    this.useAiMemory = this.aiMemoryAvailable && shared("james.useAiMemory") === true;
     this.selectedModels = {};
     this.modelPickerAgent = null;
     this.loadingModels = false;
@@ -104,12 +106,12 @@ export default class NewMenu extends View {
     const dir = `${home()}/.local/share/james-herdr`;
     const guide = `${dir}/HERDR_AGENT.md`;
     if (central) {
-      return `You are the Central Workspace Agent for JamesHerdr (outside any project). Read ${guide} for CLI access via \`james-herdr\` (\`jh\`) and \`james-todo\`.`;
+      return `You are the Central Workspace Agent for JamesHerdr (outside any project). Run \`jh --agent context\` for live workspace state and read ${guide} for full CLI access via \`jh\`.`;
     }
     if (!this.useAutoPrompt && !forceInclude) return null;
     const parts = [
-      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${guide}`,
-      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+      `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
+      `Workspace CLI guide (\`jh\`): ${guide}`,
     ];
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = this.projectId
@@ -133,6 +135,8 @@ export default class NewMenu extends View {
 
   launchInProject(proj, mode, agent = null) {
     const model = agent ? this.selectedModels[agent.key] || "" : "";
+    const baseArgv = agent ? withModelArg(agent.run, model) : null;
+    const argv = baseArgv && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
     setShared("james.projectLaunchReq", {
       projectId: proj.id,
       folder: this.selectedFolder || proj.folders?.[0]?.path || "",
@@ -140,7 +144,7 @@ export default class NewMenu extends View {
         ? (this.selectedFolder.replace(/\/+$/, "").split("/").pop() || proj.name)
         : proj.name,
       mode,
-      argv: agent ? withModelArg(agent.run, model) : null,
+      argv,
       agentName: agent?.name ?? null,
       useAutoPrompt: this.useAutoPrompt,
       at: Date.now(),
@@ -152,7 +156,8 @@ export default class NewMenu extends View {
     const bin = agentBin(agent);
     const isAgy = bin === "agy";
     const baseArgv = withModelArg(agent.run, this.selectedModels[agent.key] || "");
-    const finalArgv = task && isAgy ? [...baseArgv, "-i", task] : baseArgv;
+    const withTaskArgv = task && isAgy ? [...baseArgv, "-i", task] : baseArgv;
+    const finalArgv = !central && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
     const finalTask = task && !isAgy ? task : undefined;
     if (central) {
       const centralDir = `${home()}/.local/share/james-herdr`;
@@ -456,6 +461,33 @@ export default class NewMenu extends View {
                         .text_color(this.useAutoPrompt ? t.accent : t.dim)
                         .child(this.useAutoPrompt ? "Prompt: ON" : "Prompt: OFF"),
                     ),
+                )
+                .when(this.aiMemoryAvailable, (el) =>
+                  el.child(
+                    h_flex()
+                      .id("new-menu-proj-aimemory")
+                      .px(6)
+                      .py(2)
+                      .rounded(4)
+                      .cursor_pointer()
+                      .border_1()
+                      .border_color(this.useAiMemory ? t.accent : t.border)
+                      .when(this.useAiMemory, (p) => p.bg(t.accent + "22"))
+                      .hover((s) => s.bg(t.hover))
+                      .tooltip("Wrap launch with `ai-memory run`")
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.useAiMemory = !this.useAiMemory;
+                        cx.notify();
+                      })
+                      .child(
+                        div()
+                          .text_size(10)
+                          .font_weight(600)
+                          .text_color(this.useAiMemory ? t.accent : t.dim)
+                          .child(this.useAiMemory ? "Mem: ON" : "Mem: OFF"),
+                      ),
+                  ),
                 ),
             ),
         )
@@ -630,6 +662,33 @@ export default class NewMenu extends View {
                         .text_color(this.useAutoPrompt ? t.accent : t.dim)
                         .child(this.useAutoPrompt ? "Prompt: ON" : "Prompt: OFF")
                     )
+                )
+                .when(this.aiMemoryAvailable, (el) =>
+                  el.child(
+                    h_flex()
+                      .id("new-menu-aimemory")
+                      .px(6)
+                      .py(2)
+                      .rounded(4)
+                      .cursor_pointer()
+                      .border_1()
+                      .border_color(this.useAiMemory ? t.accent : t.border)
+                      .when(this.useAiMemory, (p) => p.bg(t.accent + "22"))
+                      .hover((s) => s.bg(t.hover))
+                      .tooltip("Wrap launch with `ai-memory run`")
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.useAiMemory = !this.useAiMemory;
+                        cx.notify();
+                      })
+                      .child(
+                        div()
+                          .text_size(10)
+                          .font_weight(600)
+                          .text_color(this.useAiMemory ? t.accent : t.dim)
+                          .child(this.useAiMemory ? "Mem: ON" : "Mem: OFF"),
+                      ),
+                  ),
                 )
             )
         )

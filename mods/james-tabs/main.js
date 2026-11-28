@@ -235,21 +235,15 @@ export default class Tabs extends View {
     cx.spawn(async (spawnCx) => {
       for (;;) {
         const cmd = await nextCommand();
-        if (cmd === "default_agent") {
-          const def = shared("james.defaultAgent");
-          const space = spaces().find(s => s.active);
-          if (def?.run) run("tab.new", { name: def.name, space: space?.id, argv: def.run });
-          else openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580, props: { section: "default-agent" } });
-        } else if (cmd === "copy_prompt") {
+        const buildPromptForSpace = (space) => {
           const dir = `${home()}/.local/share/james-herdr`;
-          const space = spaces().find(s => s.active);
           const projects = shared("james.projects.v2")?.projects ?? [];
           const proj = space?.id
             ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
             : null;
           const parts = [
-            `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md`,
-            `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+            `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
+            `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md`,
           ];
           if (proj) {
             const folders = (proj.folders ?? [])
@@ -263,7 +257,33 @@ export default class Tabs extends View {
                 (extra ? `\n\nInstructions:\n${extra}` : "")
             );
           }
-          spawnCx.write_to_clipboard(parts.join("\n"));
+          return { text: parts.join("\n"), proj };
+        };
+        if (cmd === "default_agent") {
+          const def = shared("james.defaultAgent");
+          const space = spaces().find(s => s.active);
+          if (def?.run) {
+            const usePrompt = shared("james.autoPrompt") !== false;
+            const task = usePrompt ? buildPromptForSpace(space).text : null;
+            const bin = (def.run?.[0] ?? "").split("/").pop();
+            const isAgy = bin === "agy";
+            const withTaskArgv = task && isAgy ? [...def.run, "-i", task] : def.run;
+            const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
+            const finalArgv = useMem ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
+            const finalTask = task && !isAgy ? task : undefined;
+            run("tab.new", {
+              name: def.name,
+              space: space?.id,
+              argv: finalArgv,
+              ...(finalTask ? { task: finalTask } : {}),
+            });
+          } else {
+            openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580, props: { section: "default-agent" } });
+          }
+        } else if (cmd === "copy_prompt") {
+          const space = spaces().find(s => s.active);
+          const { text, proj } = buildPromptForSpace(space);
+          spawnCx.write_to_clipboard(text);
           const msg = {
             title: "Initial prompt copied",
             body: proj ? `Project: ${proj.name}` : "Workspace CLI guides copied",

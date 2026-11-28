@@ -52,7 +52,7 @@ const GLOBAL_KEY = "__global__";
 const STORE_DIR = `${home()}/.local/share/james-herdr`;
 const STORE_FILE = `${STORE_DIR}/todos.json`;
 const GUIDE_FILE = `${STORE_DIR}/AGENT_GUIDE.md`;
-const AGENT_BIN = `${home()}/.local/bin/james-todo`;
+const AGENT_BIN = `${home()}/.local/bin/jh`;
 
 const PRIO_ORDER = ["medium", "high", "low"];
 const prioColor = (t, p) =>
@@ -244,7 +244,7 @@ export default class JamesTodos extends View {
         this.agentCliReady = true;
         notify({
           title: "To-do Agent CLI enabled",
-          body: "Agents can now run `james-todo` from any terminal.",
+          body: "Agents can now run `jh todo` from any terminal.",
         });
       } catch (e) {
         notify({
@@ -456,7 +456,7 @@ export default class JamesTodos extends View {
       : null;
     const parts = [body];
     if (this.agentCliReady) {
-      parts.push(`(Herdr To-do ID: ${shortId} — run \`james-todo done ${shortId}\` when completed. CLI guide: ${GUIDE_FILE})`);
+      parts.push(`(Herdr To-do ID: ${shortId} — run \`jh todo done ${shortId}\` when completed. CLI guide: ${GUIDE_FILE})`);
     }
     if (proj && (proj.instructions?.trim() || (proj.folders?.length ?? 0) > 0)) {
       const linked = (proj.folders ?? [])
@@ -1046,7 +1046,7 @@ export default class JamesTodos extends View {
                 .text_size(10.5)
                 .text_color(this.agentCliReady ? t.accent : t.foreground)
                 .hover((s) => s.bg(t.hover))
-                .tooltip("Install james-todo CLI & global agent rules")
+                .tooltip("Install jh CLI & global agent rules")
                 .on_mouse_down("left", (_ev, cx) => {
                   cx.stop_propagation();
                   this.setupAgentCli(cx);

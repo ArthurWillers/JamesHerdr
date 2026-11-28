@@ -295,6 +295,8 @@ export default class JamesSettings extends View {
     this.alertsCfg = { blocked: true, done: true };
 
     this.autoPrompt = shared("james.autoPrompt") !== false;
+    this.useAiMemory = shared("james.useAiMemory") === true;
+    this.aiMemoryAvailable = shared("james.aiMemoryAvailable") === true;
     const savedV2 = shared(PROJECTS_KEY);
     this.projectsList = Array.isArray(savedV2?.projects) ? [...savedV2.projects] : [];
     const reqProjId = props()?.projectId;
@@ -349,10 +351,12 @@ export default class JamesSettings extends View {
     this.hydrateProjectsFromDisk(cx);
   }
 
-  toggleAutoPrompt(cx) {
-    this.autoPrompt = !this.autoPrompt;
-    setShared("james.autoPrompt", this.autoPrompt);
-    const payload = JSON.stringify({ autoPrompt: this.autoPrompt }, null, 2);
+  saveWorkspaceConfig(cx) {
+    const payload = JSON.stringify(
+      { autoPrompt: this.autoPrompt, useAiMemory: this.useAiMemory },
+      null,
+      2,
+    );
     cx.spawn(async () => {
       try {
         await exec("sh", [
@@ -364,6 +368,19 @@ export default class JamesSettings extends View {
         ]);
       } catch {}
     });
+  }
+
+  toggleAutoPrompt(cx) {
+    this.autoPrompt = !this.autoPrompt;
+    setShared("james.autoPrompt", this.autoPrompt);
+    this.saveWorkspaceConfig(cx);
+    cx.notify();
+  }
+
+  toggleAiMemory(cx) {
+    this.useAiMemory = !this.useAiMemory;
+    setShared("james.useAiMemory", this.useAiMemory);
+    this.saveWorkspaceConfig(cx);
     cx.notify();
   }
 
@@ -589,8 +606,8 @@ export default class JamesSettings extends View {
       .join("\n");
     const prompt =
       `You are working on project "${proj.name}".\n` +
-      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md\n` +
-      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md\n` +
+      `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\`\n` +
+      `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md\n` +
       `Project context & instructions: ${mdPath}\n` +
       (folderList ? `Project folders:\n${folderList}` : "") +
       (proj.instructions?.trim() ? `\n\nInstructions:\n${proj.instructions.trim()}` : "");
@@ -1652,11 +1669,108 @@ export default class JamesSettings extends View {
                             .hover((s) => s.bg(t.hover))
                             .on_mouse_down("left", (_ev, cx) => {
                               cx.stop_propagation();
-                              cx.write_to_clipboard(`Read ${HERDR_GUIDE_FILE()} for JamesHerdr CLI instructions (james-herdr / james-todo).`);
+                              cx.write_to_clipboard(`Read ${HERDR_GUIDE_FILE()} for JamesHerdr CLI instructions (jh).`);
                               notify({ title: "Guide prompt copied", body: "HERDR_AGENT.md reference copied." });
                             })
                             .child(svg(ICON.copy).size(11).text_color(t.muted))
                             .child(div().text_size(10.5).text_color(t.muted).child("Copy prompt"))
+                        )
+                    )
+                )
+                .child(
+                  v_flex()
+                    .w_full()
+                    .min_w(0)
+                    .p(12)
+                    .gap(8)
+                    .rounded(8)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .min_w(0)
+                        .items_center()
+                        .justify_between()
+                        .gap(10)
+                        .child(
+                          v_flex()
+                            .flex_1()
+                            .min_w(0)
+                            .gap(2)
+                            .child(
+                              div()
+                                .text_size(12)
+                                .font_weight(600)
+                                .text_color(t.foreground)
+                                .child("Long-Term Memory (ai-memory · Optional)")
+                            )
+                            .child(
+                              div()
+                                .text_size(11)
+                                .text_color(t.muted)
+                                .child(
+                                  this.aiMemoryAvailable
+                                    ? "Wraps new agent launches with `ai-memory run` for cross-agent handoffs and shared wiki memory. Toggleable per-launch in the New menu."
+                                    : "Optional integration with akitaonrails/ai-memory. Install it to enable `ai-memory run` wrapping and `jh memory` commands."
+                                )
+                            )
+                        )
+                        .when(this.aiMemoryAvailable, (el) =>
+                          el.child(
+                            h_flex()
+                              .id("def-aimemory-toggle")
+                              .flex_none()
+                              .px(10)
+                              .py(4)
+                              .rounded(6)
+                              .items_center()
+                              .cursor_pointer()
+                              .border_1()
+                              .border_color(this.useAiMemory ? t.accent : t.border)
+                              .when(this.useAiMemory, (e) => e.bg(t.accent + "22"))
+                              .hover((s) => s.bg(t.hover))
+                              .on_mouse_down("left", (_ev, cx) => {
+                                cx.stop_propagation();
+                                this.toggleAiMemory(cx);
+                              })
+                              .child(
+                                div()
+                                  .text_size(11)
+                                  .font_weight(600)
+                                  .text_color(this.useAiMemory ? t.accent : t.muted)
+                                  .child(this.useAiMemory ? "On" : "Off")
+                              )
+                          )
+                        )
+                        .when(!this.aiMemoryAvailable, (el) =>
+                          el.child(
+                            h_flex()
+                              .id("def-aimemory-open-install")
+                              .flex_none()
+                              .px(8)
+                              .py(4)
+                              .gap(4)
+                              .rounded(5)
+                              .items_center()
+                              .cursor_pointer()
+                              .border_1()
+                              .border_color(t.border)
+                              .hover((s) => s.bg(t.hover))
+                              .on_mouse_down("left", (_ev, cx) => {
+                                cx.stop_propagation();
+                                cx.spawn(async () => {
+                                  await exec("sh", [
+                                    "-c",
+                                    'xdg-open "$1" >/dev/null 2>&1 || open "$1" >/dev/null 2>&1 || true',
+                                    "open-url",
+                                    "https://aimemory.sh/install/",
+                                  ]).catch(() => null);
+                                });
+                              })
+                              .child(div().text_size(10.5).text_color(t.accent).child("Install guide ↗"))
+                          )
                         )
                     )
                 )
