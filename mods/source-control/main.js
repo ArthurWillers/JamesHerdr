@@ -1618,36 +1618,42 @@ fi
       )
       .child(
         h_flex()
-          .id("sc-branch-btn")
           .flex_1()
           .min_w(0)
-          .h(24)
-          .px(6)
-          .gap(4)
-          .rounded(5)
           .items_center()
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .tooltip(tr("sc.switch_branch"))
-          .on_mouse_down("left", (_ev, cx) => {
-            cx.stop_propagation();
-            openOverlay({
-              mod: "worktree",
-              kind: "dialog",
-              width: 560,
-              height: 480,
-              props: { space: spaceId, folder: cwd, action: "open" },
-            });
-          })
-          .child(svg(ICON.branch).size(12).flex_none().text_color(t.accent))
           .child(
-            div()
+            h_flex()
+              .id("sc-branch-btn")
               .min_w(0)
-              .truncate()
-              .text_size(12)
-              .font_weight(500)
-              .text_color(t.accent)
-              .child(this.branch || "git")
+              .max_w_full()
+              .h(24)
+              .px(6)
+              .gap(4)
+              .rounded(5)
+              .items_center()
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .tooltip(tr("sc.switch_branch"))
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                openOverlay({
+                  mod: "worktree",
+                  kind: "dialog",
+                  width: 560,
+                  height: 480,
+                  props: { space: spaceId, folder: cwd, action: "open" },
+                });
+              })
+              .child(svg(ICON.branch).size(12).flex_none().text_color(t.accent))
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .text_size(12)
+                  .font_weight(500)
+                  .text_color(t.accent)
+                  .child(this.branch || "git")
+              )
           )
       )
       .when(Boolean(this.statusFlash), (el) =>
