@@ -2,22 +2,24 @@
 
 Personal [Herdr](https://herdr.dev) workspace layout, mods, and [Omarchy](https://omarchy.org) theme integration.
 
+![JamesHerdr Preview](preview.png)
+
 ## Features
 
-- **`better-sidebar` (customized)**: Based on `munza/herdr-mods/better-sidebar`, extended with the JamesHerdr Cockpit dock (`Dashboard`, `To-do`, `Runbook`, `Notes`, `Routines`, `GitHub`, and **Central Agent**), per-machine collapsible **Projects** (grouping linked folders & Spaces with shared instructions) above standalone Spaces, `+` launch menus on every Project and Space, background routines ticker, `~/` home space creation, and live CLI bridge syncing.
+- **`better-sidebar` (customized)**: Based on `munza/herdr-mods/better-sidebar`, extended with the JamesHerdr Cockpit dock (`Dashboard`, `To-do`, `Runbook`, `Notes`, `Routines`, `GitHub`, and **Central Agent**), per-machine collapsible **Projects** (grouping linked folders & Spaces with shared instructions) above standalone Spaces, startup auto-collapse (only the active Project and Space start expanded), `+` launch menus on every Project and Space, background routines ticker, `~/` home space creation, and live bidirectional CLI bridge syncing (`state.json` with spaces & running agents, `projects.json`, `notes.json`, `routines.json`, `config.json`, and `cmd-queue.jsonl`).
 - **`better-files` (customized)**: Based on `munza/herdr-mods/better-files`, adding a multi-folder Project switcher bar, a one-click whole-file `Copy` button, automatic native text selection on clean files, a `Select` toggle for modified files with git gutter marks, and an inline `Edit` / `Save` (`Ctrl+S`) / `Revert` mode for local and remote files.
 - **`james-dashboard`**: Cockpit-style agent-agnostic General Overview with live agent status counters, `Needs You` spotlight, `Apps` quick-launcher, General to-dos with priority picker, Global runbook shortcuts, and live General notes.
-- **`james-todos`**: Minimal agentic To-do list (`Space`, `General`, `All` tabs) with inline `@due` & `!high`/`!low` parsing, expandable task notes, double-click inline editing, collapsible `Done` section, `Send to agent` card (`Current conversation`, `Start a new one`, `Copy prompt with instructions`), and live disk sync with `~/.local/share/james-herdr/todos.json` + the `james-todo` CLI.
-- **`james-runbook`**: Project-aware and General command runbook with multi-folder script detection (`package.json`, `composer.json`, `Makefile`, `Cargo.toml`) across all folders in a Project, per-folder `cwd` execution, Shell / Agent / Split (multi-terminal in one tab) commands, and inline editing.
-- **`james-routines`**: Scheduled commands and agent prompts supporting 24/7 OS-level execution (`crontab` / `systemd --user` on local or remote machines) or in-app Herdr timers, with remote log viewer.
+- **`james-todos`**: Minimal agentic To-do list (`Space`, `General`, `All` tabs) with inline `@due` & `!high`/`!low` parsing, expandable task notes, double-click inline editing, collapsible `Done` section, `Send to agent` card (`Current conversation`, `Start a new one`, `Copy prompt with instructions`), and live disk sync with `~/.local/share/james-herdr/todos.json` + `jh todo`.
+- **`james-runbook`**: Project-aware and General command runbook with multi-folder script detection (`package.json`, `composer.json`, `Makefile`, `Cargo.toml`) across all folders in a Project, ignore/restore controls for detected scripts, per-folder `cwd` execution, Shell / Agent / Split (multi-terminal in one tab) commands, and inline editing.
+- **`james-routines`**: Scheduled commands and agent prompts supporting 24/7 OS-level execution (`crontab` / `systemd --user` on local or remote machines) or in-app Herdr timers, with remote log viewer and CLI control (`jh routine`).
 - **`james-github`**: Zero-config GitHub hub (`gh api graphql`) for Pull Requests, Issues, and CI & GitHub Pages failures across all accessible repos/orgs, with filters, alert muting, `Copy` prompt buttons, and 1-click Default Agent launch.
-- **`james-notes`**: Persistent Markdown scratchpad with per-Space and General scopes and auto-save.
+- **`james-notes`**: Persistent Markdown scratchpad with per-Space and General scopes, auto-save, and live CLI sync (`jh note`).
 - **`source-control`**: VS Code-inspired multi-repository Source Control panel with a Project repo switcher bar (powered by parallel Go `git-scan`), header Pull/Push sync counters, AI commit message generation (Global + per-Space prompt & diff ignore patterns, including Ollama support, background generation & per-repo drafts), Commit/Push/Amend actions (`Ctrl+Enter` + 72-char counter), `Merge Conflicts` & `Stashes` sections, flat/tree file views with Material icons (`better-icons`) opening in `better-files`, a multi-lane interactive commit `Graph` (All/Branch toggle + commit actions), and a dedicated centre diff tab (inline & side-by-side, `Full file`, Stage/Unstage, prev/next file nav, and syntax highlighting).
-- **`better-alerts` (customized)**: Based on `munza/herdr-mods/better-alerts`, adding a shared `better-alerts.queue` so all JamesHerdr mods (`source-control`, `james-routines`, `james-tabs`, `better-sidebar`, `james-todos`) also dispatch native Linux/Hyprland OS notifications alongside in-app toasts.
-- **`james-settings`**: Unified settings dialog for **Default Agent** (including **Auto-Prompt** toggle for `HERDR_AGENT.md`), **Projects** (multi-folder groups, per-machine projects, attached spaces, instructions, `Sync to AGENTS.md`), **AI Commit**, **Sidebar** (`better-sidebar`), **Files** (`better-files`), **Alerts** (`better-alerts`), and **Omarchy**.
-- **`james-tabs`, `james-pane` & `james-new-menu`**: Custom tab bar with smart auto-titling, split-pane **Detach to own tab** button, startup Omarchy theme sync, and a `+` menu showing only genuinely installed CLIs with per-launch `Prompt: ON/OFF` toggle, Project folder picker, and **Central Agent** launch.
-- **`cli/` (`james-herdr`, `jh`, `james-todo`)**: Single native Go binary (`cli/main.go`) installed into `~/.local/bin/` via `./cli/install.sh` (zero Python dependencies), giving agents and terminals fast CLI control over Projects, Spaces, Agents, Settings, To-dos, `AGENTS.md` sync, and parallel Git scanning, documented in `~/.local/share/james-herdr/HERDR_AGENT.md`.
-- **`james-chrome`, `james-status`, `activity-bar`**: Top sidebar brand/chrome, shared icons & English UI dictionary, status bar, and right activity rail.
+- **`better-alerts` (customized) & `james-toast`**: `better-alerts` dispatches native OS notifications (with Hyprland window focus on click, or 1-click **Copy error** on error alerts) when you are outside Herdr, while `james-toast` handles in-app toasts without duplicating agent-finished alerts and adds a **Copy** button on error toasts.
+- **`james-settings`**: Unified settings dialog for **Default Agent** (including **Auto-Prompt** toggle for `HERDR_AGENT.md` and optional **Long-Term Memory (`ai-memory`)** toggle), **Projects** (multi-folder groups, per-machine projects, attached spaces, shared instructions, `Copy Initial Prompt`), **AI Commit**, **Sidebar** (`better-sidebar`), **Files** (`better-files`), **Alerts** (`better-alerts`), and **Omarchy**.
+- **`james-tabs`, `james-pane` & `james-new-menu`**: Custom tab bar with smart auto-titling and `copy_prompt` shortcut, split-pane **Detach to own tab** button, startup Omarchy theme sync, and a `+` menu showing only genuinely installed CLIs with per-agent **Model picker** (`--model` / `-m`), `Prompt: ON/OFF` toggle (including custom Project instructions), `Copy` initial prompt button, optional `Mem: ON/OFF` toggle (`ai-memory run`), Project folder picker, and **Central Agent** launch.
+- **`cli/` (`jh` / `james-herdr`)**: Single native Go binary (`cli/main.go`) installed into `~/.local/bin/` via `./cli/install.sh` (zero Python dependencies), with global **`--agent`** compact JSON mode (`{"ok":true,"data":...}`), 1-call `context` snapshot, parallel Git scanning (`project status` / `git-scan`), and full control over Projects, Spaces, Agents (`list`/`launch`/`send`/`focus`), Notes, Routines, To-dos (`jh todo`), Config, and optional `ai-memory` (`jh memory`), documented in `~/.local/share/james-herdr/HERDR_AGENT.md`.
+- **`james-chrome`, `james-status`, `activity-bar`**: Top sidebar brand/chrome, shared icons & English UI dictionary, status bar (with one-click `copy prompt`), and right activity rail.
 - **`themes/`**: Bundled native Omarchy themes styled with unified sidebar/topbar chrome (`colors.chrome = background`) and darker panel contrast (`colors.canvas = dark_background`).
 
 ## External Mod Prerequisites
@@ -28,12 +30,12 @@ JamesHerdr uses one optional unmodified upstream mod from [munza/herdr-mods](htt
 
 ## Installation
 
-> **Prerequisite:** [Go](https://go.dev/) 1.22+ (for building the `james-herdr` / `jh` / `james-todo` native CLI binary) and `~/.local/bin` on your `PATH`.
+> **Prerequisite:** [Go](https://go.dev/) 1.22+ (for building the `jh` / `james-herdr` native CLI binary) and `~/.local/bin` on your `PATH`.
 
-1. Clone the repository:
+1. Clone the repository into `~/.config/james-herdr`:
 
 ```bash
-git clone https://github.com/ArthurWillers/JamesHerdr.git ~/Code/JamesHerdr
+git clone https://github.com/ArthurWillers/JamesHerdr.git ~/.config/james-herdr
 ```
 
 2. Install the optional upstream `better-icons` mod from `munza/herdr-mods`:
@@ -51,24 +53,24 @@ rm -rf /tmp/herdr-mods
 ```bash
 mkdir -p ~/.config/herdr-app/{layouts,mods,themes,scripts}
 
-ln -sfn ~/Code/JamesHerdr/layouts/JamesHerdr.json ~/.config/herdr-app/layouts/JamesHerdr.json
+ln -sfn ~/.config/james-herdr/layouts/JamesHerdr.json ~/.config/herdr-app/layouts/JamesHerdr.json
 
-for mod in ~/Code/JamesHerdr/mods/*; do
+for mod in ~/.config/james-herdr/mods/*; do
   ln -sfn "$mod" ~/.config/herdr-app/mods/"$(basename "$mod")"
 done
 
-for theme in ~/Code/JamesHerdr/themes/*.json; do
+for theme in ~/.config/james-herdr/themes/*.json; do
   ln -sfn "$theme" ~/.config/herdr-app/themes/"$(basename "$theme")"
 done
 
-ln -sfn ~/Code/JamesHerdr/scripts/omarchy-theme-sync.sh ~/.config/herdr-app/scripts/omarchy-theme-sync.sh
+ln -sfn ~/.config/james-herdr/scripts/omarchy-theme-sync.sh ~/.config/herdr-app/scripts/omarchy-theme-sync.sh
 ```
 
-4. Build & install the native Go CLI (`james-herdr`, `jh`, `james-todo`) and agent rules:
+4. Build & install the single native Go CLI (`james-herdr`, alias `jh`) and agent rules:
 
 ```bash
-~/Code/JamesHerdr/cli/install.sh
-~/Code/JamesHerdr/mods/james-todos/setup.sh
+~/.config/james-herdr/cli/install.sh
+~/.config/james-herdr/mods/james-todos/setup.sh
 ```
 
 5. Switch Herdr to the `JamesHerdr` layout:
@@ -82,22 +84,67 @@ herdr-app do layout.switch '{"name":"JamesHerdr"}'
 ```text
 Read ~/.config/herdr-app/AGENTS.md, then install and configure the JamesHerdr layout on this machine:
 
-1. Clone https://github.com/ArthurWillers/JamesHerdr.git into ~/Code/JamesHerdr (or pull latest if it already exists).
+1. Clone https://github.com/ArthurWillers/JamesHerdr.git into ~/.config/james-herdr (or pull latest if it already exists).
 2. Install the optional upstream mod from https://github.com/munza/herdr-mods into ~/.config/herdr-app/mods/ (by copying, NOT symlinking):
    - better-icons/mods/better-icons -> ~/.config/herdr-app/mods/better-icons
-3. Create ~/.config/herdr-app/{layouts,mods,themes,scripts} and symlink from ~/Code/JamesHerdr:
+3. Create ~/.config/herdr-app/{layouts,mods,themes,scripts} and symlink from ~/.config/james-herdr:
    - layouts/JamesHerdr.json -> ~/.config/herdr-app/layouts/JamesHerdr.json
    - every folder in mods/* -> ~/.config/herdr-app/mods/
    - every file in themes/*.json -> ~/.config/herdr-app/themes/
    - scripts/omarchy-theme-sync.sh -> ~/.config/herdr-app/scripts/omarchy-theme-sync.sh (ensure chmod +x).
-4. Build and install the native Go CLI (`james-herdr`, `jh`, `james-todo`) and agent guides/rules by running:
-   - ~/Code/JamesHerdr/cli/install.sh
-   - ~/Code/JamesHerdr/mods/james-todos/setup.sh
+4. Build and install the native Go CLI (`jh` / `james-herdr`) and agent guides/rules by running:
+   - ~/.config/james-herdr/cli/install.sh
+   - ~/.config/james-herdr/mods/james-todos/setup.sh
 5. Validate all installed mods by running `herdr-app check` on each mod in ~/.config/herdr-app/mods/.
 6. If this system runs Omarchy with ~/.config/omarchy/hooks/theme-set.d, symlink ~/.config/herdr-app/scripts/omarchy-theme-sync.sh to ~/.config/omarchy/hooks/theme-set.d/herdr-theme-sync and run it once.
 7. If Herdr is running, switch to the JamesHerdr layout with: herdr-app do layout.switch '{"name":"JamesHerdr"}'.
 8. Report the installed paths, CLI binary check (`james-herdr --help`), mod check results, and whether Omarchy theme sync was enabled.
 ```
+
+## Updating
+
+Run the update script from your cloned repo (works for `~/.config/james-herdr` or any custom clone path):
+
+```bash
+~/.config/james-herdr/scripts/update.sh
+```
+
+It pulls the latest commits (`git pull --ff-only`), refreshes all layout/mod/theme/script symlinks (including newly added mods), rebuilds the Go CLI, updates `HERDR_AGENT.md` / `AGENT_GUIDE.md`, and reloads the `JamesHerdr` layout if Herdr is running.
+
+### Or paste this prompt to your AI agent
+
+```text
+Update my JamesHerdr installation:
+
+1. Locate the JamesHerdr git repo (check ~/.config/james-herdr or follow the ~/.config/herdr-app/layouts/JamesHerdr.json symlink).
+2. Run `<repo>/scripts/update.sh` (it pulls latest changes, refreshes all symlinks for new mods/themes, rebuilds the Go CLI, updates agent guides, and reloads the layout).
+3. Validate all installed JamesHerdr mods with `herdr-app check ~/.config/herdr-app/mods/<mod-name>`.
+4. Report the new git commit, CLI check (`jh --agent memory status`), and mod validation results.
+```
+
+## CLI & Agent Mode (`jh`)
+
+`jh` (symlink to `james-herdr`) is a single native Go binary built via `./cli/install.sh`.
+
+- **Agent Mode (`--agent` or `JAMES_AGENT=1`)**: pass `--agent` to any command for compact, machine-readable JSON output (`{"ok":true,"data":...}` / `{"ok":false,"error":{"code":...,"message":...}}`) with zero interactive prompts or ANSI formatting.
+- **1-call workspace snapshot**: `jh --agent context` returns the active space, current project (folders & instructions), parallel git status, pending to-dos, notes, running agents, and `ai-memory` status in a single call.
+- **Full workspace control**:
+  - `jh project <list|status|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context>`
+  - `jh space <list|current|new|select>`
+  - `jh agent <list|launch|send|focus>` (`launch` supports `--space`, `--cli`, `--model`, `--prompt`, `--memory`, `--central`)
+  - `jh note <list|get|set|append>`
+  - `jh routine <list|run|toggle>`
+  - `jh todo <list|add|done|reopen|note|rm>`
+  - `jh config <get|set>` (`autoPrompt`, `useAiMemory`)
+  - `jh memory <status|...>`
+
+## Optional Long-Term Memory (`ai-memory`)
+
+JamesHerdr includes built-in optional support for [akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory) (cross-agent long-term wiki memory and handoffs — **not required**):
+
+- When `ai-memory` is installed, **Settings → Default Agent** enables a **Long-Term Memory (`ai-memory`)** toggle and the **New Agent** menu shows a per-launch **`Mem: ON / OFF`** pill that wraps launches with `ai-memory run <agent>`.
+- Use `jh memory status` to inspect installation/service status, or `jh memory <subcommand...>` (e.g. `jh memory resume`) directly from any terminal.
+- If `ai-memory` is not installed, the extra menu pill stays hidden and everything works normally without it (see [aimemory.sh/install](https://aimemory.sh/install/) to install it using your preferred method).
 
 ## Omarchy Theme Sync
 
@@ -123,9 +170,11 @@ ln -sfn ~/.config/herdr-app/scripts/omarchy-theme-sync.sh ~/.config/omarchy/hook
 
 ## Reference
 
-- Layout architecture, settings modal pattern, and UI ideas inspired by [quaresc/cockpit](https://github.com/quaresc/cockpit).
-- Theme sync behavior inspired by [xvvhang/omarchy-herdr-theme-sync](https://github.com/xvvhang/omarchy-herdr-theme-sync).
-- Icons from [Heroicons](https://heroicons.com/).
+- [munza/herdr-mods](https://github.com/munza/herdr-mods) — **Estro** layout, upstream base for `better-sidebar`, `better-files`, `better-alerts`, `better-icons`, and inspiration from `better-changes`, `branch-pr`, and `branch-issue`.
+- [quaresc/cockpit](https://github.com/quaresc/cockpit) — Cockpit dock architecture, settings modal pattern, and UI ideas.
+- [xvvhang/omarchy-herdr-theme-sync](https://github.com/xvvhang/omarchy-herdr-theme-sync) — Omarchy theme sync behavior.
+- [akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory) — Optional long-term memory & cross-agent handoff integration.
+- [Heroicons](https://heroicons.com/) — UI icons.
 
 ## License
 
