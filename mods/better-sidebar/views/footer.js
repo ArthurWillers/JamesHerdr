@@ -10,7 +10,7 @@ export class Footer {
   button(id, label, action, t, icons) {
     return h_flex()
       .id(id)
-      .h(SIZE.icon)
+      .h(22)
       .px(6)
       .gap(3)
       .flex_none()
