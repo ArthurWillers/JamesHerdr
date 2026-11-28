@@ -38,7 +38,19 @@ import {
   checking,
   notify as appNotify,
   props,
+  home,
 } from "herdr";
+
+const manualRepoBySpace = {};
+let lastFocusFolderAt = 0;
+
+function expandHomePath(p, on) {
+  if (!p) return "";
+  const s = String(p).trim();
+  if (!on && s === "~") return home();
+  if (!on && s.startsWith("~/")) return `${home()}/${s.slice(2)}`;
+  return s;
+}
 
 function notify(opts) {
   appNotify(opts);
@@ -176,6 +188,26 @@ function location() {
         : space?.machine ?? null
       : space?.machine ?? null;
 
+  const focusReq = shared("james.focusFolder");
+  if (spaceId && focusReq && focusReq.spaceId === spaceId && focusReq.at !== lastFocusFolderAt) {
+    lastFocusFolderAt = focusReq.at;
+    manualRepoBySpace[spaceId] = {
+      root: expandHomePath(focusReq.path, defaultOn),
+      on: defaultOn,
+    };
+  }
+
+  if (spaceId && manualRepoBySpace[spaceId]?.root) {
+    const manual = manualRepoBySpace[spaceId];
+    return {
+      cwd: manual.root,
+      on: manual.on ?? defaultOn,
+      spaceId,
+      fromMod: true,
+      manual: true,
+    };
+  }
+
   if (pane?.mod === "better-files") {
     const viewers = Object.values(shared("better-files.viewers") ?? {});
     const match =
@@ -304,6 +336,12 @@ export default class JamesChanges extends View {
     this.message = "";
     this.open = null; // { path, staged, commit? }
     this.lastOpened = null;
+    this.projectRepos = [];
+    this.projectReposKey = "";
+    this.projectReposCache = new Map();
+    this.repoCache = new Map();
+    this.refreshSeq = 0;
+    this.discoveringRepos = false;
     this.handle = cx.focus_handle();
 
     this.input = TextareaState.new({
@@ -327,8 +365,129 @@ export default class JamesChanges extends View {
 
     if (checking()) return;
     followFileIcons(this, cx);
+    this.discoverProjectRepos(cx, true);
     this.refresh(cx);
-    cx.timer.every(10000, (timerCx) => this.refresh(timerCx));
+    cx.timer.every(10000, (timerCx) => {
+      this.discoverProjectRepos(timerCx);
+      this.refresh(timerCx);
+    });
+  }
+
+  discoverProjectRepos(cx, force = false) {
+    const space = spaces().find((s) => s.active);
+    if (!space?.id) return;
+    const on = space.machine ?? null;
+    const proj =
+      (shared("james.projects.v2")?.projects ?? []).find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null;
+    const tabIds = new Set((space.tabs ?? []).map((t) => t.id));
+    const livePrimary = panes().find((p) => tabIds.has(p.tab) && p.cwd)?.cwd || space.folder || "";
+    const keyNow = JSON.stringify({ id: space.id, folder: livePrimary, on, proj });
+    if (!force && this.projectReposKey === keyNow) return;
+    this.projectReposKey = keyNow;
+    const cachedRepos = this.projectReposCache.get(keyNow);
+    if (cachedRepos) {
+      this.projectRepos = cachedRepos;
+    }
+    if (this.discoveringRepos && !force) return;
+    this.discoveringRepos = true;
+
+    const candidates = [];
+    if (livePrimary) candidates.push(expandHomePath(livePrimary, on));
+    for (const f of proj?.folders ?? []) {
+      if (f?.path) candidates.push(expandHomePath(f.path, on));
+    }
+    const primary = livePrimary ? expandHomePath(livePrimary, on) : "";
+    const autoScan = proj?.autoScanSubrepos !== false ? "1" : "0";
+    const labelMap = new Map();
+    for (const f of proj?.folders ?? []) {
+      if (f?.path && f?.label) {
+        const norm = expandHomePath(f.path, on).replace(/\/+$/, "");
+        labelMap.set(norm, f.label);
+      }
+    }
+
+    const script = `
+auto_scan="$1"
+primary="$2"
+shift 2
+seen=""
+add_repo() {
+  r="$1"
+  case "$seen" in *"|$r|"*) return ;; esac
+  seen="$seen|$r|"
+  st=$(git -C "$r" --no-optional-locks status --porcelain=v1 -b 2>/dev/null || true)
+  hdr=$(printf '%s\n' "$st" | head -n 1)
+  branch=$(printf '%s' "$hdr" | sed -n 's/^## \\([^. ]*\\).*/\\1/p')
+  [ -z "$branch" ] && branch="HEAD"
+  ahead=$(printf '%s' "$hdr" | sed -n 's/.*ahead \\([0-9]*\\).*/\\1/p')
+  behind=$(printf '%s' "$hdr" | sed -n 's/.*behind \\([0-9]*\\).*/\\1/p')
+  dirty=$(printf '%s\n' "$st" | tail -n +2 | grep -c . || true)
+  printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$r" "$branch" "$dirty" "\${ahead:-0}" "\${behind:-0}"
+}
+for d in "$@"; do
+  [ -d "$d" ] || continue
+  top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || true)
+  [ -n "$top" ] && add_repo "$top"
+done
+if [ "$auto_scan" = "1" ] && [ -n "$primary" ] && [ -d "$primary" ]; then
+  for sub in "$primary"/*/; do
+    [ -d "$sub" ] || continue
+    [ -e "$sub/.git" ] || continue
+    top=$(git -C "$sub" rev-parse --show-toplevel 2>/dev/null || true)
+    [ -n "$top" ] && add_repo "$top"
+  done
+fi
+`;
+
+    cx.spawn(async (spawnCx) => {
+      try {
+        let res;
+        if (!on) {
+          const goArgs = ["git-scan"];
+          if (autoScan === "1") goArgs.push("--auto-scan");
+          if (primary) goArgs.push("--primary", primary);
+          goArgs.push(...candidates);
+          res = await exec(`${home()}/.local/bin/james-herdr`, goArgs).catch(() => null);
+        }
+        if (!res || res.code !== 0) {
+          res = await exec(
+            "sh",
+            ["-c", script, "repos", autoScan, primary, ...candidates],
+            on ? { on } : undefined
+          );
+        }
+        const list = [];
+        if (res.code === 0 && res.stdout) {
+          for (const line of res.stdout.split("\n")) {
+            if (!line.trim()) continue;
+            const [root, branch, dirty, ahead, behind] = line.split("\t");
+            if (!root) continue;
+            const norm = root.replace(/\/+$/, "");
+            const label = labelMap.get(norm) || norm.split("/").filter(Boolean).pop() || norm;
+            list.push({
+              root,
+              label,
+              branch: branch || "HEAD",
+              dirty: Number(dirty) || 0,
+              ahead: Number(ahead) || 0,
+              behind: Number(behind) || 0,
+              on,
+            });
+          }
+        }
+        this.projectRepos = list;
+        this.projectReposCache.set(keyNow, list);
+        if (!this.root && list.length > 0 && !manualRepoBySpace[space.id]) {
+          manualRepoBySpace[space.id] = { root: list[0].root, on: list[0].on };
+          this.refresh(spawnCx);
+        }
+      } catch {
+        // ignore
+      } finally {
+        this.discoveringRepos = false;
+        spawnCx.notify();
+      }
+    });
   }
 
   watch(root, cx) {
@@ -350,16 +509,57 @@ export default class JamesChanges extends View {
     return isRepoGenerating(this.repoKey);
   }
 
+  saveRepoSnapshot(repoKey) {
+    if (!repoKey || !this.root) return;
+    this.repoCache.set(repoKey, {
+      root: this.root,
+      on: this.on,
+      branch: this.branch,
+      ahead: this.ahead,
+      behind: this.behind,
+      hasUpstream: this.hasUpstream,
+      hasHead: this.hasHead,
+      conflicts: this.conflicts,
+      staged: this.staged,
+      unstaged: this.unstaged,
+      stashes: this.stashes,
+      commits: this.commits,
+      lanes: this.lanes,
+      error: this.error,
+    });
+  }
+
   switchRepo(nextRepoKey) {
     if (this.repoKey === nextRepoKey) return;
-    if (this.repoKey) setDraft(this.repoKey, this.message);
+    if (this.repoKey) {
+      setDraft(this.repoKey, this.message);
+      this.saveRepoSnapshot(this.repoKey);
+    }
     this.repoKey = nextRepoKey;
-    this.conflicts = [];
-    this.staged = [];
-    this.unstaged = [];
-    this.stashes = [];
-    this.commits = [];
-    this.lanes = 1;
+    const snap = nextRepoKey ? this.repoCache.get(nextRepoKey) : null;
+    if (snap) {
+      this.root = snap.root;
+      this.on = snap.on;
+      this.branch = snap.branch;
+      this.ahead = snap.ahead;
+      this.behind = snap.behind;
+      this.hasUpstream = snap.hasUpstream;
+      this.hasHead = snap.hasHead;
+      this.conflicts = snap.conflicts;
+      this.staged = snap.staged;
+      this.unstaged = snap.unstaged;
+      this.stashes = snap.stashes;
+      this.commits = snap.commits;
+      this.lanes = snap.lanes;
+      this.error = snap.error;
+    } else {
+      this.conflicts = [];
+      this.staged = [];
+      this.unstaged = [];
+      this.stashes = [];
+      this.commits = [];
+      this.lanes = 1;
+    }
     this.commitFiles = {};
     this.expandedCommit = null;
     this.branchFromCommit = null;
@@ -374,16 +574,24 @@ export default class JamesChanges extends View {
   }
 
   refresh(cx) {
-    if (this.loading) {
-      this.dirty = true;
-      return;
-    }
     if (this.busy) return;
     const loc = location();
     const { cwd, on, spaceId, fromMod } = loc;
     const context = key();
+    const contextChanged = context !== this.context;
+    if (this.loading && !contextChanged) {
+      this.dirty = true;
+      return;
+    }
     this.context = context;
     if (!cwd) return;
+    if (contextChanged) {
+      const quickKey = repoKeyOf(cwd.replace(/\/+$/, ""), on);
+      if (this.repoCache.has(quickKey)) {
+        this.switchRepo(quickKey);
+      }
+    }
+    const seq = ++this.refreshSeq;
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
@@ -391,8 +599,14 @@ export default class JamesChanges extends View {
           cwd,
           on,
         });
-        if (key() !== context) return;
+        if (seq !== this.refreshSeq || key() !== context) return;
         if (top.code !== 0) {
+          if (loc.manual && spaceId && manualRepoBySpace[spaceId]) {
+            delete manualRepoBySpace[spaceId];
+            this.loading = false;
+            this.refresh(cx);
+            return;
+          }
           // If focus is on a mod tab (e.g., file viewer / notes) and we already have a repo
           // in this space, keep showing that repo instead of flashing "Not a git repository".
           if (fromMod && this.root && this.spaceId === spaceId) {
@@ -429,7 +643,7 @@ export default class JamesChanges extends View {
           "--format=%H%x1f%P%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s%x1f%b%x1e",
         ];
 
-        const [status, head, branchRes, upstreamRes, logRes] = await Promise.all([
+        const [status, head, branchRes, upstreamRes, logRes, cachedNum, workNum, stashRes] = await Promise.all([
           git([
             "status",
             "--porcelain=v1",
@@ -441,8 +655,12 @@ export default class JamesChanges extends View {
           git(["symbolic-ref", "--short", "HEAD"]),
           git(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]),
           git(logArgs),
+          git(["diff", "--cached", "--numstat", "-z", "--no-renames"]),
+          git(["diff", "--numstat", "-z", "--no-renames"]),
+          git(["stash", "list", "--format=%gd%x1f%gs%x1f%cr"]),
         ]);
 
+        if (seq !== this.refreshSeq || key() !== context) return;
         if (status.code !== 0) throw new Error(status.stderr);
 
         this.branch =
@@ -458,14 +676,10 @@ export default class JamesChanges extends View {
           this.hasUpstream = false;
         }
 
-        const [cachedNum, workNum, unpushedRes, stashRes] = await Promise.all([
-          git(["diff", "--cached", "--numstat", "-z", "--no-renames"]),
-          git(["diff", "--numstat", "-z", "--no-renames"]),
+        const unpushedRes =
           this.hasUpstream && this.ahead > 0
-            ? git(["rev-list", "@{upstream}..HEAD"])
-            : Promise.resolve({ code: 1, stdout: "" }),
-          git(["stash", "list", "--format=%gd%x1f%gs%x1f%cr"]),
-        ]);
+            ? await git(["rev-list", "@{upstream}..HEAD"])
+            : { code: 1, stdout: "" };
 
         const parseStats = (res) => {
           const map = {};
@@ -581,7 +795,7 @@ export default class JamesChanges extends View {
             : [];
         const lanes = commits.length ? layoutGraph(commits) : 1;
 
-        if (key() !== context) return;
+        if (seq !== this.refreshSeq || key() !== context) return;
         this.root = root;
         this.on = on;
         this.hasHead = head.code === 0;
@@ -592,6 +806,21 @@ export default class JamesChanges extends View {
         this.commits = commits;
         this.lanes = lanes;
         this.error = null;
+        this.saveRepoSnapshot(nextRepoKey);
+        const normActive = root.replace(/\/+$/, "");
+        const dirtyCount = new Set([
+          ...conflicts.map((f) => f.path),
+          ...staged.map((f) => f.path),
+          ...unstaged.map((f) => f.path),
+        ]).size;
+        if (this.projectRepos.length > 0) {
+          this.projectRepos = this.projectRepos.map((r) =>
+            r.root.replace(/\/+$/, "") === normActive
+              ? { ...r, branch: this.branch, dirty: dirtyCount, ahead: this.ahead, behind: this.behind }
+              : r
+          );
+          if (this.projectReposKey) this.projectReposCache.set(this.projectReposKey, this.projectRepos);
+        }
         this.watch(root, cx);
 
         const allFiles = [...conflicts, ...staged, ...unstaged];
@@ -607,12 +836,14 @@ export default class JamesChanges extends View {
       } catch (e) {
         if (key() === context) this.error = String(e);
       } finally {
-        this.loading = false;
-        if (this.dirty) {
-          this.dirty = false;
-          this.refresh(cx);
+        if (seq === this.refreshSeq) {
+          this.loading = false;
+          if (this.dirty) {
+            this.dirty = false;
+            this.refresh(cx);
+          }
+          cx.notify();
         }
-        cx.notify();
       }
     });
   }
@@ -1468,7 +1699,10 @@ export default class JamesChanges extends View {
           "sc-refresh-btn",
           ICON.refresh,
           tr("sc.refresh"),
-          (cx) => this.refresh(cx),
+          (cx) => {
+            this.discoverProjectRepos(cx, true);
+            this.refresh(cx);
+          },
           t,
           { spin: Boolean(this.loading) }
         )
@@ -2753,8 +2987,133 @@ export default class JamesChanges extends View {
       );
   }
 
+  renderRepoBar(t) {
+    const space = spaces().find((s) => s.active);
+    if (!space) return null;
+    const proj =
+      (shared("james.projects.v2")?.projects ?? []).find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null;
+    const hasLinked = (proj?.folders?.length ?? 0) > 0;
+    if (this.projectRepos.length <= 1 && !hasLinked) return null;
+    const isManual = Boolean(manualRepoBySpace[space.id]);
+    const normRoot = this.root ? this.root.replace(/\/+$/, "") : "";
+
+    return h_flex()
+      .id("sc-repo-bar")
+      .flex_none()
+      .flex_wrap()
+      .px(8)
+      .py(5)
+      .gap(4)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.background)
+      .children(
+        this.projectRepos.map((repo, idx) => {
+          const active = normRoot === repo.root.replace(/\/+$/, "");
+          return h_flex()
+            .id(`sc-proj-repo-${idx}`)
+            .h(20)
+            .px(7)
+            .gap(4)
+            .rounded(5)
+            .items_center()
+            .cursor_pointer()
+            .border_1()
+            .border_color(active ? t.accent : t.border)
+            .when(active, (e) => e.bg(t.accent + "22"))
+            .hover((s) => s.bg(t.hover))
+            .tooltip(`${repo.root}\n${repo.branch}`)
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              manualRepoBySpace[space.id] = { root: repo.root, on: repo.on };
+              this.switchRepo(repoKeyOf(repo.root, repo.on));
+              this.refresh(cx);
+            })
+            .child(
+              div()
+                .text_size(11)
+                .font_weight(active ? 600 : 400)
+                .text_color(active ? t.accent : t.muted)
+                .child(repo.label)
+            )
+            .when(repo.dirty > 0, (e) =>
+              e.child(
+                div()
+                  .text_size(10)
+                  .font_semibold()
+                  .text_color(t.ansi3)
+                  .child(String(repo.dirty))
+              )
+            )
+            .when(repo.ahead > 0, (e) =>
+              e.child(
+                div()
+                  .text_size(10)
+                  .text_color(t.accent)
+                  .child(`↑${repo.ahead}`)
+              )
+            )
+            .when(repo.behind > 0, (e) =>
+              e.child(
+                div()
+                  .text_size(10)
+                  .text_color(t.ansi1)
+                  .child(`↓${repo.behind}`)
+              )
+            );
+        })
+      )
+      .when(isManual, (bar) =>
+        bar.child(
+          h_flex()
+            .id("sc-proj-auto")
+            .h(20)
+            .px(6)
+            .rounded(5)
+            .items_center()
+            .cursor_pointer()
+            .border_1()
+            .border_color(t.border)
+            .hover((s) => s.bg(t.hover))
+            .tooltip("Follow focused terminal folder")
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              delete manualRepoBySpace[space.id];
+              this.refresh(cx);
+            })
+            .child(div().text_size(10).text_color(t.dim).child("Auto"))
+        )
+      )
+      .child(
+        h_flex()
+          .id("sc-proj-manage")
+          .size(20)
+          .rounded(5)
+          .items_center()
+          .justify_center()
+          .cursor_pointer()
+          .text_size(12)
+          .text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Manage project folders")
+          .on_mouse_down("left", (_ev, cx) => {
+            cx.stop_propagation();
+            openOverlay({
+              mod: "james-settings",
+              kind: "dialog",
+              width: 720,
+              height: 580,
+              props: { section: "projects", spaceId: space.id },
+            });
+          })
+          .child("+")
+      );
+  }
+
   render(cx) {
     if (this.mode === "diff") return this.renderDiffTab();
+    this.discoverProjectRepos(cx);
     if (key() !== this.context) this.refresh(cx);
 
     const t = theme();
@@ -3026,6 +3385,7 @@ export default class JamesChanges extends View {
         this.endDrag(cx);
       })
       .child(this.renderHeader(t))
+      .when(Boolean(this.renderRepoBar(t)), (el) => el.child(this.renderRepoBar(t)))
       .child(this.renderComposer(t, canCommit, activeModeObj))
       .child(
         v_flex()

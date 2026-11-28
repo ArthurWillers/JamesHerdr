@@ -2,7 +2,7 @@
 // + custom saved commands per Space and General, runnable with 1 click.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popup } from "gpui-base";
-import { spaces, panes, focused, readTextFile, knownAgents, exec, openOverlay, run, theme, shared, setShared, checking, props } from "herdr";
+import { spaces, panes, focused, readTextFile, knownAgents, exec, openOverlay, run, theme, shared, setShared, checking, props, home } from "herdr";
 import { tr } from "./i18n.js";
 
 const ICON = {
@@ -45,13 +45,36 @@ function tipAbove(id, label, triggerEl, t, anchor = "bottom_center") {
     );
 }
 
-const interactiveShellArgv = (cmd) => [
-  "sh",
-  "-c",
-  'S="${SHELL:-bash}"; exec "$S" -ic \'eval "$1"; echo ""; exec "${SHELL:-bash}"\' _ "$1"',
-  "_",
-  cmd,
-];
+const interactiveShellArgv = (cmd, cwd = "") =>
+  cwd
+    ? [
+        "sh",
+        "-c",
+        'cd "$1" 2>/dev/null || true; shift; S="${SHELL:-bash}"; exec "$S" -ic \'eval "$1"; echo ""; exec "${SHELL:-bash}"\' _ "$1"',
+        "_",
+        cwd,
+        cmd,
+      ]
+    : [
+        "sh",
+        "-c",
+        'S="${SHELL:-bash}"; exec "$S" -ic \'eval "$1"; echo ""; exec "${SHELL:-bash}"\' _ "$1"',
+        "_",
+        cmd,
+      ];
+
+function expandPath(p, on) {
+  if (!p) return "";
+  const s = String(p).trim();
+  if (!on && s === "~") return home();
+  if (!on && s.startsWith("~/")) return `${home()}/${s.slice(2)}`;
+  return s;
+}
+
+function normPath(p, on) {
+  const e = expandPath(p, on);
+  return e.length > 1 ? e.replace(/\/+$/, "") : e;
+}
 
 function activeSpaceInfo() {
   const space = spaces().find((s) => s.active);
@@ -63,10 +86,28 @@ function activeSpaceInfo() {
         ? f.terminal.split("/")[0]
         : null
       : (space?.machine ?? null);
-  const folder = pane?.cwd || f?.cwd || space?.folder || "";
-  const scopeId = folder || space?.id || GLOBAL_KEY;
-  const label = space?.name || folder.split(/[\\/]/).pop() || "Space";
-  return { space, folder, on, scopeId, label };
+  const tabIds = new Set((space?.tabs ?? []).map((t) => t.id));
+  const livePaneCwd = panes().find((p) => tabIds.has(p.tab) && p.cwd)?.cwd;
+  const folder = pane?.cwd || f?.cwd || livePaneCwd || space?.folder || "";
+  const proj = space?.id
+    ? (shared("james.projects.v2")?.projects ?? []).find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null
+    : null;
+  const seen = new Set();
+  const projectFolders = [];
+  const pushFolder = (rawPath, label) => {
+    const p = expandPath(rawPath, on);
+    const n = normPath(p, on);
+    if (!n || seen.has(n)) return;
+    seen.add(n);
+    projectFolders.push({ path: p, norm: n, label: label || n.split(/[\\/]/).pop() || n });
+  };
+  if (folder) pushFolder(folder, "");
+  for (const pf of proj?.folders ?? []) {
+    if (pf?.path) pushFolder(pf.path, pf.label);
+  }
+  const scopeId = proj?.id || folder || space?.id || GLOBAL_KEY;
+  const label = proj?.name || space?.name || folder.split(/[\\/]/).pop() || "Space";
+  return { space, folder, on, scopeId, label, proj, projectFolders };
 }
 
 export default class JamesRunbook extends View {
@@ -76,6 +117,7 @@ export default class JamesRunbook extends View {
     this.adding = false;
     this.editingId = null;
     this.newKind = "shell"; // "shell" | "agent" | "split"
+    this.newCwd = "";
     this.newAgentKey = "__default__";
     this.splitDir = "right"; // "right" | "down"
     this.splitInputs = [
@@ -158,72 +200,105 @@ export default class JamesRunbook extends View {
   }
 
   detectProjectScripts(cx) {
-    const { folder, on } = activeSpaceInfo();
-    const dKey = `${on ?? ""}:${folder}`;
+    const { on, projectFolders } = activeSpaceInfo();
+    const dKey = JSON.stringify({ on: on ?? "", folders: projectFolders.map((f) => f.norm) });
     this.detectedKey = dKey;
-    if (!folder) {
+    if (projectFolders.length === 0) {
       this.detected = [];
       return;
     }
+    const multi = projectFolders.length > 1;
     this.loadingDetected = true;
-    cx.spawn(async (cx) => {
+    cx.spawn(async (spawnCx) => {
       const found = [];
       try {
-        const [pkgRaw, pnpmLock, bunLock, makefileRaw, cargoRaw] = await Promise.all([
-          readTextFile(`${folder}/package.json`, { on }).catch(() => null),
-          readTextFile(`${folder}/pnpm-lock.yaml`, { on }).catch(() => null),
-          readTextFile(`${folder}/bun.lockb`, { on }).catch(() => null),
-          readTextFile(`${folder}/Makefile`, { on }).catch(() => null),
-          readTextFile(`${folder}/Cargo.toml`, { on }).catch(() => null),
-        ]);
-        if (pkgRaw) {
-          try {
-            const pkg = JSON.parse(pkgRaw);
-            const runner = bunLock ? "bun run" : pnpmLock ? "pnpm" : "npm run";
-            for (const [k, v] of Object.entries(pkg.scripts ?? {})) {
-              found.push({
-                id: `pkg-${k}`,
-                name: k,
-                cmd: `${runner} ${k}`,
-                source: "package.json",
-                detail: String(v),
-              });
+        const perFolder = await Promise.all(
+          projectFolders.map(async (pf, fIdx) => {
+            const dir = pf.path;
+            const prefix = multi ? `${pf.label} · ` : "";
+            const items = [];
+            const [pkgRaw, pnpmLock, bunLock, makefileRaw, cargoRaw, composerRaw] = await Promise.all([
+              readTextFile(`${dir}/package.json`, { on }).catch(() => null),
+              readTextFile(`${dir}/pnpm-lock.yaml`, { on }).catch(() => null),
+              readTextFile(`${dir}/bun.lockb`, { on }).catch(() => null),
+              readTextFile(`${dir}/Makefile`, { on }).catch(() => null),
+              readTextFile(`${dir}/Cargo.toml`, { on }).catch(() => null),
+              readTextFile(`${dir}/composer.json`, { on }).catch(() => null),
+            ]);
+            if (pkgRaw) {
+              try {
+                const pkg = JSON.parse(pkgRaw);
+                const runner = bunLock ? "bun run" : pnpmLock ? "pnpm" : "npm run";
+                for (const [k, v] of Object.entries(pkg.scripts ?? {})) {
+                  items.push({
+                    id: `pkg-${fIdx}-${k}`,
+                    name: multi ? `${pf.label}: ${k}` : k,
+                    cmd: `${runner} ${k}`,
+                    cwd: dir,
+                    source: `${prefix}package.json`,
+                    detail: String(v),
+                  });
+                }
+              } catch {}
             }
-          } catch {
-            // invalid package.json
-          }
-        }
-        if (makefileRaw) {
-          const seen = new Set();
-          for (const line of makefileRaw.split("\n")) {
-            const m = line.match(/^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s*:/);
-            if (m && !m[1].startsWith(".") && !seen.has(m[1])) {
-              seen.add(m[1]);
-              found.push({
-                id: `make-${m[1]}`,
-                name: m[1],
-                cmd: `make ${m[1]}`,
-                source: "Makefile",
-              });
-              if (seen.size >= 16) break;
+            if (composerRaw) {
+              try {
+                const comp = JSON.parse(composerRaw);
+                for (const [k, v] of Object.entries(comp.scripts ?? {})) {
+                  if (k.startsWith("post-") || k.startsWith("pre-")) continue;
+                  items.push({
+                    id: `comp-${fIdx}-${k}`,
+                    name: multi ? `${pf.label}: ${k}` : k,
+                    cmd: `composer run ${k}`,
+                    cwd: dir,
+                    source: `${prefix}composer.json`,
+                    detail: Array.isArray(v) ? v.join(" && ") : String(v),
+                  });
+                }
+              } catch {}
             }
-          }
-        }
-        if (cargoRaw) {
-          for (const [name, cmd] of [
-            ["cargo check", "cargo check"],
-            ["cargo test", "cargo test"],
-            ["cargo run", "cargo run"],
-            ["cargo build", "cargo build --release"],
-          ]) {
-            found.push({ id: `cargo-${name}`, name, cmd, source: "Cargo.toml" });
-          }
-        }
+            if (makefileRaw) {
+              const seen = new Set();
+              for (const line of makefileRaw.split("\n")) {
+                const m = line.match(/^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s*:/);
+                if (m && !m[1].startsWith(".") && !seen.has(m[1])) {
+                  seen.add(m[1]);
+                  items.push({
+                    id: `make-${fIdx}-${m[1]}`,
+                    name: multi ? `${pf.label}: ${m[1]}` : m[1],
+                    cmd: `make ${m[1]}`,
+                    cwd: dir,
+                    source: `${prefix}Makefile`,
+                  });
+                  if (seen.size >= 16) break;
+                }
+              }
+            }
+            if (cargoRaw) {
+              for (const [name, cmd] of [
+                ["cargo check", "cargo check"],
+                ["cargo test", "cargo test"],
+                ["cargo run", "cargo run"],
+                ["cargo build", "cargo build --release"],
+              ]) {
+                items.push({
+                  id: `cargo-${fIdx}-${name}`,
+                  name: multi ? `${pf.label}: ${name}` : name,
+                  cmd,
+                  cwd: dir,
+                  source: `${prefix}Cargo.toml`,
+                });
+              }
+            }
+            return items;
+          })
+        );
+        for (const list of perFolder) found.push(...list);
       } finally {
         if (this.detectedKey === dKey) {
           this.detected = found;
           this.loadingDetected = false;
-          cx.notify();
+          spawnCx.notify();
         }
       }
     });
@@ -257,6 +332,7 @@ export default class JamesRunbook extends View {
   editCommand(item, cx) {
     this.editingId = item.id;
     this.adding = true;
+    this.newCwd = item.cwd || "";
     this.nameInput.set_value(item.name || "");
     this.newKind = item.kind === "split" ? "split" : item.kind === "agent" ? "agent" : "shell";
     if (this.newKind === "split") {
@@ -302,6 +378,7 @@ export default class JamesRunbook extends View {
         name,
         cmd: cmds.join("  ·  "),
         cmds,
+        cwd: this.newCwd || undefined,
         splitDir: this.splitDir,
         kind: "split",
       });
@@ -328,6 +405,7 @@ export default class JamesRunbook extends View {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
       cmd,
+      cwd: this.newCwd || undefined,
       kind: this.newKind,
       agentKey: this.newKind === "agent" ? this.newAgentKey : null,
       agentName: pickedAgent?.name ?? null,
@@ -350,20 +428,21 @@ export default class JamesRunbook extends View {
 
   runWithAgent(item) {
     const { space, folder } = activeSpaceInfo();
+    const targetFolder = item.cwd || folder || "";
     const def = shared("james.defaultAgent");
-    const argv =
+    const baseArgv =
       item.agentRun ??
       (item.agentKey && item.agentKey !== "__default__"
         ? this.installedAgents.find((a) => a.key === item.agentKey)?.run
         : null) ??
       def?.run ??
       this.installedAgents[0]?.run;
-    if (!argv) {
+    if (!baseArgv) {
       openOverlay({
         mod: "james-settings",
         kind: "dialog",
-        width: 600,
-        height: 500,
+        width: 720,
+        height: 580,
         props: { section: "default-agent" },
       });
       return;
@@ -371,12 +450,17 @@ export default class JamesRunbook extends View {
     if (this.fixedGeneral) {
       run("layout.select", { stack: "center-stage", child: "work" });
     }
+    const bin = (baseArgv[0] ?? "").split("/").pop();
+    const isAgy = bin === "agy";
+    const agentArgv = isAgy && item.cmd ? [...baseArgv, "-i", item.cmd] : baseArgv;
+    const finalArgv = targetFolder
+      ? ["sh", "-c", 'cd "$1" 2>/dev/null || true; shift; exec "$@"', "_", targetFolder, ...agentArgv]
+      : agentArgv;
     run("tab.new", {
       name: item.name.slice(0, 28),
       space: space?.id,
-      folder: folder || undefined,
-      argv,
-      task: item.cmd,
+      argv: finalArgv,
+      ...(!isAgy && item.cmd ? { task: item.cmd } : {}),
     });
   }
 
@@ -384,14 +468,14 @@ export default class JamesRunbook extends View {
     const cmds = Array.isArray(item.cmds) ? item.cmds.filter(Boolean) : [];
     if (cmds.length === 0) return;
     const { space, folder } = activeSpaceInfo();
+    const targetFolder = item.cwd || folder || "";
     if (this.fixedGeneral) {
       run("layout.select", { stack: "center-stage", child: "work" });
     }
     run("tab.new", {
       name: item.name,
       space: space?.id,
-      folder: folder || undefined,
-      argv: interactiveShellArgv(cmds[0]),
+      argv: interactiveShellArgv(cmds[0], targetFolder),
     });
     const dir = item.splitDir === "down" ? "down" : "right";
     const rest = cmds.slice(1);
@@ -399,7 +483,7 @@ export default class JamesRunbook extends View {
       if (idx >= rest.length) return;
       run("pane.split", {
         direction: dir,
-        argv: interactiveShellArgv(rest[idx]),
+        argv: interactiveShellArgv(rest[idx], targetFolder),
       });
       if (idx + 1 < rest.length) {
         timerCx.timer.after(110, (nextCx) => step(idx + 1, nextCx));
@@ -420,14 +504,14 @@ export default class JamesRunbook extends View {
       return;
     }
     const { space, folder } = activeSpaceInfo();
+    const targetFolder = item.cwd || folder || "";
     if (this.fixedGeneral) {
       run("layout.select", { stack: "center-stage", child: "work" });
     }
     run("tab.new", {
       name: item.name,
       space: space?.id,
-      folder: folder || undefined,
-      argv: interactiveShellArgv(item.cmd),
+      argv: interactiveShellArgv(item.cmd, targetFolder),
     });
   }
 
@@ -594,7 +678,10 @@ export default class JamesRunbook extends View {
 
   render(cx) {
     const info = activeSpaceInfo();
-    const dKey = `${info.on ?? ""}:${info.folder}`;
+    const dKey = JSON.stringify({
+      on: info.on ?? "",
+      folders: info.projectFolders.map((f) => f.norm),
+    });
     if (dKey !== this.detectedKey && !checking()) {
       this.detectProjectScripts(cx);
     }
@@ -604,7 +691,10 @@ export default class JamesRunbook extends View {
     const customList =
       this.tab === "general"
         ? (data[GLOBAL_KEY] ?? [])
-        : (data[info.scopeId] ?? []);
+        : [
+            ...(data[info.scopeId] ?? []),
+            ...(info.proj && info.folder && info.folder !== info.scopeId ? (data[info.folder] ?? []) : []),
+          ];
 
     const tabBtn = (id, label) => {
       const active = this.tab === id;
@@ -761,6 +851,42 @@ export default class JamesRunbook extends View {
                 .bg(t.canvas ?? t.background)
                 .text_size(12)
                 .text_color(t.foreground)
+            )
+            .when(this.tab === "space" && info.projectFolders.length > 1, (form) =>
+              form.child(
+                h_flex()
+                  .gap(4)
+                  .flex_wrap()
+                  .items_center()
+                  .child(div().text_size(10.5).text_color(t.dim).child("Folder:"))
+                  .children(
+                    info.projectFolders.map((pf, idx) => {
+                      const active = (this.newCwd || info.projectFolders[0]?.path) === pf.path;
+                      return h_flex()
+                        .id(`rb-cwd-${idx}`)
+                        .h(20)
+                        .px(7)
+                        .rounded(5)
+                        .items_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(active ? t.accent : t.border)
+                        .when(active, (p) => p.bg(t.accent + "22"))
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.newCwd = pf.path;
+                          cx.notify();
+                        })
+                        .child(
+                          div()
+                            .text_size(10.5)
+                            .text_color(active ? t.accent : t.muted)
+                            .child(pf.label)
+                        );
+                    })
+                  )
+              )
             )
             .when(this.newKind !== "split", (form) =>
               form.child(

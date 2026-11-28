@@ -130,6 +130,7 @@ class BetterFiles extends View {
     this.treeScroll = ScrollHandle.new();
     this.treeFocus = cx.focus_handle();
     this.dotfiles = savedDotfiles();
+    this.selectedFolderBySpace = {};
     if (checkingOnly) return;
     this.refresh(cx);
     this.findBetterChanges(cx);

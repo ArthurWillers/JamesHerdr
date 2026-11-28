@@ -1,9 +1,10 @@
 // The sidebar: the folder tree, and the box for a prompt to an agent.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { openOverlay, shared, theme, window } from "herdr";
+import { openOverlay, shared, spaces, theme, window } from "herdr";
 import { openFolderLabel } from "../files/shell.js";
 import { baseName, holdsChange, markKey, TOTAL_ROWS } from "../files/model.js";
+import { projectFoldersFor } from "../files/reads.js";
 import { viewerEntries } from "../actions/open.js";
 import { editorId, foundEditors, ownFileManager } from "../actions/outside.js";
 import { agentName } from "../actions/agents.js";
@@ -207,9 +208,81 @@ export const treeMethods = {
       );
   },
 
+  projectFolderBar(t) {
+    const space = spaces().find((s) => s.active);
+    const folders = projectFoldersFor(space);
+    if (folders.length <= 1) return null;
+    const normRoot = this.root && this.root.length > 1 ? this.root.replace(/\/+$/, "") : this.root;
+    return h_flex()
+      .id("files-project-bar")
+      .flex_none()
+      .flex_wrap()
+      .px(8)
+      .py(5)
+      .gap(4)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .children(
+        folders.map((f, idx) => {
+          const active = normRoot === f.norm;
+          return h_flex()
+            .id(`files-proj-folder-${idx}`)
+            .h(20)
+            .px(7)
+            .rounded(5)
+            .items_center()
+            .cursor_pointer()
+            .border_1()
+            .border_color(active ? t.accent : t.border)
+            .when(active, (e) => e.bg(t.accent + "22"))
+            .hover((s) => s.bg(t.hover))
+            .tooltip(f.path)
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              this.selectedFolderBySpace[space.id] = f.path;
+              this.cursor = null;
+              this.refresh(cx);
+            })
+            .child(
+              div()
+                .text_size(11)
+                .font_weight(active ? 600 : 400)
+                .text_color(active ? t.accent : t.muted)
+                .child(f.label),
+            );
+        }),
+      )
+      .child(
+        h_flex()
+          .id("files-proj-manage")
+          .size(20)
+          .rounded(5)
+          .items_center()
+          .justify_center()
+          .cursor_pointer()
+          .text_size(12)
+          .text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Manage project folders")
+          .on_mouse_down("left", (_ev, cx) => {
+            cx.stop_propagation();
+            openOverlay({
+              mod: "james-settings",
+              kind: "dialog",
+              width: 720,
+              height: 580,
+              props: { section: "projects", spaceId: space.id },
+            });
+          })
+          .child("+"),
+      );
+  },
+
   sidebarView() {
     const t = theme();
     const failure = this.error ?? this.treeError ?? shared("better-files.error");
+    const projBar = this.projectFolderBar(t);
     const root = Panel({ id: "better-files" }).child(
       PanelHeader()
         .child(
@@ -233,6 +306,7 @@ export const treeMethods = {
           }),
         ),
     );
+    if (projBar) root.child(projBar);
     if (this.root) root.child(this.filterRow(t));
     if (failure) root.child(Message(failure, true));
     if (shared("better-files.cleanupOverflow")) root.child(Message("Image cache cleanup is pending. Keep Better Files open to retry.", true));

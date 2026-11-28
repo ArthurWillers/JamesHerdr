@@ -1,9 +1,45 @@
 // Tree behavior follows Herdr 0.1.16's Files mod, with Better Files'
 // centre-tab location, filter, per-folder settings, and refillable row limit.
-import { spaces, panes, focused, exec, watchFolder, window } from "herdr";
-import { PER_FOLDER, TOTAL_ROWS, parseStatus, sortEntries } from "./model.js";
+import { spaces, panes, focused, exec, watchFolder, window, shared, home } from "herdr";
+import { PER_FOLDER, TOTAL_ROWS, baseName, parseStatus, sortEntries } from "./model.js";
 import { pickIndex, pickListing } from "./shell.js";
 import { indexOf } from "./filter.js";
+
+function expandPath(p, on) {
+  if (!p) return "";
+  const s = String(p).trim();
+  if (!on && s === "~") return home();
+  if (!on && s.startsWith("~/")) return `${home()}/${s.slice(2)}`;
+  return s;
+}
+
+function normPath(p, on) {
+  const e = expandPath(p, on);
+  return e.length > 1 ? e.replace(/\/+$/, "") : e;
+}
+
+export function projectFoldersFor(space) {
+  if (!space) return [];
+  const primary = liveFolder(space) || space.folder;
+  if (!primary) return [];
+  const on = space.machine ?? null;
+  const seen = new Set();
+  const out = [];
+  const push = (rawPath, label, isPrimary) => {
+    const path = expandPath(rawPath, on);
+    const norm = normPath(path, on);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    out.push({ path, norm, label: label || baseName(norm) || norm, isPrimary });
+  };
+  push(primary, baseName(normPath(primary, on)), true);
+  const proj =
+    (shared("james.projects.v2")?.projects ?? []).find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null;
+  for (const f of proj?.folders ?? []) {
+    if (f?.path) push(f.path, f.label, false);
+  }
+  return out;
+}
 
 const INDEX_BYTES = 4000000;
 const INDEX_DEPTH = 12;
@@ -95,6 +131,19 @@ export const readMethods = {
   // one keeps the tree where it was instead of jumping back to the space's.
   location() {
     const space = spaces().find((s) => s.active);
+    const focusReq = shared("james.focusFolder");
+    if (focusReq && focusReq.spaceId === space?.id && focusReq.at !== this.lastFocusFolderAt) {
+      this.lastFocusFolderAt = focusReq.at;
+      this.selectedFolderBySpace[space.id] = focusReq.path;
+    }
+    const picked = space?.id ? this.selectedFolderBySpace?.[space.id] : null;
+    if (picked) {
+      const folders = projectFoldersFor(space);
+      const match = folders.find((f) => f.path === picked || f.norm === normPath(picked, space?.machine));
+      if (match) {
+        return (this.place = { cwd: match.path, on: space?.machine ?? null, space: space?.id });
+      }
+    }
     const f = focused();
     const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
     const on =
