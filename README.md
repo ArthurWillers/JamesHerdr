@@ -4,19 +4,20 @@ Personal [Herdr](https://herdr.dev) workspace layout, mods, and [Omarchy](https:
 
 ## Features
 
-- **`better-sidebar` (customized)**: Based on `munza/herdr-mods/better-sidebar`, extended with the JamesHerdr Cockpit dock (`Dashboard`, `To-do`, `Runbook`, `Notes`, `Routines`, `GitHub` with live badges), collapsible spaces (click any space row to fold/unfold), background routines ticker, `~/` home space creation, and a compact footer opening **JamesHerdr Settings**.
-- **`better-files` (customized)**: Based on `munza/herdr-mods/better-files`, adding a one-click whole-file `Copy` button, automatic native text selection on clean files, a `Select` toggle for modified files with git gutter marks, and an inline `Edit` / `Save` (`Ctrl+S`) / `Revert` mode for local and remote files.
+- **`better-sidebar` (customized)**: Based on `munza/herdr-mods/better-sidebar`, extended with the JamesHerdr Cockpit dock (`Dashboard`, `To-do`, `Runbook`, `Notes`, `Routines`, `GitHub`, and **Central Agent**), per-machine collapsible **Projects** (grouping linked folders & Spaces with shared instructions) above standalone Spaces, `+` launch menus on every Project and Space, background routines ticker, `~/` home space creation, and live CLI bridge syncing.
+- **`better-files` (customized)**: Based on `munza/herdr-mods/better-files`, adding a multi-folder Project switcher bar, a one-click whole-file `Copy` button, automatic native text selection on clean files, a `Select` toggle for modified files with git gutter marks, and an inline `Edit` / `Save` (`Ctrl+S`) / `Revert` mode for local and remote files.
 - **`james-dashboard`**: Cockpit-style agent-agnostic General Overview with live agent status counters, `Needs You` spotlight, `Apps` quick-launcher, General to-dos with priority picker, Global runbook shortcuts, and live General notes.
-- **`james-todos`**: Per-Space and General to-do list with priorities (`High`/`Medium`/`Low`), expandable task notes, move between Space/General, filters, and 1-click launch with Default Agent.
-- **`james-runbook`**: Per-Space and General command runbook with automatic script detection (`package.json`, `Makefile`, `Cargo.toml`), Shell / Agent / Split (multi-terminal in one tab) commands, and inline editing.
+- **`james-todos`**: Minimal agentic To-do list (`Space`, `General`, `All` tabs) with inline `@due` & `!high`/`!low` parsing, expandable task notes, double-click inline editing, collapsible `Done` section, `Send to agent` card (`Current conversation`, `Start a new one`, `Copy prompt with instructions`), and live disk sync with `~/.local/share/james-herdr/todos.json` + the `james-todo` CLI.
+- **`james-runbook`**: Project-aware and General command runbook with multi-folder script detection (`package.json`, `composer.json`, `Makefile`, `Cargo.toml`) across all folders in a Project, per-folder `cwd` execution, Shell / Agent / Split (multi-terminal in one tab) commands, and inline editing.
 - **`james-routines`**: Scheduled commands and agent prompts supporting 24/7 OS-level execution (`crontab` / `systemd --user` on local or remote machines) or in-app Herdr timers, with remote log viewer.
-- **`james-github`**: Zero-config GitHub hub (`gh api graphql`) for Pull Requests, Issues, and CI & GitHub Pages failures across all accessible repos/orgs, with filters, alert muting, and 1-click Default Agent launch.
+- **`james-github`**: Zero-config GitHub hub (`gh api graphql`) for Pull Requests, Issues, and CI & GitHub Pages failures across all accessible repos/orgs, with filters, alert muting, `Copy` prompt buttons, and 1-click Default Agent launch.
 - **`james-notes`**: Persistent Markdown scratchpad with per-Space and General scopes and auto-save.
-- **`source-control`**: VS Code-inspired Source Control panel with header Pull/Push sync counters, AI commit message generation (Global + per-Space prompt & diff ignore patterns, including Ollama support, background generation & per-repo drafts), Commit/Push/Amend actions (`Ctrl+Enter` + 72-char counter), `Merge Conflicts` & `Stashes` sections, flat/tree file views with Material icons (`better-icons`) opening in `better-files`, a multi-lane interactive commit `Graph` (All/Branch toggle + commit actions), and a dedicated centre diff tab (inline & side-by-side, `Full file`, Stage/Unstage, prev/next file nav, and syntax highlighting).
-- **`better-alerts` (customized)**: Based on `munza/herdr-mods/better-alerts`, adding a shared `better-alerts.queue` so all JamesHerdr mods (`source-control`, `james-routines`, `james-tabs`, `better-sidebar`) also dispatch native Linux/Hyprland OS notifications alongside in-app toasts.
-- **`james-settings`**: Unified settings dialog for **Default Agent**, **AI Commit**, **Sidebar** (`better-sidebar`), **Files** (`better-files`), **Alerts** (`better-alerts`), and **Omarchy**.
-- **`james-tabs` & `james-new-menu`**: Custom tab bar with drag-and-drop tab merging into split panes, startup Omarchy theme sync, and a clean `+` menu showing only genuinely installed CLIs.
-- **`james-chrome`, `james-pane`, `james-status`, `activity-bar`**: Top sidebar brand/chrome, shared icons & English UI dictionary, rounded pane header, status bar, and right activity rail.
+- **`source-control`**: VS Code-inspired multi-repository Source Control panel with a Project repo switcher bar (powered by parallel Go `git-scan`), header Pull/Push sync counters, AI commit message generation (Global + per-Space prompt & diff ignore patterns, including Ollama support, background generation & per-repo drafts), Commit/Push/Amend actions (`Ctrl+Enter` + 72-char counter), `Merge Conflicts` & `Stashes` sections, flat/tree file views with Material icons (`better-icons`) opening in `better-files`, a multi-lane interactive commit `Graph` (All/Branch toggle + commit actions), and a dedicated centre diff tab (inline & side-by-side, `Full file`, Stage/Unstage, prev/next file nav, and syntax highlighting).
+- **`better-alerts` (customized)**: Based on `munza/herdr-mods/better-alerts`, adding a shared `better-alerts.queue` so all JamesHerdr mods (`source-control`, `james-routines`, `james-tabs`, `better-sidebar`, `james-todos`) also dispatch native Linux/Hyprland OS notifications alongside in-app toasts.
+- **`james-settings`**: Unified settings dialog for **Default Agent** (including **Auto-Prompt** toggle for `HERDR_AGENT.md`), **Projects** (multi-folder groups, per-machine projects, attached spaces, instructions, `Sync to AGENTS.md`), **AI Commit**, **Sidebar** (`better-sidebar`), **Files** (`better-files`), **Alerts** (`better-alerts`), and **Omarchy**.
+- **`james-tabs`, `james-pane` & `james-new-menu`**: Custom tab bar with smart auto-titling, split-pane **Detach to own tab** button, startup Omarchy theme sync, and a `+` menu showing only genuinely installed CLIs with per-launch `Prompt: ON/OFF` toggle, Project folder picker, and **Central Agent** launch.
+- **`cli/` (`james-herdr`, `jh`, `james-todo`)**: Single native Go binary (`cli/main.go`) installed into `~/.local/bin/` via `./cli/install.sh` (zero Python dependencies), giving agents and terminals fast CLI control over Projects, Spaces, Agents, Settings, To-dos, `AGENTS.md` sync, and parallel Git scanning, documented in `~/.local/share/james-herdr/HERDR_AGENT.md`.
+- **`james-chrome`, `james-status`, `activity-bar`**: Top sidebar brand/chrome, shared icons & English UI dictionary, status bar, and right activity rail.
 - **`themes/`**: Bundled native Omarchy themes styled with unified sidebar/topbar chrome (`colors.chrome = background`) and darker panel contrast (`colors.canvas = dark_background`).
 
 ## External Mod Prerequisites
@@ -26,6 +27,8 @@ JamesHerdr uses one optional unmodified upstream mod from [munza/herdr-mods](htt
 - **`better-icons`** *(optional, recommended)*: VS Code Material Icon Theme icons for `better-files` and `source-control` (must be **copied**, not symlinked, into `~/.config/herdr-app/mods/better-icons`).
 
 ## Installation
+
+> **Prerequisite:** [Go](https://go.dev/) 1.22+ (for building the `james-herdr` / `jh` / `james-todo` native CLI binary) and `~/.local/bin` on your `PATH`.
 
 1. Clone the repository:
 
@@ -61,7 +64,14 @@ done
 ln -sfn ~/Code/JamesHerdr/scripts/omarchy-theme-sync.sh ~/.config/herdr-app/scripts/omarchy-theme-sync.sh
 ```
 
-4. Switch Herdr to the `JamesHerdr` layout:
+4. Build & install the native Go CLI (`james-herdr`, `jh`, `james-todo`) and agent rules:
+
+```bash
+~/Code/JamesHerdr/cli/install.sh
+~/Code/JamesHerdr/mods/james-todos/setup.sh
+```
+
+5. Switch Herdr to the `JamesHerdr` layout:
 
 ```bash
 herdr-app do layout.switch '{"name":"JamesHerdr"}'
@@ -80,10 +90,13 @@ Read ~/.config/herdr-app/AGENTS.md, then install and configure the JamesHerdr la
    - every folder in mods/* -> ~/.config/herdr-app/mods/
    - every file in themes/*.json -> ~/.config/herdr-app/themes/
    - scripts/omarchy-theme-sync.sh -> ~/.config/herdr-app/scripts/omarchy-theme-sync.sh (ensure chmod +x).
-4. Validate all installed mods by running `herdr-app check` on each mod in ~/.config/herdr-app/mods/.
-5. If this system runs Omarchy with ~/.config/omarchy/hooks/theme-set.d, symlink ~/.config/herdr-app/scripts/omarchy-theme-sync.sh to ~/.config/omarchy/hooks/theme-set.d/herdr-theme-sync and run it once.
-6. If Herdr is running, switch to the JamesHerdr layout with: herdr-app do layout.switch '{"name":"JamesHerdr"}'.
-7. Report the installed paths, check results, and whether Omarchy theme sync was enabled.
+4. Build and install the native Go CLI (`james-herdr`, `jh`, `james-todo`) and agent guides/rules by running:
+   - ~/Code/JamesHerdr/cli/install.sh
+   - ~/Code/JamesHerdr/mods/james-todos/setup.sh
+5. Validate all installed mods by running `herdr-app check` on each mod in ~/.config/herdr-app/mods/.
+6. If this system runs Omarchy with ~/.config/omarchy/hooks/theme-set.d, symlink ~/.config/herdr-app/scripts/omarchy-theme-sync.sh to ~/.config/omarchy/hooks/theme-set.d/herdr-theme-sync and run it once.
+7. If Herdr is running, switch to the JamesHerdr layout with: herdr-app do layout.switch '{"name":"JamesHerdr"}'.
+8. Report the installed paths, CLI binary check (`james-herdr --help`), mod check results, and whether Omarchy theme sync was enabled.
 ```
 
 ## Omarchy Theme Sync
