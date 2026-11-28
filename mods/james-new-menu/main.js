@@ -5,6 +5,22 @@ import { tr } from "./i18n.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
+const MODEL_BINS = new Set(["agy", "claude", "codex", "opencode", "gemini"]);
+
+function agentBin(agent) {
+  return (agent?.run?.[0] ?? "").split("/").pop();
+}
+
+function supportsModelFlag(agent) {
+  return MODEL_BINS.has(agentBin(agent));
+}
+
+function withModelArg(argv, model) {
+  if (!model || !argv?.length) return argv;
+  const bin = (argv[0] ?? "").split("/").pop();
+  const flag = bin === "codex" || bin === "opencode" || bin === "gemini" ? "-m" : "--model";
+  return [...argv, flag, model];
+}
 
 function shortcut(name) {
   const k = keys().find(b => (b.section === "global" || b.section === "layout:JamesHerdr") && b.action === name);
@@ -38,6 +54,10 @@ export default class NewMenu extends View {
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.useAutoPrompt = shared("james.autoPrompt") !== false;
+    this.selectedModels = {};
+    this.modelPickerAgent = null;
+    this.loadingModels = false;
+    this.machine = machine;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async cx => {
@@ -80,24 +100,39 @@ export default class NewMenu extends View {
       cx.notify();
     });
   }
-  buildAgentTask(space, central = false) {
-    const guide = `${home()}/.local/share/james-herdr/HERDR_AGENT.md`;
+  buildAgentTask(space, central = false, forceInclude = false) {
+    const dir = `${home()}/.local/share/james-herdr`;
+    const guide = `${dir}/HERDR_AGENT.md`;
     if (central) {
       return `You are the Central Workspace Agent for JamesHerdr (outside any project). Read ${guide} for CLI access via \`james-herdr\` (\`jh\`) and \`james-todo\`.`;
     }
-    if (!this.useAutoPrompt) return null;
-    const parts = [`Workspace guide: ${guide} (CLI: \`james-herdr\` / \`james-todo\`).`];
+    if (!this.useAutoPrompt && !forceInclude) return null;
+    const parts = [
+      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${guide}`,
+      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+    ];
     const projects = shared("james.projects.v2")?.projects ?? [];
-    const proj = space?.id ? projects.find((p) => (p.spaceIds ?? []).includes(space.id)) : null;
+    const proj = this.projectId
+      ? projects.find((p) => p.id === this.projectId)
+      : space?.id
+        ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
+        : null;
     if (proj) {
-      const md = `${home()}/.local/share/james-herdr/projects/${proj.id}.md`;
-      const folders = (proj.folders ?? []).map((f) => `${f.path}${f.role ? ` (${f.role})` : ""}`).join(", ");
-      parts.push(`Project "${proj.name}" context: ${md}${folders ? ` | Folders: ${folders}` : ""}`);
+      const md = `${dir}/projects/${proj.id}.md`;
+      const folders = (proj.folders ?? []).map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`).join("\n");
+      const extra = proj.instructions?.trim();
+      parts.push(
+        `You are working on project "${proj.name}".\n` +
+          `Project context & instructions: ${md}` +
+          (folders ? `\nProject folders:\n${folders}` : "") +
+          (extra ? `\n\nInstructions:\n${extra}` : "")
+      );
     }
     return parts.join("\n");
   }
 
   launchInProject(proj, mode, agent = null) {
+    const model = agent ? this.selectedModels[agent.key] || "" : "";
     setShared("james.projectLaunchReq", {
       projectId: proj.id,
       folder: this.selectedFolder || proj.folders?.[0]?.path || "",
@@ -105,7 +140,7 @@ export default class NewMenu extends View {
         ? (this.selectedFolder.replace(/\/+$/, "").split("/").pop() || proj.name)
         : proj.name,
       mode,
-      argv: agent?.run ?? null,
+      argv: agent ? withModelArg(agent.run, model) : null,
       agentName: agent?.name ?? null,
       useAutoPrompt: this.useAutoPrompt,
       at: Date.now(),
@@ -114,9 +149,10 @@ export default class NewMenu extends View {
 
   launchAgent(agent, space, central = false) {
     const task = this.buildAgentTask(space, central);
-    const bin = (agent.run?.[0] ?? "").split("/").pop();
+    const bin = agentBin(agent);
     const isAgy = bin === "agy";
-    const finalArgv = task && isAgy ? [...agent.run, "-i", task] : agent.run;
+    const baseArgv = withModelArg(agent.run, this.selectedModels[agent.key] || "");
+    const finalArgv = task && isAgy ? [...baseArgv, "-i", task] : baseArgv;
     const finalTask = task && !isAgy ? task : undefined;
     if (central) {
       const centralDir = `${home()}/.local/share/james-herdr`;
@@ -162,14 +198,185 @@ export default class NewMenu extends View {
     });
   }
 
-  row(id, icon, name, action, hint = "", enabled = true) {
+  openModelPicker(agent, cx) {
+    this.modelPickerAgent = agent;
+    const bin = agentBin(agent);
+    const cacheKey = `james-new-menu.models.${this.machine ?? "local"}.${bin}`;
+    if (!shared(cacheKey)) {
+      this.loadingModels = true;
+      cx.spawn(async (spawnCx) => {
+        try {
+          const pathPrefix = 'PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
+          let cmd = "";
+          if (bin === "agy") {
+            cmd = pathPrefix + '{ agy models 2>/dev/null | awk -F"\\t" "NF>=2 {print \\$2}"; jq -r ".model // empty" "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
+          } else if (bin === "claude") {
+            cmd = pathPrefix + '{ jq -r ".model // empty" "$HOME/.claude/settings.json" 2>/dev/null; printf "sonnet\\nhaiku\\nopus\\n"; } | awk "NF && !seen[\\$0]++"';
+          } else if (bin === "codex") {
+            cmd = pathPrefix + '{ sed -n \'s/^model *= *"\\([^"]*\\)".*/\\1/p\' "$HOME/.codex/config.toml" 2>/dev/null; jq -r ".models[]?.slug // empty" "$HOME/.codex/models_cache.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
+          } else if (bin === "opencode") {
+            cmd = pathPrefix + 'opencode models 2>/dev/null | head -n 40';
+          } else if (bin === "gemini") {
+            cmd = pathPrefix + '{ jq -r ".model.name // .model // empty" "$HOME/.gemini/settings.json" 2>/dev/null; printf "gemini-2.5-pro\\ngemini-2.5-flash\\n"; } | awk "NF && !seen[\\$0]++"';
+          }
+          if (cmd) {
+            const opts = this.machine ? { on: this.machine } : undefined;
+            const res = await exec("sh", ["-c", cmd], opts).catch(() => ({ code: 1, stdout: "" }));
+            const list = (res.code === 0 ? res.stdout : "")
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean);
+            setShared(cacheKey, list);
+          } else {
+            setShared(cacheKey, []);
+          }
+        } catch {
+          setShared(cacheKey, []);
+        }
+        this.loadingModels = false;
+        spawnCx.notify();
+      });
+    }
+    cx.notify();
+  }
+
+  modelBadge(agent, idSuffix = "") {
+    if (!agent?.installed || !supportsModelFlag(agent)) return null;
+    const t = theme();
+    const picked = this.selectedModels[agent.key] || "";
+    const label = picked ? (picked.length > 18 ? picked.slice(0, 17) + "…" : picked) : "Model";
+    return h_flex()
+      .id(`pick-model-${agent.key}${idSuffix ? `-${idSuffix}` : ""}`)
+      .px(6)
+      .py(1)
+      .rounded(4)
+      .cursor_pointer()
+      .border_1()
+      .border_color(picked ? t.accent : t.border)
+      .when(Boolean(picked), (el) => el.bg(t.accent + "22"))
+      .hover((s) => s.bg(t.hover))
+      .tooltip(picked ? `Model: ${picked}` : "Choose model")
+      .on_mouse_down("left", (_ev, cx) => {
+        cx.stop_propagation();
+        this.openModelPicker(agent, cx);
+      })
+      .child(
+        div()
+          .text_size(10)
+          .text_color(picked ? t.accent : t.dim)
+          .child(label),
+      );
+  }
+
+  renderModelPicker() {
+    const t = theme();
+    const agent = this.modelPickerAgent;
+    const bin = agentBin(agent);
+    const cacheKey = `james-new-menu.models.${this.machine ?? "local"}.${bin}`;
+    const models = shared(cacheKey) ?? [];
+    const current = this.selectedModels[agent.key] || "";
+    return v_flex()
+      .min_h(0)
+      .w_full()
+      .h(Math.min(440, 110 + Math.max(2, models.length + 1) * 31))
+      .bg(t.popover)
+      .p(5)
+      .text_size(12.8)
+      .id("new-menu-model-picker")
+      .track_focus(this.handle)
+      .child(
+        h_flex()
+          .px(6)
+          .py(6)
+          .gap(8)
+          .items_center()
+          .child(
+            h_flex()
+              .id("model-picker-back")
+              .px(7)
+              .py(2)
+              .rounded(4)
+              .cursor_pointer()
+              .border_1()
+              .border_color(t.border)
+              .hover((s) => s.bg(t.hover))
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                this.modelPickerAgent = null;
+                cx.notify();
+              })
+              .child(div().text_size(11).text_color(t.muted).child("← Back")),
+          )
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Model for ${agent.name}`)),
+      )
+      .child(div().h(1).mx(4).mb(4).bg(t.border))
+      .child(
+        h_flex()
+          .id("model-opt-default")
+          .h(31)
+          .px(9)
+          .gap(8)
+          .rounded(7)
+          .items_center()
+          .cursor_pointer()
+          .hover((s) => s.bg(t.selected))
+          .on_mouse_down("left", (_ev, cx) => {
+            cx.stop_propagation();
+            delete this.selectedModels[agent.key];
+            this.modelPickerAgent = null;
+            cx.notify();
+          })
+          .child(div().flex_1().min_w(0).truncate().text_color(!current ? t.accent : t.foreground).child("Default (agent config)"))
+          .when(!current, (el) => el.child(div().text_size(11).text_color(t.accent).child("✓"))),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .when(this.loadingModels && models.length === 0, (el) =>
+            el.child(div().px(9).py(8).text_size(11.5).text_color(t.dim).child("Loading models…")),
+          )
+          .when(!this.loadingModels && models.length === 0, (el) =>
+            el.child(div().px(9).py(8).text_size(11.5).text_color(t.dim).child("No models discovered")),
+          )
+          .children(
+            models.map((m, i) => {
+              const picked = current === m;
+              return h_flex()
+                .id(`model-opt-${i}`)
+                .h(31)
+                .px(9)
+                .gap(8)
+                .rounded(7)
+                .items_center()
+                .cursor_pointer()
+                .hover((s) => s.bg(t.selected))
+                .on_mouse_down("left", (_ev, cx) => {
+                  cx.stop_propagation();
+                  this.selectedModels[agent.key] = m;
+                  this.modelPickerAgent = null;
+                  cx.notify();
+                })
+                .child(div().flex_1().min_w(0).truncate().text_color(picked ? t.accent : t.foreground).child(m))
+                .when(picked, (el) => el.child(div().text_size(11).text_color(t.accent).child("✓")));
+            }),
+          ),
+      );
+  }
+
+  row(id, icon, name, action, hint = "", enabled = true, extra = null) {
     const t = theme();
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
-      .child(icon).child(div().flex_1().min_w(0).truncate().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
+      .child(icon)
+      .child(div().flex_1().min_w(0).truncate().child(name))
+      .when(Boolean(extra), (el) => el.child(extra))
+      .when(Boolean(hint), (el) => el.child(div().text_size(11).text_color(t.dim).child(hint)));
   }
   render() {
+    if (this.modelPickerAgent) return this.renderModelPicker();
     const t = theme();
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = this.projectId ? projects.find((x) => x.id === this.projectId) : null;
@@ -205,26 +412,50 @@ export default class NewMenu extends View {
             .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`New in ${proj.name}`))
             .child(
               h_flex()
-                .id("new-menu-proj-autoprompt")
-                .px(6)
-                .py(2)
-                .rounded(4)
-                .cursor_pointer()
-                .border_1()
-                .border_color(this.useAutoPrompt ? t.accent : t.border)
-                .when(this.useAutoPrompt, (p) => p.bg(t.accent + "22"))
-                .hover((s) => s.bg(t.hover))
-                .on_mouse_down("left", (_ev, cx) => {
-                  cx.stop_propagation();
-                  this.useAutoPrompt = !this.useAutoPrompt;
-                  cx.notify();
-                })
+                .gap(4)
+                .items_center()
                 .child(
-                  div()
-                    .text_size(10)
-                    .font_weight(600)
-                    .text_color(this.useAutoPrompt ? t.accent : t.dim)
-                    .child(this.useAutoPrompt ? "Prompt: ON" : "Prompt: OFF"),
+                  h_flex()
+                    .id("new-menu-proj-copy-prompt")
+                    .px(6)
+                    .py(2)
+                    .rounded(4)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(t.border)
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("Copy initial project prompt for an existing session")
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      const text = this.buildAgentTask(space, false, true);
+                      if (text) cx.write_to_clipboard(text);
+                      closeOverlay(props().overlay);
+                    })
+                    .child(div().text_size(10).text_color(t.muted).child("Copy"))
+                )
+                .child(
+                  h_flex()
+                    .id("new-menu-proj-autoprompt")
+                    .px(6)
+                    .py(2)
+                    .rounded(4)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(this.useAutoPrompt ? t.accent : t.border)
+                    .when(this.useAutoPrompt, (p) => p.bg(t.accent + "22"))
+                    .hover((s) => s.bg(t.hover))
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.useAutoPrompt = !this.useAutoPrompt;
+                      cx.notify();
+                    })
+                    .child(
+                      div()
+                        .text_size(10)
+                        .font_weight(600)
+                        .text_color(this.useAutoPrompt ? t.accent : t.dim)
+                        .child(this.useAutoPrompt ? "Prompt: ON" : "Prompt: OFF"),
+                    ),
                 ),
             ),
         )
@@ -283,6 +514,9 @@ export default class NewMenu extends View {
                 : image(defaultAgent.icon).w(14).h(14).flex_none(),
               `New Space + ${defaultAgent.name} (Default)`,
               () => this.launchInProject(proj, "agent", defaultAgent),
+              "",
+              true,
+              this.modelBadge(defaultAgent),
             ),
           ),
         )
@@ -303,6 +537,7 @@ export default class NewMenu extends View {
                   () => this.launchInProject(proj, "agent", a),
                   "",
                   a.installed,
+                  this.modelBadge(a),
                 ),
               ),
             ),
@@ -326,7 +561,9 @@ export default class NewMenu extends View {
           defaultAgent.tint ? svg(defaultAgent.icon).size(14).flex_none().text_color(t.accent) : image(defaultAgent.icon).w(14).h(14).flex_none(),
           tr("menu.default_suffix", { name: defaultAgent.name }),
           () => this.launchAgent(defaultAgent, space, false),
-          shortcut("james-tabs.default_agent") || "1"
+          shortcut("james-tabs.default_agent") || "1",
+          true,
+          this.modelBadge(defaultAgent)
         ))
         .child(div().h(1).mx(4).my(4).bg(t.border))
       )
@@ -348,27 +585,51 @@ export default class NewMenu extends View {
             .child(div().text_size(11).text_color(t.dim).child(tr("menu.start_agent")))
             .child(
               h_flex()
-                .id("new-menu-autoprompt")
-                .px(6)
-                .py(2)
-                .rounded(4)
-                .cursor_pointer()
-                .border_1()
-                .border_color(this.useAutoPrompt ? t.accent : t.border)
-                .when(this.useAutoPrompt, (p) => p.bg(t.accent + "22"))
-                .hover((s) => s.bg(t.hover))
-                .tooltip("Toggle automatic HERDR_AGENT.md & Project prompt on launch")
-                .on_mouse_down("left", (_ev, cx) => {
-                  cx.stop_propagation();
-                  this.useAutoPrompt = !this.useAutoPrompt;
-                  cx.notify();
-                })
+                .gap(4)
+                .items_center()
                 .child(
-                  div()
-                    .text_size(10)
-                    .font_weight(600)
-                    .text_color(this.useAutoPrompt ? t.accent : t.dim)
-                    .child(this.useAutoPrompt ? "Prompt: ON" : "Prompt: OFF")
+                  h_flex()
+                    .id("new-menu-copy-prompt")
+                    .px(6)
+                    .py(2)
+                    .rounded(4)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(t.border)
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("Copy initial prompt for an existing session")
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      const text = this.buildAgentTask(space, false, true);
+                      if (text) cx.write_to_clipboard(text);
+                      closeOverlay(props().overlay);
+                    })
+                    .child(div().text_size(10).text_color(t.muted).child("Copy"))
+                )
+                .child(
+                  h_flex()
+                    .id("new-menu-autoprompt")
+                    .px(6)
+                    .py(2)
+                    .rounded(4)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(this.useAutoPrompt ? t.accent : t.border)
+                    .when(this.useAutoPrompt, (p) => p.bg(t.accent + "22"))
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("Toggle automatic HERDR_AGENT.md & Project prompt on launch")
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.useAutoPrompt = !this.useAutoPrompt;
+                      cx.notify();
+                    })
+                    .child(
+                      div()
+                        .text_size(10)
+                        .font_weight(600)
+                        .text_color(this.useAutoPrompt ? t.accent : t.dim)
+                        .child(this.useAutoPrompt ? "Prompt: ON" : "Prompt: OFF")
+                    )
                 )
             )
         )
@@ -376,7 +637,7 @@ export default class NewMenu extends View {
           .children(choices.map((a, i) => {
             const num = defaultAgent ? i + 2 : i + 1;
             return this.row(a.key, a.tint ? svg(a.icon).size(14).flex_none().text_color(t.foreground) : image(a.icon).w(14).h(14).flex_none(), a.name,
-              () => this.launchAgent(a, space, false), a.installed ? (num <= 9 ? String(num) : "") : tr("menu.not_installed"), a.installed);
+              () => this.launchAgent(a, space, false), a.installed ? (num <= 9 ? String(num) : "") : tr("menu.not_installed"), a.installed, this.modelBadge(a));
           }))
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? tr("menu.check_failed") : tr("menu.checking_agents"))))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
@@ -386,7 +647,9 @@ export default class NewMenu extends View {
           svg("mods/source-control/icons/sparkles.svg").size(14).flex_none().text_color(t.accent),
           "Central Agent (Workspace)",
           () => this.launchAgent(defaultAgent, null, true),
-          ""
+          "",
+          true,
+          this.modelBadge(defaultAgent, "central")
         ))
       )
       .child(this.row("space", div().w(14).child("+"), tr("menu.new_space"), () => run("space.new", { folder: home() }), shortcut("space.new")))

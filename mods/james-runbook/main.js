@@ -15,6 +15,7 @@ const ICON = {
 };
 
 const STORE_KEY = "james-runbook.custom";
+const IGNORED_KEY = "james-runbook.ignored";
 const GLOBAL_KEY = "__global__";
 const tipState = { id: null };
 
@@ -128,6 +129,7 @@ export default class JamesRunbook extends View {
     this.detected = [];
     this.detectedKey = "";
     this.loadingDetected = false;
+    this.showIgnored = false;
     this.nameInput = InputState.new({ placeholder: tr("runbook.name_placeholder") });
     this.cmdInput = InputState.new({ placeholder: tr("runbook.cmd_placeholder") });
     this.cmdInput.on("submit", (_ev, cx) => this.addCommand(cx));
@@ -515,7 +517,31 @@ export default class JamesRunbook extends View {
     });
   }
 
-  renderRow(item, isCustom, t) {
+  getIgnoredMap() {
+    const raw = shared(IGNORED_KEY);
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  }
+
+  ignoredSet(scopeId) {
+    const list = this.getIgnoredMap()[scopeId];
+    return new Set(Array.isArray(list) ? list : []);
+  }
+
+  ignoreKey(item) {
+    return `${item.name}::${item.cmd}`;
+  }
+
+  toggleIgnoreDetected(scopeId, item, cx) {
+    const map = this.getIgnoredMap();
+    const cur = new Set(Array.isArray(map[scopeId]) ? map[scopeId] : []);
+    const k = this.ignoreKey(item);
+    if (cur.has(k)) cur.delete(k);
+    else cur.add(k);
+    setShared(IGNORED_KEY, { ...map, [scopeId]: [...cur] });
+    cx.notify();
+  }
+
+  renderRow(item, isCustom, t, { ignored = false, scopeId = "" } = {}) {
     const playBtn = h_flex()
       .id(`rb-play-${item.id}`)
       .w(24)
@@ -673,6 +699,29 @@ export default class JamesRunbook extends View {
           })
           .child(svg(ICON.close).size(11).text_color(t.dim));
         return row.child(editBtn).child(delBtn);
+      })
+      .when(!isCustom, (row) => {
+        const ignBtn = h_flex()
+          .id(`rb-ign-${item.id}`)
+          .w(22)
+          .h(22)
+          .rounded(5)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .tooltip(ignored ? "Restore script" : "Ignore / hide script")
+          .on_mouse_down("left", (_ev, cx) => {
+            cx.stop_propagation();
+            this.toggleIgnoreDetected(scopeId, item, cx);
+          })
+          .child(
+            svg(ignored ? ICON.plus : ICON.close)
+              .size(11)
+              .text_color(ignored ? t.accent : t.dim)
+          );
+        return row.child(ignBtn);
       });
   }
 
@@ -1248,19 +1297,50 @@ export default class JamesRunbook extends View {
               .children(customList.map((item) => this.renderRow(item, true, t)))
           )
           // Auto-detected Project Scripts (Space tab only)
-          .when(this.tab === "space", (col) =>
-            col.child(
+          .when(this.tab === "space", (col) => {
+            const ign = this.ignoredSet(info.scopeId);
+            const visibleDetected = this.detected.filter((item) => !ign.has(this.ignoreKey(item)));
+            const ignoredDetected = this.detected.filter((item) => ign.has(this.ignoreKey(item)));
+            return col.child(
               v_flex()
                 .gap(5)
                 .child(
-                  div()
+                  h_flex()
                     .px(4)
-                    .text_size(10.5)
-                    .font_weight(600)
-                    .text_color(t.dim)
-                    .child(tr("runbook.detected_section"))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                      div()
+                        .text_size(10.5)
+                        .font_weight(600)
+                        .text_color(t.dim)
+                        .child(tr("runbook.detected_section"))
+                    )
+                    .when(ignoredDetected.length > 0, (hdr) =>
+                      hdr.child(
+                        div()
+                          .id("rb-toggle-ignored")
+                          .px(6)
+                          .py(1)
+                          .rounded(4)
+                          .cursor_pointer()
+                          .text_size(10)
+                          .text_color(this.showIgnored ? t.accent : t.dim)
+                          .hover((s) => s.bg(t.hover))
+                          .on_mouse_down("left", (_ev, cx) => {
+                            cx.stop_propagation();
+                            this.showIgnored = !this.showIgnored;
+                            cx.notify();
+                          })
+                          .child(
+                            this.showIgnored
+                              ? `Hide ignored (${ignoredDetected.length})`
+                              : `Ignored (${ignoredDetected.length})`
+                          )
+                      )
+                    )
                 )
-                .when(this.detected.length === 0, (c) =>
+                .when(visibleDetected.length === 0, (c) =>
                   c.child(
                     div()
                       .px(6)
@@ -1270,13 +1350,36 @@ export default class JamesRunbook extends View {
                       .child(
                         this.loadingDetected
                           ? tr("files.loading_files")
-                          : tr("runbook.empty_detected")
+                          : ignoredDetected.length > 0
+                            ? "All detected scripts are hidden."
+                            : tr("runbook.empty_detected")
                       )
                   )
                 )
-                .children(this.detected.map((item) => this.renderRow(item, false, t)))
-            )
-          )
+                .children(
+                  visibleDetected.map((item) =>
+                    this.renderRow(item, false, t, { ignored: false, scopeId: info.scopeId })
+                  )
+                )
+                .when(this.showIgnored && ignoredDetected.length > 0, (c) =>
+                  c
+                    .child(
+                      div()
+                        .px(4)
+                        .pt(6)
+                        .text_size(10)
+                        .font_weight(600)
+                        .text_color(t.dim)
+                        .child("IGNORED")
+                    )
+                    .children(
+                      ignoredDetected.map((item) =>
+                        this.renderRow(item, false, t, { ignored: true, scopeId: info.scopeId })
+                      )
+                    )
+                )
+            );
+          })
       );
   }
 }

@@ -132,11 +132,23 @@ export class Spaces {
     }
     // A check loads the mod once and nothing more: no helpers, no timers, no Git.
     if (checking()) return;
+    this.applyStartupCollapse();
     this.refreshMachines(cx);
     cx.timer.every(15000, (cx) => this.refreshMachines(cx));
     // A Git read runs on another machine a process there: only when its answer
     // could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+  }
+
+  applyStartupCollapse(spList = spaces()) {
+    if (shared("james.sidebar.startupSpacesCollapsed") || !spList.length) return false;
+    const activeId = spList.find((s) => s.active)?.id ?? null;
+    this.collapsedSpaces = new Set(spList.filter((s) => s.id !== activeId).map((s) => s.id));
+    try {
+      localStorage.setItem("spaces.collapsed", JSON.stringify([...this.collapsedSpaces]));
+    } catch {}
+    setShared("james.sidebar.startupSpacesCollapsed", true);
+    return true;
   }
 
   // Read the installed mod.json once; Herdr restarts the mod when it changes.
@@ -152,6 +164,7 @@ export class Spaces {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
+    if (this.applyStartupCollapse(sp)) cx.notify();
     this.updateColors(sp);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const ps = panes();

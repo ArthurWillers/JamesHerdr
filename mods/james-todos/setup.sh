@@ -1,8 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
-MOD_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SELF=$(readlink -f "$0" 2>/dev/null || printf %s "$0")
+MOD_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$MOD_DIR/../.." && pwd)
 
-"$REPO_ROOT/cli/install.sh"
+if [ -x "$REPO_ROOT/cli/install.sh" ]; then
+  "$REPO_ROOT/cli/install.sh"
+fi
+
 "$HOME/.local/bin/james-herdr" setup-rules

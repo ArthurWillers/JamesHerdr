@@ -232,14 +232,45 @@ export default class Tabs extends View {
         }
       });
     }
-    cx.spawn(async () => {
+    cx.spawn(async (spawnCx) => {
       for (;;) {
         const cmd = await nextCommand();
         if (cmd === "default_agent") {
           const def = shared("james.defaultAgent");
           const space = spaces().find(s => s.active);
           if (def?.run) run("tab.new", { name: def.name, space: space?.id, argv: def.run });
-          else openOverlay({ mod: "james-settings", kind: "dialog", width: 600, height: 500, props: { section: "default-agent" } });
+          else openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580, props: { section: "default-agent" } });
+        } else if (cmd === "copy_prompt") {
+          const dir = `${home()}/.local/share/james-herdr`;
+          const space = spaces().find(s => s.active);
+          const projects = shared("james.projects.v2")?.projects ?? [];
+          const proj = space?.id
+            ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
+            : null;
+          const parts = [
+            `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md`,
+            `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+          ];
+          if (proj) {
+            const folders = (proj.folders ?? [])
+              .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
+              .join("\n");
+            const extra = proj.instructions?.trim();
+            parts.push(
+              `You are working on project "${proj.name}".\n` +
+                `Project context & instructions: ${dir}/projects/${proj.id}.md` +
+                (folders ? `\nProject folders:\n${folders}` : "") +
+                (extra ? `\n\nInstructions:\n${extra}` : "")
+            );
+          }
+          spawnCx.write_to_clipboard(parts.join("\n"));
+          const msg = {
+            title: "Initial prompt copied",
+            body: proj ? `Project: ${proj.name}` : "Workspace CLI guides copied",
+          };
+          appNotify(msg);
+          const q = shared("better-alerts.queue");
+          setShared("better-alerts.queue", [...(Array.isArray(q) ? q : []), msg]);
         }
       }
     });

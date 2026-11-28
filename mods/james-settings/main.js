@@ -582,48 +582,22 @@ export default class JamesSettings extends View {
     const proj = this.getProject(this.projectId);
     if (!proj) return;
     this.saveProjects(cx);
+    const dir = PROJECTS_DIR();
     const mdPath = PROJECT_MD_FILE(proj.id);
     const folderList = (proj.folders ?? [])
       .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
       .join("\n");
     const prompt =
-      `Project "${proj.name}" context (${mdPath}):\n` +
-      (folderList ? `Folders involved:\n${folderList}` : "Folders: (none)") +
+      `You are working on project "${proj.name}".\n` +
+      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md\n` +
+      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md\n` +
+      `Project context & instructions: ${mdPath}\n` +
+      (folderList ? `Project folders:\n${folderList}` : "") +
       (proj.instructions?.trim() ? `\n\nInstructions:\n${proj.instructions.trim()}` : "");
     cx.write_to_clipboard(prompt);
-    this.projSyncStatus = "Copied project context to clipboard.";
-    notify({ title: "Project context copied", body: `${proj.name} (${(proj.folders ?? []).length} folders)` });
+    this.projSyncStatus = "Copied initial project prompt to clipboard.";
+    notify({ title: "Initial prompt copied", body: `${proj.name} (${(proj.folders ?? []).length} folders)` });
     cx.notify();
-  }
-
-  syncProjectAgentFiles(cx) {
-    const proj = this.getProject(this.projectId);
-    if (!proj) return;
-    if ((proj.folders ?? []).length === 0) {
-      this.projSyncStatus = "Add at least one folder to sync AGENTS.md.";
-      cx.notify();
-      return;
-    }
-    this.saveProjects(cx);
-    cx.spawn(async (spawnCx) => {
-      try {
-        const res = await exec(`${home()}/.local/bin/james-herdr`, [
-          "project",
-          "sync-agents",
-          proj.id,
-        ]);
-        if (res.code !== 0) {
-          this.projSyncStatus = res.stderr?.trim() || "Failed to sync agent files.";
-        } else {
-          const n = (res.stdout ?? "").trim() || "1";
-          this.projSyncStatus = `Synced project context to ${n} agent file(s).`;
-          notify({ title: "Project context synced", body: `Updated ${n} file(s) for ${proj.name}` });
-        }
-      } catch (err) {
-        this.projSyncStatus = String(err);
-      }
-      spawnCx.notify();
-    });
   }
 
   loadExternalModConfigs(cx) {
@@ -3122,7 +3096,7 @@ export default class JamesSettings extends View {
                         .items_center()
                         .child(
                           h_flex()
-                            .id("proj-sync-agents")
+                            .id("proj-copy-ctx")
                             .px(12)
                             .py(6)
                             .gap(6)
@@ -3135,30 +3109,10 @@ export default class JamesSettings extends View {
                             .hover((s) => s.bg(t.hover))
                             .on_mouse_down("left", (_ev, cx) => {
                               cx.stop_propagation();
-                              this.syncProjectAgentFiles(cx);
-                            })
-                            .child(svg(ICON.sparkles).size(12).text_color(t.accent))
-                            .child(div().text_size(11.5).font_weight(600).child("Sync to AGENTS.md"))
-                        )
-                        .child(
-                          h_flex()
-                            .id("proj-copy-ctx")
-                            .px(12)
-                            .py(6)
-                            .gap(6)
-                            .rounded(6)
-                            .items_center()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(t.border)
-                            .bg(t.raised)
-                            .hover((s) => s.bg(t.hover))
-                            .on_mouse_down("left", (_ev, cx) => {
-                              cx.stop_propagation();
                               this.copyProjectContext(cx);
                             })
-                            .child(svg(ICON.copy).size(12).text_color(t.muted))
-                            .child(div().text_size(11.5).text_color(t.foreground).child("Copy Project Context"))
+                            .child(svg(ICON.copy).size(12).text_color(t.accent))
+                            .child(div().text_size(11.5).font_weight(600).text_color(t.foreground).child("Copy Initial Prompt"))
                         )
                     )
                     .when(Boolean(this.projSyncStatus), (e) =>

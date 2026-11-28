@@ -90,19 +90,26 @@ export class Lists {
     const folders = (proj?.folders ?? [])
       .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
       .join("\n");
+    const extra = proj?.instructions?.trim();
     const lines = [
       `You are working on project "${proj?.name || "Workspace"}".`,
       `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md`,
       `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
       ...(proj?.id ? [`Project context & instructions: ${dir}/projects/${proj.id}.md`] : []),
       ...(folders ? ["Project folders:", folders] : []),
+      ...(extra ? [`\nInstructions:\n${extra}`] : []),
     ];
     return lines.join("\n");
   }
 
   handleProjectLaunchReq(req, cx) {
-    if (!req || !req.projectId || req.at === this.lastProjectLaunchAt) return;
+    if (!req || !req.projectId || req.at === this.lastProjectLaunchAt || req.at === shared("james.lastProjectLaunchAt")) {
+      return;
+    }
     this.lastProjectLaunchAt = req.at;
+    setShared("james.lastProjectLaunchAt", req.at);
+    setShared("james.projectLaunchReq", null);
+    if (typeof req.at === "number" && Date.now() - req.at > 15000) return;
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = projects.find((p) => p.id === req.projectId);
     if (!proj) return;
@@ -299,6 +306,24 @@ export class Lists {
               changed = true;
             }
           } catch {}
+        }
+        const curDoc = shared("james.projects.v2");
+        if (
+          !shared("james.sidebar.startupProjectsCollapsed") &&
+          spList.length > 0 &&
+          curDoc?.version === 2 &&
+          Array.isArray(curDoc.projects)
+        ) {
+          const activeId = spList.find((s) => s.active)?.id ?? null;
+          setShared("james.projects.v2", {
+            ...curDoc,
+            projects: curDoc.projects.map((p) => ({
+              ...p,
+              collapsed: activeId ? !(p.spaceIds ?? []).includes(activeId) : true,
+            })),
+          });
+          setShared("james.sidebar.startupProjectsCollapsed", true);
+          changed = true;
         }
         if (cfgRaw && cfgRaw !== this.lastConfigRaw) {
           this.lastConfigRaw = cfgRaw;
