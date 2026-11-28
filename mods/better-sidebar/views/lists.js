@@ -10,6 +10,7 @@ import {
   layout,
   run,
   exec,
+  hc,
   home,
   openOverlay,
   readTextFile,
@@ -59,11 +60,24 @@ export class Lists {
     this.lastProjectsRaw = "";
     this.lastConfigRaw = "";
     this.lastStateRaw = "";
+    this.lastNotesDisk = "";
+    this.lastNotesShared = "";
+    this.lastRoutinesDisk = "";
+    this.lastRoutinesShared = "";
     this.pendingAttachProjId = null;
     this.pendingSpaceIdsBefore = null;
     this.pendingLaunchSpec = null;
     this.lastProjectLaunchAt = 0;
     if (!checking()) {
+      cx.spawn(async (spawnCx) => {
+        try {
+          const r = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH"; command -v ai-memory >/dev/null 2>&1']);
+          setShared("james.aiMemoryAvailable", r.code === 0);
+          spawnCx.notify();
+        } catch {
+          setShared("james.aiMemoryAvailable", false);
+        }
+      });
       this.pollCliBridge(cx);
       cx.timer.every(15000, (timerCx) => this.tickRoutines(timerCx));
       cx.timer.every(2000, (timerCx) => this.pollCliBridge(timerCx));
@@ -93,8 +107,8 @@ export class Lists {
     const extra = proj?.instructions?.trim();
     const lines = [
       `You are working on project "${proj?.name || "Workspace"}".`,
-      `Workspace CLI guide (\`james-herdr\` / \`jh\`): ${dir}/HERDR_AGENT.md`,
-      `To-dos CLI guide (\`james-todo\`): ${dir}/AGENT_GUIDE.md`,
+      `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
+      `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md`,
       ...(proj?.id ? [`Project context & instructions: ${dir}/projects/${proj.id}.md`] : []),
       ...(folders ? ["Project folders:", folders] : []),
       ...(extra ? [`\nInstructions:\n${extra}`] : []),
@@ -175,7 +189,7 @@ export class Lists {
     const guidePath = `${centralDir}/HERDR_AGENT.md`;
     const baseTask =
       `You are the Central Workspace Agent for JamesHerdr (running in ${centralDir}, outside any project). ` +
-      `Read ${guidePath} for full CLI access via \`james-herdr\` (\`jh\`) and \`james-todo\`.`;
+      `Run \`jh --agent context\` for live workspace state and read ${guidePath} for full CLI access via \`jh\`.`;
     const fullTask = customPrompt?.trim() ? `${customPrompt.trim()}\n\n${baseTask}` : baseTask;
     const launch = this.agentLaunchArgs(def.run, fullTask);
     const wrappedArgv = [
@@ -262,18 +276,50 @@ export class Lists {
       }
     }
 
+    const agentList = agents();
     const stateObj = {
       updatedAt: Date.now(),
       autoPrompt: shared("james.autoPrompt") !== false,
+      useAiMemory: shared("james.useAiMemory") === true,
       spaces: spList.map((s) => {
         const tabIds = new Set((s.tabs ?? []).map((t) => t.id));
         const live = paneList.find((p) => tabIds.has(p.tab) && p.cwd)?.cwd || s.folder || "";
         return { id: s.id, name: s.name, folder: live, active: Boolean(s.active), machine: s.machine ?? null };
       }),
+      agents: agentList.map((a) => ({
+        address: a.address ?? "",
+        space: a.space ?? "",
+        name: a.title || a.name || a.kind || "Agent",
+        status: a.status ?? "",
+        cwd: a.cwd ?? "",
+        kind: a.kind ?? "",
+        machine: a.machine ?? null,
+      })),
     };
-    const stateStr = JSON.stringify({ autoPrompt: stateObj.autoPrompt, spaces: stateObj.spaces });
+    const stateStr = JSON.stringify({
+      autoPrompt: stateObj.autoPrompt,
+      useAiMemory: stateObj.useAiMemory,
+      spaces: stateObj.spaces,
+      agents: stateObj.agents,
+    });
     const needStateWrite = stateStr !== this.lastStateRaw;
     if (needStateWrite) this.lastStateRaw = stateStr;
+
+    const notesObj = shared("james-notes.data");
+    const notesStr = notesObj && typeof notesObj === "object" && !Array.isArray(notesObj) ? JSON.stringify(notesObj, null, 2) : "";
+    const needNotesWrite = Boolean(notesStr) && notesStr !== this.lastNotesShared;
+    if (needNotesWrite) {
+      this.lastNotesShared = notesStr;
+      this.lastNotesDisk = notesStr;
+    }
+
+    const routinesArr = shared("james-routines.data");
+    const routinesStr = Array.isArray(routinesArr) ? JSON.stringify(routinesArr, null, 2) : "";
+    const needRoutinesWrite = Boolean(routinesStr) && routinesStr !== this.lastRoutinesShared;
+    if (needRoutinesWrite) {
+      this.lastRoutinesShared = routinesStr;
+      this.lastRoutinesDisk = routinesStr;
+    }
 
     cx.spawn(async (spawnCx) => {
       try {
@@ -286,9 +332,29 @@ export class Lists {
             JSON.stringify(stateObj, null, 2),
           ]);
         }
-        const [projRaw, cfgRaw, queueRes] = await Promise.all([
+        if (needNotesWrite) {
+          await exec("sh", [
+            "-c",
+            'mkdir -p "$1" && printf %s "$2" > "$1/notes.json"',
+            "notes",
+            dir,
+            notesStr,
+          ]);
+        }
+        if (needRoutinesWrite) {
+          await exec("sh", [
+            "-c",
+            'mkdir -p "$1" && printf %s "$2" > "$1/routines.json"',
+            "routines",
+            dir,
+            routinesStr,
+          ]);
+        }
+        const [projRaw, cfgRaw, notesRaw, routinesRaw, queueRes] = await Promise.all([
           readTextFile(`${dir}/projects.json`).catch(() => null),
           readTextFile(`${dir}/config.json`).catch(() => null),
+          readTextFile(`${dir}/notes.json`).catch(() => null),
+          readTextFile(`${dir}/routines.json`).catch(() => null),
           exec("sh", [
             "-c",
             'q="$1/cmd-queue.jsonl"; [ -s "$q" ] || exit 0; tmp="$q.$$"; mv "$q" "$tmp" 2>/dev/null || exit 0; cat "$tmp"; rm -f "$tmp"',
@@ -303,6 +369,28 @@ export class Lists {
             const parsed = JSON.parse(projRaw);
             if (parsed?.version === 2 && Array.isArray(parsed.projects)) {
               setShared("james.projects.v2", parsed);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (notesRaw && notesRaw.trim() !== this.lastNotesDisk.trim()) {
+          this.lastNotesDisk = notesRaw;
+          try {
+            const parsed = JSON.parse(notesRaw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              this.lastNotesShared = JSON.stringify(parsed, null, 2);
+              setShared("james-notes.data", parsed);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (routinesRaw && routinesRaw.trim() !== this.lastRoutinesDisk.trim()) {
+          this.lastRoutinesDisk = routinesRaw;
+          try {
+            const parsed = JSON.parse(routinesRaw);
+            if (Array.isArray(parsed)) {
+              this.lastRoutinesShared = JSON.stringify(parsed, null, 2);
+              setShared("james-routines.data", parsed);
               changed = true;
             }
           } catch {}
@@ -333,6 +421,10 @@ export class Lists {
               setShared("james.autoPrompt", parsed.autoPrompt);
               changed = true;
             }
+            if (typeof parsed?.useAiMemory === "boolean") {
+              setShared("james.useAiMemory", parsed.useAiMemory);
+              changed = true;
+            }
           } catch {}
         }
         if (queueRes?.code === 0 && queueRes.stdout?.trim()) {
@@ -359,19 +451,47 @@ export class Lists {
                   this.launchCentralAgent(cmd.prompt || "", spawnCx);
                 } else {
                   const def = shared("james.defaultAgent");
-                  if (def?.run?.length) {
-                    const launch = this.agentLaunchArgs(def.run, cmd.prompt || "");
+                  let baseArgv = cmd.cli ? [cmd.cli] : def?.run;
+                  if (baseArgv?.length) {
+                    if (cmd.model) {
+                      const b = (baseArgv[0] ?? "").split("/").pop();
+                      const flag = b === "codex" || b === "opencode" || b === "gemini" ? "-m" : "--model";
+                      baseArgv = [...baseArgv, flag, cmd.model];
+                    }
+                    const launch = this.agentLaunchArgs(baseArgv, cmd.prompt || "");
+                    const useMem =
+                      typeof cmd.memory === "boolean"
+                        ? cmd.memory
+                        : shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
+                    const finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
                     run("layout.select", { stack: "center-stage", child: "work" });
                     run("tab.new", {
-                      name: def.name,
+                      name: cmd.cli || def?.name || "Agent",
                       ...(cmd.spaceId ? { space: cmd.spaceId } : {}),
-                      argv: launch.argv,
+                      argv: finalArgv,
                       ...(launch.task ? { task: launch.task } : {}),
                     });
                   }
                 }
+              } else if (cmd.action === "agent.send" && cmd.address && cmd.message) {
+                hc(["send", cmd.address, cmd.message]).catch(() => null);
+              } else if (cmd.action === "agent.focus" && cmd.address) {
+                run("layout.select", { stack: "center-stage", child: "work" });
+                run("pane.focus", { terminal: cmd.address });
+              } else if (cmd.action === "routine.run" && cmd.id) {
+                const curR = shared("james-routines.data");
+                if (Array.isArray(curR)) {
+                  setShared(
+                    "james-routines.data",
+                    curR.map((r) => (r.id === cmd.id ? { ...r, enabled: true, nextRunAt: Date.now() - 1000 } : r)),
+                  );
+                  this.tickRoutines(spawnCx);
+                }
               } else if (cmd.action === "config.set" && cmd.key === "autoPrompt") {
                 setShared("james.autoPrompt", Boolean(cmd.value));
+                changed = true;
+              } else if (cmd.action === "config.set" && cmd.key === "useAiMemory") {
+                setShared("james.useAiMemory", Boolean(cmd.value));
                 changed = true;
               }
             } catch {}
