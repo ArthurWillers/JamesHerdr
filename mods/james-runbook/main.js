@@ -90,9 +90,19 @@ function activeSpaceInfo() {
   const tabIds = new Set((space?.tabs ?? []).map((t) => t.id));
   const livePaneCwd = panes().find((p) => tabIds.has(p.tab) && p.cwd)?.cwd;
   const folder = pane?.cwd || f?.cwd || livePaneCwd || space?.folder || "";
-  const proj = space?.id
-    ? (shared("james.projects.v2")?.projects ?? []).find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null
-    : null;
+  const projects = shared("james.projects.v2")?.projects ?? [];
+  const normFolder = folder ? normPath(folder, on) : "";
+  const proj =
+    (space?.id ? projects.find((p) => (p.spaceIds ?? []).includes(space.id)) : null) ??
+    (normFolder
+      ? projects.find((p) =>
+          (p.folders ?? []).some((pf) => {
+            const pn = normPath(pf?.path, on);
+            return pn && (normFolder === pn || normFolder.startsWith(`${pn}/`));
+          }),
+        )
+      : null) ??
+    null;
   const seen = new Set();
   const projectFolders = [];
   const pushFolder = (rawPath, label) => {
@@ -117,6 +127,7 @@ export default class JamesRunbook extends View {
     this.tab = this.fixedGeneral ? "general" : "space"; // "space" | "general"
     this.adding = false;
     this.editingId = null;
+    this.editingBucket = null;
     this.newKind = "shell"; // "shell" | "agent" | "split"
     this.newCwd = "";
     this.newAgentKey = "__default__";
@@ -199,6 +210,37 @@ export default class JamesRunbook extends View {
 
   currentBucket() {
     return this.tab === "general" ? GLOBAL_KEY : activeSpaceInfo().scopeId;
+  }
+
+  customCommands(info, data) {
+    if (this.tab === "general") {
+      return (data[GLOBAL_KEY] ?? []).map((item) => ({ ...item, _bucket: GLOBAL_KEY }));
+    }
+    const result = [];
+    const seenIds = new Set();
+    const seenBuckets = new Set();
+    const collect = (bucketKey, fallbackCwd = undefined) => {
+      if (!bucketKey || seenBuckets.has(bucketKey)) return;
+      seenBuckets.add(bucketKey);
+      const list = data[bucketKey];
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (!item || seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        result.push({
+          ...item,
+          _bucket: bucketKey,
+          ...(item.cwd || fallbackCwd ? { cwd: item.cwd || fallbackCwd } : {}),
+        });
+      }
+    };
+    collect(info.scopeId);
+    for (const pf of info.projectFolders) {
+      collect(pf.path, pf.path);
+      collect(pf.norm, pf.path);
+    }
+    if (info.folder) collect(info.folder, info.folder);
+    return result;
   }
 
   detectProjectScripts(cx) {
@@ -333,6 +375,7 @@ export default class JamesRunbook extends View {
 
   editCommand(item, cx) {
     this.editingId = item.id;
+    this.editingBucket = item._bucket || this.currentBucket();
     this.adding = true;
     this.newCwd = item.cwd || "";
     this.nameInput.set_value(item.name || "");
@@ -357,7 +400,7 @@ export default class JamesRunbook extends View {
   }
 
   addCommand(cx) {
-    const bucket = this.currentBucket();
+    const bucket = this.editingId ? (this.editingBucket || this.currentBucket()) : this.currentBucket();
     const list = [...(this.getData()[bucket] ?? [])];
 
     const upsert = (entry) => {
@@ -392,6 +435,7 @@ export default class JamesRunbook extends View {
       ];
       this.adding = false;
       this.editingId = null;
+      this.editingBucket = null;
       cx.notify();
       return;
     }
@@ -418,11 +462,13 @@ export default class JamesRunbook extends View {
     this.cmdInput.set_value("");
     this.adding = false;
     this.editingId = null;
+    this.editingBucket = null;
     cx.notify();
   }
 
-  deleteCommand(id, cx) {
-    const bucket = this.currentBucket();
+  deleteCommand(itemOrId, cx) {
+    const bucket = (typeof itemOrId === "object" ? itemOrId?._bucket : null) || this.currentBucket();
+    const id = typeof itemOrId === "object" ? itemOrId?.id : itemOrId;
     const list = (this.getData()[bucket] ?? []).filter((c) => c.id !== id);
     this.saveList(bucket, list);
     cx.notify();
@@ -461,6 +507,7 @@ export default class JamesRunbook extends View {
     run("tab.new", {
       name: item.name.slice(0, 28),
       space: space?.id,
+      ...(targetFolder ? { folder: targetFolder } : {}),
       argv: finalArgv,
       ...(!isAgy && item.cmd ? { task: item.cmd } : {}),
     });
@@ -477,6 +524,7 @@ export default class JamesRunbook extends View {
     run("tab.new", {
       name: item.name,
       space: space?.id,
+      ...(targetFolder ? { folder: targetFolder } : {}),
       argv: interactiveShellArgv(cmds[0], targetFolder),
     });
     const dir = item.splitDir === "down" ? "down" : "right";
@@ -513,6 +561,7 @@ export default class JamesRunbook extends View {
     run("tab.new", {
       name: item.name,
       space: space?.id,
+      ...(targetFolder ? { folder: targetFolder } : {}),
       argv: interactiveShellArgv(item.cmd, targetFolder),
     });
   }
@@ -541,7 +590,7 @@ export default class JamesRunbook extends View {
     cx.notify();
   }
 
-  renderRow(item, isCustom, t, { ignored = false, scopeId = "" } = {}) {
+  renderRow(item, isCustom, t, { ignored = false, scopeId = "", info = null } = {}) {
     const playBtn = h_flex()
       .id(`rb-play-${item.id}`)
       .w(24)
@@ -629,6 +678,25 @@ export default class JamesRunbook extends View {
                     .child(item.source)
                 )
               )
+              .when(isCustom && Boolean(item.cwd), (el) => {
+                const on = info?.on ?? null;
+                const itemNorm = normPath(item.cwd, on);
+                const curNorm = normPath(info?.folder, on);
+                const multi = (info?.projectFolders?.length ?? 0) > 1;
+                if (!multi && itemNorm === curNorm) return el;
+                const matched = info?.projectFolders?.find((pf) => pf.norm === itemNorm);
+                const label = matched?.label || itemNorm.split(/[\\/]/).pop() || item.cwd;
+                return el.child(
+                  div()
+                    .px(4)
+                    .py(1)
+                    .rounded(4)
+                    .bg(t.canvas ?? t.background)
+                    .text_size(9.5)
+                    .text_color(t.dim)
+                    .child(label)
+                );
+              })
           )
           .child(
             div()
@@ -693,9 +761,10 @@ export default class JamesRunbook extends View {
             tipState.id = null;
             if (this.editingId === item.id) {
               this.editingId = null;
+              this.editingBucket = null;
               this.adding = false;
             }
-            this.deleteCommand(item.id, cx);
+            this.deleteCommand(item, cx);
           })
           .child(svg(ICON.close).size(11).text_color(t.dim));
         return row.child(editBtn).child(delBtn);
@@ -737,13 +806,7 @@ export default class JamesRunbook extends View {
 
     const t = theme();
     const data = this.getData();
-    const customList =
-      this.tab === "general"
-        ? (data[GLOBAL_KEY] ?? [])
-        : [
-            ...(data[info.scopeId] ?? []),
-            ...(info.proj && info.folder && info.folder !== info.scopeId ? (data[info.folder] ?? []) : []),
-          ];
+    const customList = this.customCommands(info, data);
 
     const tabBtn = (id, label) => {
       const active = this.tab === id;
@@ -795,6 +858,8 @@ export default class JamesRunbook extends View {
           this.adding = false;
         } else {
           this.editingId = null;
+          this.editingBucket = null;
+          this.newCwd = "";
           this.adding = true;
           this.newKind = "shell";
           this.nameInput.set_value("");
@@ -1294,7 +1359,7 @@ export default class JamesRunbook extends View {
                     .child(tr("runbook.empty_saved"))
                 )
               )
-              .children(customList.map((item) => this.renderRow(item, true, t)))
+              .children(customList.map((item) => this.renderRow(item, true, t, { info })))
           )
           // Auto-detected Project Scripts (Space tab only)
           .when(this.tab === "space", (col) => {

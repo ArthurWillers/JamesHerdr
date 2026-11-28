@@ -399,7 +399,8 @@ export default class Tabs extends View {
 
   render() {
     const t = theme();
-    const space = spaces().find(p => p.active);
+    const allSpaces = spaces();
+    const space = allSpaces.find(p => p.active);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -513,6 +514,15 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
+    const centerStage = find(root, "center-stage");
+    if (allSpaces.length === 0) {
+      this.space = null;
+      this.pending = null;
+      if (centerStage?.active === "work" && (!this.emptyDashUntil || Date.now() > this.emptyDashUntil)) {
+        this.emptyDashUntil = Date.now() + 500;
+        run("layout.select", { stack: "center-stage", child: "dashboard-page" });
+      }
+    }
     const enabledRaw = shared("workspace.panels") ?? ["files", "changes", "todos", "runbook", "notes"];
     const enabled = [...new Set([...enabledRaw.map((p) => (p === "changes" ? "source-control" : p)), "todos", "runbook", "notes"])];
     this.syncPanel(space, panel, body, enabled);

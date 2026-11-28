@@ -139,13 +139,21 @@ export class Lists {
       : rawFolder;
     this.pendingAttachProjId = proj.id;
     this.pendingSpaceIdsBefore = new Set(spaces().map((s) => s.id));
-    this.pendingLaunchSpec = req.mode === "agent" ? req : null;
+    this.pendingLaunchSpec = null;
     run("layout.select", { stack: "center-stage", child: "work" });
-    run("space.new", {
+    const spaceArgs = {
       ...(folder ? { folder } : {}),
       name: req.spaceName || proj.name,
       ...(proj.machine ? { machine: proj.machine } : {}),
-    });
+    };
+    if (req.mode === "agent" && req.argv?.length) {
+      const prompt = req.useAutoPrompt ? this.buildProjectPrompt(proj) : "";
+      const launch = this.agentLaunchArgs(req.argv, prompt);
+      spaceArgs.tab = req.agentName || "Agent";
+      spaceArgs.argv = launch.argv;
+      if (launch.task) spaceArgs.task = launch.task;
+    }
+    run("space.new", spaceArgs);
     cx.timer.after(450, (timerCx) => this.pollCliBridge(timerCx));
   }
 
@@ -244,12 +252,10 @@ export class Lists {
       const added = spList.find((s) => !this.pendingSpaceIdsBefore.has(s.id));
       if (added) {
         const projId = this.pendingAttachProjId;
-        const launchSpec = this.pendingLaunchSpec;
         this.pendingAttachProjId = null;
         this.pendingSpaceIdsBefore = null;
         this.pendingLaunchSpec = null;
         const cur = shared("james.projects.v2") ?? { version: 2, projects: [] };
-        const proj = (cur.projects ?? []).find((p) => p.id === projId);
         const next = {
           version: 2,
           projects: (cur.projects ?? []).map((p) =>
@@ -265,16 +271,6 @@ export class Lists {
             await exec("sh", ["-c", 'mkdir -p "$1" && printf %s "$2" > "$1/projects.json"', "att", dir, payload]);
           } catch {}
         });
-        if (launchSpec?.mode === "agent" && proj && launchSpec.argv?.length) {
-          const prompt = launchSpec.useAutoPrompt ? this.buildProjectPrompt(proj) : "";
-          const launch = this.agentLaunchArgs(launchSpec.argv, prompt);
-          run("tab.new", {
-            name: launchSpec.agentName || "Agent",
-            space: added.id,
-            argv: launch.argv,
-            ...(launch.task ? { task: launch.task } : {}),
-          });
-        }
       }
     }
 

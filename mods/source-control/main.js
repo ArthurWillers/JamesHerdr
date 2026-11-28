@@ -1283,6 +1283,12 @@ fi
     const targetRepoKey = this.repoKey;
     const root = this.root;
     const on = this.on;
+    const extraPrompt = (this.input?.value() ?? this.message ?? "").trim();
+    if (extraPrompt) {
+      this.message = "";
+      this.input.set_value("");
+      setDraft(targetRepoKey, "");
+    }
     const useStaged = this.staged.length > 0;
     const freshSnapshot = this.unstaged.filter((u) => u.fresh).slice(0, 12);
     const model = (aiCfg.model || "").trim();
@@ -1402,7 +1408,8 @@ fi
           `${FIXED_RULES}\n\n` +
           `Git status (${useStaged ? "staged only" : "working tree"}):\n${statusOut}\n\n` +
           (statOut ? `Diff stat:\n${statOut}\n\n` : "") +
-          `Git diff:\n${balancedDiff}`;
+          `Git diff:\n${balancedDiff}` +
+          (extraPrompt ? `\n\nExtra instruction from user (follow this with highest priority):\n${extraPrompt}` : "");
 
         const pathPrefix =
           'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
