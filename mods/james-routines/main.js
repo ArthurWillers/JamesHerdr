@@ -47,6 +47,17 @@ const PRESETS = [
   { id: "12h", type: "interval", minutes: 720, label: "12h" },
   { id: "24h", type: "interval", minutes: 1440, label: "24h" },
   { id: "daily", type: "daily", minutes: 0, label: "Daily" },
+  { id: "cron", type: "cron", minutes: 0, label: "Cron" },
+];
+
+const WEEKDAYS = [
+  { d: 1, label: "Mon", sys: "Mon" },
+  { d: 2, label: "Tue", sys: "Tue" },
+  { d: 3, label: "Wed", sys: "Wed" },
+  { d: 4, label: "Thu", sys: "Thu" },
+  { d: 5, label: "Fri", sys: "Fri" },
+  { d: 6, label: "Sat", sys: "Sat" },
+  { d: 0, label: "Sun", sys: "Sun" },
 ];
 
 function shQuote(str) {
@@ -54,11 +65,17 @@ function shQuote(str) {
 }
 
 function toCronExpr(r) {
+  if (r.scheduleType === "cron") {
+    return (r.cronExpr || "0 * * * *").trim();
+  }
   if (r.scheduleType === "daily") {
     const m = /^(\d{1,2}):(\d{2})$/.exec((r.dailyTime || "09:00").trim());
     const hh = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
     const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
-    return `${mm} ${hh} * * *`;
+    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
+      ? r.weekdays.join(",")
+      : "*";
+    return `${mm} ${hh} * * ${days}`;
   }
   const mins = Math.max(1, Number(r.intervalMinutes) || 30);
   if (mins < 60) return `*/${mins} * * * *`;
@@ -68,11 +85,17 @@ function toCronExpr(r) {
 }
 
 function toSystemdCalendar(r) {
+  if (r.scheduleType === "cron") {
+    return "hourly";
+  }
   if (r.scheduleType === "daily") {
     const m = /^(\d{1,2}):(\d{2})$/.exec((r.dailyTime || "09:00").trim());
     const hh = String(m ? Math.min(23, Math.max(0, Number(m[1]))) : 9).padStart(2, "0");
     const mm = String(m ? Math.min(59, Math.max(0, Number(m[2]))) : 0).padStart(2, "0");
-    return `*-*-* ${hh}:${mm}:00`;
+    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
+      ? r.weekdays.map((d) => WEEKDAYS.find((w) => w.d === d)?.sys).filter(Boolean).join(",")
+      : "";
+    return days ? `${days} *-*-* ${hh}:${mm}:00` : `*-*-* ${hh}:${mm}:00`;
   }
   const mins = Math.max(1, Number(r.intervalMinutes) || 30);
   if (mins < 60) return `*:0/${mins}`;
@@ -83,13 +106,22 @@ function toSystemdCalendar(r) {
 
 function computeNextRun(routine, fromMs = Date.now()) {
   if (!routine.enabled) return null;
+  if (routine.scheduleType === "cron") return null;
   if (routine.scheduleType === "daily") {
     const m = /^(\d{1,2}):(\d{2})$/.exec((routine.dailyTime || "09:00").trim());
     const hh = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
     const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+    const allowed = Array.isArray(routine.weekdays) && routine.weekdays.length > 0
+      ? new Set(routine.weekdays)
+      : null;
     const d = new Date(fromMs);
     d.setHours(hh, mm, 0, 0);
     if (d.getTime() <= fromMs + 1000) d.setDate(d.getDate() + 1);
+    if (allowed) {
+      for (let i = 0; i < 7 && !allowed.has(d.getDay()); i++) {
+        d.setDate(d.getDate() + 1);
+      }
+    }
     return d.getTime();
   }
   const mins = Math.max(1, Number(routine.intervalMinutes) || 30);
@@ -97,8 +129,14 @@ function computeNextRun(routine, fromMs = Date.now()) {
 }
 
 function formatSchedule(r) {
+  if (r.scheduleType === "cron") {
+    return `Cron: ${r.cronExpr || "0 * * * *"}`;
+  }
   if (r.scheduleType === "daily") {
-    return `${tr("routines.daily")} ${r.dailyTime || "09:00"}`;
+    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
+      ? r.weekdays.map((d) => WEEKDAYS.find((w) => w.d === d)?.label).filter(Boolean).join(",") + " "
+      : `${tr("routines.daily")} `;
+    return `${days}${r.dailyTime || "09:00"}`;
   }
   const m = Number(r.intervalMinutes) || 30;
   if (m >= 60 && m % 60 === 0) return tr("routines.every_h", { n: m / 60 });
@@ -124,25 +162,46 @@ function safeId(id) {
   return String(id).replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
+function resolveRoutineCwd(routine) {
+  if (routine?.cwd) return routine.cwd;
+  if (routine?.spaceId) {
+    const sp = spaces().find((s) => s.id === routine.spaceId);
+    if (sp?.folder) return sp.folder;
+  }
+  if (routine?.projectId) {
+    const proj = (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === routine.projectId);
+    if (proj?.folders?.[0]?.path) return proj.folders[0].path;
+  }
+  return "";
+}
+
+function withModelArgv(argv, model) {
+  const m = (model || "").trim();
+  if (!m) return argv;
+  const bin = (argv[0] ?? "").split("/").pop();
+  const flag = bin === "codex" || bin === "opencode" || bin === "gemini" ? "-m" : "--model";
+  return [...argv, flag, m];
+}
+
 function buildOsCommand(routine) {
   if (routine.mode !== "agent") return routine.cmd;
   const def = shared("james.defaultAgent");
-  const argv = routine.agentRun ?? def?.run ?? ["claude"];
-  const bin = argv[0] || "claude";
+  const base = routine.agentRun ?? def?.run ?? ["claude"];
+  const argv = withModelArgv(base, routine.agentModel);
+  const bin = (argv[0] || "claude").split("/").pop();
   const prompt = shQuote(routine.cmd);
-  if (bin === "claude") return `claude -p ${prompt}`;
-  if (bin === "codex") return `codex exec ${prompt}`;
-  if (bin === "gemini") return `gemini -p ${prompt}`;
-  if (bin === "opencode") return `opencode run ${prompt}`;
-  if (bin === "agy" || bin === "antigravity") return `${bin} -p ${prompt}`;
+  if (bin === "claude") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
+  if (bin === "codex") return `${argv.map(shQuote).join(" ")} exec ${prompt}`;
+  if (bin === "gemini") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
+  if (bin === "opencode") return `${argv.map(shQuote).join(" ")} run ${prompt}`;
+  if (bin === "agy" || bin === "antigravity") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
   return `${argv.map(shQuote).join(" ")} ${prompt}`;
 }
 
 async function syncOsRoutine(routine, removeOnly = false) {
   const sid = safeId(routine.id);
   const opts = routine.machine ? { on: routine.machine } : undefined;
-  const sp = routine.spaceId ? spaces().find((s) => s.id === routine.spaceId) : null;
-  const cwd = sp?.folder || "";
+  const cwd = resolveRoutineCwd(routine);
 
   const uninstallScript = `
 set -e
@@ -246,8 +305,11 @@ export default class JamesRoutines extends View {
     this.engine = "os"; // "os" (24/7 cron/systemd) | "app" (Herdr timer)
     this.mode = "background"; // "background" | "terminal" | "agent"
     this.presetId = "30m";
+    this.weekdays = []; // [] = every day, or [1,2,3,4,5]
     this.targetMachine = null; // null = This computer, or remote machine name
+    this.targetProjectId = ""; // "" = Global
     this.targetSpaceId = ""; // "" = Global
+    this.targetCwd = "";
     this.agentKey = "__default__";
     this.installedAgents = [];
     this.agentsMachine = undefined;
@@ -255,6 +317,9 @@ export default class JamesRoutines extends View {
     this.nameInput = InputState.new({ placeholder: tr("routines.name_placeholder") });
     this.cmdInput = InputState.new({ placeholder: tr("routines.cmd_placeholder") });
     this.timeInput = InputState.new({ placeholder: "09:00", value: "09:00" });
+    this.cronInput = InputState.new({ placeholder: "0 9 * * 1-5", value: "0 9 * * 1-5" });
+    this.modelInput = InputState.new({ placeholder: "Model (optional)" });
+    this.cwdInput = InputState.new({ placeholder: "Working directory (optional)" });
     this.cmdInput.on("submit", (_ev, cx) => this.saveForm(cx));
 
     if (!checking()) {
@@ -339,12 +404,18 @@ export default class JamesRoutines extends View {
     this.engine = "os";
     this.mode = "background";
     this.presetId = "30m";
+    this.weekdays = [];
     this.targetMachine = null;
+    this.targetProjectId = "";
     this.targetSpaceId = "";
+    this.targetCwd = "";
     this.agentKey = "__default__";
     this.nameInput.set_value("");
     this.cmdInput.set_value("");
     this.timeInput.set_value("09:00");
+    this.cronInput.set_value("0 9 * * 1-5");
+    this.modelInput.set_value("");
+    this.cwdInput.set_value("");
     this.loadAgents(null, cx);
     cx.timer.after(20, () => this.nameInput.focus());
     cx.notify();
@@ -357,9 +428,15 @@ export default class JamesRoutines extends View {
     this.engine = r.engine || "app";
     this.mode = r.mode || "background";
     this.targetMachine = r.machine ?? null;
+    this.targetProjectId = r.projectId || "";
     this.targetSpaceId = r.spaceId || "";
+    this.targetCwd = r.cwd || "";
     this.agentKey = r.agentKey || "__default__";
-    if (r.scheduleType === "daily") {
+    this.weekdays = Array.isArray(r.weekdays) ? [...r.weekdays] : [];
+    if (r.scheduleType === "cron") {
+      this.presetId = "cron";
+      this.cronInput.set_value(r.cronExpr || "0 9 * * 1-5");
+    } else if (r.scheduleType === "daily") {
       this.presetId = "daily";
       this.timeInput.set_value(r.dailyTime || "09:00");
     } else {
@@ -368,6 +445,8 @@ export default class JamesRoutines extends View {
     }
     this.nameInput.set_value(r.name || "");
     this.cmdInput.set_value(r.cmd || "");
+    this.modelInput.set_value(r.agentModel || "");
+    this.cwdInput.set_value(r.cwd || "");
     this.loadAgents(this.targetMachine, cx);
     cx.timer.after(20, () => this.nameInput.focus());
     cx.notify();
@@ -381,6 +460,10 @@ export default class JamesRoutines extends View {
     const scheduleType = preset.type;
     const intervalMinutes = preset.minutes || 30;
     const dailyTime = (this.timeInput.value() ?? "09:00").trim() || "09:00";
+    const cronExpr = (this.cronInput.value() ?? "0 9 * * 1-5").trim() || "0 9 * * 1-5";
+    const weekdays = scheduleType === "daily" ? [...this.weekdays].sort((a, b) => a - b) : [];
+    const cwd = (this.cwdInput.value() ?? this.targetCwd ?? "").trim();
+    const agentModel = (this.modelInput.value() ?? "").trim();
 
     const pickedAgent =
       this.mode === "agent" && this.agentKey !== "__default__"
@@ -405,10 +488,15 @@ export default class JamesRoutines extends View {
           scheduleType,
           intervalMinutes,
           dailyTime,
+          weekdays,
+          cronExpr,
+          projectId: this.targetProjectId,
           spaceId: this.targetSpaceId,
+          cwd,
           agentKey: finalMode === "agent" ? this.agentKey : null,
           agentName: pickedAgent?.name ?? null,
           agentRun: pickedAgent?.run ?? null,
+          agentModel: finalMode === "agent" ? agentModel : "",
         };
         savedItem.nextRunAt = computeNextRun(savedItem, Date.now());
         list[idx] = savedItem;
@@ -424,10 +512,15 @@ export default class JamesRoutines extends View {
         scheduleType,
         intervalMinutes,
         dailyTime,
+        weekdays,
+        cronExpr,
+        projectId: this.targetProjectId,
         spaceId: this.targetSpaceId,
+        cwd,
         agentKey: finalMode === "agent" ? this.agentKey : null,
         agentName: pickedAgent?.name ?? null,
         agentRun: pickedAgent?.run ?? null,
+        agentModel: finalMode === "agent" ? agentModel : "",
         enabled: true,
         osBackend: null,
         lastRunAt: null,
@@ -508,6 +601,27 @@ export default class JamesRoutines extends View {
     }
   }
 
+  refreshLog(r, cx) {
+    if (r.engine !== "os") return;
+    const sid = safeId(r.id);
+    const opts = r.machine ? { on: r.machine } : undefined;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(
+          "sh",
+          ["-c", `tail -n 120 "$HOME/.local/share/james-routines/${sid}.log" 2>/dev/null || echo "(No log output yet)"`],
+          opts
+        );
+        if (res.stdout) {
+          this.patchRoutine(r.id, { lastOutput: res.stdout.trim().slice(-3000) });
+          spawnCx.notify();
+        }
+      } catch {
+        // ignore
+      }
+    });
+  }
+
   toggleLog(r, cx) {
     if (this.expandedLogId === r.id) {
       this.expandedLogId = null;
@@ -516,32 +630,14 @@ export default class JamesRoutines extends View {
     }
     this.expandedLogId = r.id;
     cx.notify();
-    if (r.engine === "os") {
-      const sid = safeId(r.id);
-      const opts = r.machine ? { on: r.machine } : undefined;
-      cx.spawn(async (spawnCx) => {
-        try {
-          const res = await exec(
-            "sh",
-            ["-c", `tail -n 60 "$HOME/.local/share/james-routines/${sid}.log" 2>/dev/null || echo "(No log output yet)"`],
-            opts
-          );
-          if (res.stdout) {
-            this.patchRoutine(r.id, { lastOutput: res.stdout.trim().slice(-1500) });
-            spawnCx.notify();
-          }
-        } catch {
-          // ignore
-        }
-      });
-    }
+    this.refreshLog(r, cx);
   }
 
   runNow(r, cx) {
     if (this.runningIds.has(r.id)) return;
     const allSpaces = spaces();
     const sp = r.spaceId ? allSpaces.find((s) => s.id === r.spaceId) : null;
-    const folder = sp?.folder || undefined;
+    const folder = resolveRoutineCwd(r) || undefined;
     const now = Date.now();
 
     if (r.mode === "terminal") {
@@ -570,7 +666,8 @@ export default class JamesRoutines extends View {
 
     if (r.mode === "agent" && r.engine !== "os") {
       const def = shared("james.defaultAgent");
-      const argv = r.agentRun ?? def?.run;
+      const baseArgv = r.agentRun ?? def?.run;
+      const argv = baseArgv ? withModelArgv(baseArgv, r.agentModel) : null;
       if (argv) {
         run("layout.select", { stack: "center-stage", child: "work" });
         run("tab.new", {
@@ -644,6 +741,8 @@ export default class JamesRoutines extends View {
     const list = this.getList();
     const allSpaces = spaces();
     const allMachines = machines();
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const selectedProj = this.targetProjectId ? projects.find((p) => p.id === this.targetProjectId) : null;
     const enabledCount = list.filter((r) => r.enabled).length;
     const machineSpaces = allSpaces.filter((s) => (s.machine ?? null) === this.targetMachine);
 
@@ -932,74 +1031,218 @@ export default class JamesRoutines extends View {
                           })
                         )
                       )
-                  )
-                )
-                // Schedule selector
-                .child(
-                  h_flex()
-                    .gap(6)
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                      div()
-                        .w(88)
-                        .text_size(11.5)
-                        .text_color(t.muted)
-                        .child(tr("routines.schedule_label"))
-                    )
-                    .children(
-                      PRESETS.map((p) =>
-                        pillBtn(
-                          `rt-pre-${p.id}`,
-                          p.id === "daily" ? tr("routines.daily") : p.label,
-                          this.presetId === p.id,
-                          (cx) => {
-                            this.presetId = p.id;
-                            cx.notify();
-                          }
-                        )
-                      )
-                    )
-                    .when(this.presetId === "daily", (row) =>
-                      row.child(
-                        Input.new(this.timeInput)
-                          .w(74)
+                      .child(
+                        Input.new(this.modelInput)
+                          .w(150)
                           .h(26)
                           .px(8)
                           .rounded(6)
                           .border_1()
-                          .border_color(t.accent)
+                          .border_color(t.border)
                           .bg(t.canvas ?? t.background)
-                          .text_size(12)
+                          .text_size(11.5)
                           .text_color(t.foreground)
+                      )
+                  )
+                )
+                // Schedule selector
+                .child(
+                  v_flex()
+                    .gap(6)
+                    .child(
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                          div()
+                            .w(88)
+                            .text_size(11.5)
+                            .text_color(t.muted)
+                            .child(tr("routines.schedule_label"))
+                        )
+                        .children(
+                          PRESETS.filter((p) => p.id !== "cron" || this.engine === "os").map((p) =>
+                            pillBtn(
+                              `rt-pre-${p.id}`,
+                              p.id === "daily" ? tr("routines.daily") : p.label,
+                              this.presetId === p.id,
+                              (cx) => {
+                                this.presetId = p.id;
+                                cx.notify();
+                              }
+                            )
+                          )
+                        )
+                        .when(this.presetId === "daily", (row) =>
+                          row.child(
+                            Input.new(this.timeInput)
+                              .w(74)
+                              .h(26)
+                              .px(8)
+                              .rounded(6)
+                              .border_1()
+                              .border_color(t.accent)
+                              .bg(t.canvas ?? t.background)
+                              .text_size(12)
+                              .text_color(t.foreground)
+                          )
+                        )
+                        .when(this.presetId === "cron", (row) =>
+                          row.child(
+                            Input.new(this.cronInput)
+                              .w(140)
+                              .h(26)
+                              .px(8)
+                              .rounded(6)
+                              .border_1()
+                              .border_color(t.accent)
+                              .bg(t.canvas ?? t.background)
+                              .text_size(12)
+                              .text_color(t.foreground)
+                          )
+                        )
+                    )
+                    .when(this.presetId === "daily", (col) =>
+                      col.child(
+                        h_flex()
+                          .gap(6)
+                          .items_center()
+                          .flex_wrap()
+                          .child(div().w(88).text_size(11).text_color(t.dim).child("Days"))
+                          .child(
+                            pillBtn("rt-wd-all", "Every day", this.weekdays.length === 0, (cx) => {
+                              this.weekdays = [];
+                              cx.notify();
+                            })
+                          )
+                          .child(
+                            pillBtn(
+                              "rt-wd-mf",
+                              "Mon-Fri",
+                              this.weekdays.length === 5 && [1, 2, 3, 4, 5].every((d) => this.weekdays.includes(d)),
+                              (cx) => {
+                                this.weekdays = [1, 2, 3, 4, 5];
+                                cx.notify();
+                              }
+                            )
+                          )
+                          .children(
+                            WEEKDAYS.map((w) => {
+                              const on = this.weekdays.includes(w.d);
+                              return pillBtn(`rt-wd-${w.d}`, w.label, on, (cx) => {
+                                this.weekdays = on
+                                  ? this.weekdays.filter((x) => x !== w.d)
+                                  : [...this.weekdays, w.d];
+                                cx.notify();
+                              });
+                            })
+                          )
                       )
                     )
                 )
-                // Target space selector (filtered by selected machine)
+                // Target Project / Folder / Space selector
                 .child(
-                  h_flex()
+                  v_flex()
                     .gap(6)
-                    .items_center()
-                    .flex_wrap()
                     .child(
-                      div()
-                        .w(88)
-                        .text_size(11.5)
-                        .text_color(t.muted)
-                        .child(tr("routines.space_label"))
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                          div()
+                            .w(88)
+                            .text_size(11.5)
+                            .text_color(t.muted)
+                            .child("Project")
+                        )
+                        .child(
+                          pillBtn(
+                            "rt-proj-global",
+                            tr("todos.general"),
+                            this.targetProjectId === "" && this.targetSpaceId === "",
+                            (cx) => {
+                              this.targetProjectId = "";
+                              this.targetSpaceId = "";
+                              this.targetCwd = "";
+                              this.cwdInput.set_value("");
+                              cx.notify();
+                            }
+                          )
+                        )
+                        .children(
+                          projects.map((p) =>
+                            pillBtn(`rt-proj-${p.id}`, p.name, this.targetProjectId === p.id, (cx) => {
+                              this.targetProjectId = p.id;
+                              this.targetSpaceId = "";
+                              this.targetCwd = p.folders?.[0]?.path || "";
+                              this.cwdInput.set_value(this.targetCwd);
+                              cx.notify();
+                            })
+                          )
+                        )
+                    )
+                    .when((selectedProj?.folders?.length ?? 0) > 1, (col) =>
+                      col.child(
+                        h_flex()
+                          .gap(6)
+                          .items_center()
+                          .flex_wrap()
+                          .child(div().w(88).text_size(11).text_color(t.dim).child("Folder"))
+                          .children(
+                            (selectedProj?.folders ?? []).map((pf, idx) =>
+                              pillBtn(
+                                `rt-pf-${idx}`,
+                                pf.label || pf.path.split(/[\\/]/).pop(),
+                                (this.cwdInput.value() || this.targetCwd) === pf.path,
+                                (cx) => {
+                                  this.targetCwd = pf.path;
+                                  this.cwdInput.set_value(pf.path);
+                                  cx.notify();
+                                }
+                              )
+                            )
+                          )
+                      )
                     )
                     .child(
-                      pillBtn("rt-sp-global", tr("todos.general"), this.targetSpaceId === "", (cx) => {
-                        this.targetSpaceId = "";
-                        cx.notify();
-                      })
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .child(div().w(88).text_size(11).text_color(t.dim).child("Folder path"))
+                        .child(
+                          Input.new(this.cwdInput)
+                            .flex_1()
+                            .h(26)
+                            .px(8)
+                            .rounded(6)
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.canvas ?? t.background)
+                            .text_size(11.5)
+                            .text_color(t.foreground)
+                        )
                     )
-                    .children(
-                      machineSpaces.map((sp) =>
-                        pillBtn(`rt-sp-${sp.id}`, sp.name, this.targetSpaceId === sp.id, (cx) => {
-                          this.targetSpaceId = sp.id;
-                          cx.notify();
-                        })
+                    .when(machineSpaces.length > 0, (col) =>
+                      col.child(
+                        h_flex()
+                          .gap(6)
+                          .items_center()
+                          .flex_wrap()
+                          .child(div().w(88).text_size(11).text_color(t.dim).child(tr("routines.space_label")))
+                          .children(
+                            machineSpaces.map((sp) =>
+                              pillBtn(`rt-sp-${sp.id}`, sp.name, this.targetSpaceId === sp.id, (cx) => {
+                                this.targetSpaceId = this.targetSpaceId === sp.id ? "" : sp.id;
+                                if (this.targetSpaceId && sp.folder && !(this.cwdInput.value() || "").trim()) {
+                                  this.targetCwd = sp.folder;
+                                  this.cwdInput.set_value(sp.folder);
+                                }
+                                cx.notify();
+                              })
+                            )
+                          )
                       )
                     )
                 )
@@ -1081,6 +1324,12 @@ export default class JamesRoutines extends View {
           .children(
             list.map((r) => {
               const sp = r.spaceId ? allSpaces.find((s) => s.id === r.spaceId) : null;
+              const proj = r.projectId ? projects.find((p) => p.id === r.projectId) : null;
+              const cwdVal = resolveRoutineCwd(r);
+              const cwdShort = cwdVal ? cwdVal.split(/[\\/]/).filter(Boolean).pop() : "";
+              const scopeBadge = proj
+                ? (cwdShort && cwdShort !== proj.name ? `${proj.name} · ${cwdShort}` : proj.name)
+                : (sp?.name || cwdShort || "");
               const isRunning = this.runningIds.has(r.id);
               const showLog = this.expandedLogId === r.id;
               const statusColor = isRunning
@@ -1187,7 +1436,7 @@ export default class JamesRoutines extends View {
                                 )
                                 .child(r.machine ?? tr("sb.this_computer"))
                             )
-                            .when(Boolean(sp), (el) =>
+                            .when(Boolean(scopeBadge), (el) =>
                               el.child(
                                 div()
                                   .px(6)
@@ -1196,7 +1445,7 @@ export default class JamesRoutines extends View {
                                   .bg(t.canvas ?? t.background)
                                   .text_size(10)
                                   .text_color(t.dim)
-                                  .child(sp.name)
+                                  .child(scopeBadge)
                               )
                             )
                         )
@@ -1334,15 +1583,47 @@ export default class JamesRoutines extends View {
                 )
                 .when(showLog, (card) =>
                   card.child(
-                    div()
+                    v_flex()
                       .p(10)
+                      .gap(6)
                       .rounded_b(9)
                       .border_t(1)
                       .border_color(t.border)
                       .bg(t.canvas ?? t.background)
-                      .text_size(11)
-                      .text_color(t.muted)
-                      .child(r.lastOutput || "…")
+                      .child(
+                        h_flex()
+                          .items_center()
+                          .justify_between()
+                          .text_size(10.5)
+                          .text_color(t.dim)
+                          .child(cwdVal ? `cwd: ${cwdVal}` : "cwd: (default)")
+                          .when(r.engine === "os", (hdr) =>
+                            hdr.child(
+                              div()
+                                .id(`rt-log-refresh-${r.id}`)
+                                .px(6)
+                                .py(2)
+                                .rounded(4)
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.raised)
+                                .text_color(t.muted)
+                                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                                .on_mouse_down("left", (_ev, cx) => {
+                                  cx.stop_propagation();
+                                  this.refreshLog(r, cx);
+                                })
+                                .child("Refresh")
+                            )
+                          )
+                      )
+                      .child(
+                        div()
+                          .text_size(11)
+                          .text_color(t.muted)
+                          .child(r.lastOutput || "…")
+                      )
                   )
                 );
             })

@@ -33,19 +33,172 @@ function notify(opts) {
 
 const TABS = ["spaces", "agents"];
 
+function shQuote(str) {
+  return `'${String(str ?? "").replace(/'/g, `'\\''`)}'`;
+}
+
 function computeNextRoutineRun(routine, fromMs = Date.now()) {
   if (!routine.enabled) return null;
+  if (routine.scheduleType === "cron") return null;
   if (routine.scheduleType === "daily") {
     const m = /^(\d{1,2}):(\d{2})$/.exec((routine.dailyTime || "09:00").trim());
     const hh = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
     const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+    const allowed = Array.isArray(routine.weekdays) && routine.weekdays.length > 0
+      ? new Set(routine.weekdays)
+      : null;
     const d = new Date(fromMs);
     d.setHours(hh, mm, 0, 0);
     if (d.getTime() <= fromMs + 1000) d.setDate(d.getDate() + 1);
+    if (allowed) {
+      for (let i = 0; i < 7 && !allowed.has(d.getDay()); i++) {
+        d.setDate(d.getDate() + 1);
+      }
+    }
     return d.getTime();
   }
   const mins = Math.max(1, Number(routine.intervalMinutes) || 30);
   return fromMs + mins * 60 * 1000;
+}
+
+function routineToCronExpr(r) {
+  if (r.scheduleType === "cron") return (r.cronExpr || "0 * * * *").trim();
+  if (r.scheduleType === "daily") {
+    const m = /^(\d{1,2}):(\d{2})$/.exec((r.dailyTime || "09:00").trim());
+    const hh = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
+    const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
+      ? r.weekdays.join(",")
+      : "*";
+    return `${mm} ${hh} * * ${days}`;
+  }
+  const mins = Math.max(1, Number(r.intervalMinutes) || 30);
+  if (mins < 60) return `*/${mins} * * * *`;
+  if (mins === 60) return "0 * * * *";
+  if (mins < 1440 && mins % 60 === 0) return `0 */${mins / 60} * * *`;
+  return "0 0 * * *";
+}
+
+function routineToSystemdCalendar(r) {
+  const sysNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  if (r.scheduleType === "cron") return "hourly";
+  if (r.scheduleType === "daily") {
+    const m = /^(\d{1,2}):(\d{2})$/.exec((r.dailyTime || "09:00").trim());
+    const hh = String(m ? Math.min(23, Math.max(0, Number(m[1]))) : 9).padStart(2, "0");
+    const mm = String(m ? Math.min(59, Math.max(0, Number(m[2]))) : 0).padStart(2, "0");
+    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
+      ? r.weekdays.map((d) => sysNames[d]).filter(Boolean).join(",")
+      : "";
+    return days ? `${days} *-*-* ${hh}:${mm}:00` : `*-*-* ${hh}:${mm}:00`;
+  }
+  const mins = Math.max(1, Number(r.intervalMinutes) || 30);
+  if (mins < 60) return `*:0/${mins}`;
+  if (mins === 60) return "hourly";
+  if (mins < 1440 && mins % 60 === 0) return `*-*-* 0/${mins / 60}:00:00`;
+  return "daily";
+}
+
+async function syncOsRoutineFromBridge(routine, removeOnly = false) {
+  const sid = String(routine.id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!sid) return { backend: null };
+  const opts = routine.machine ? { on: routine.machine } : undefined;
+  const uninstallScript = `
+set -e
+UNIT="james-routine-${sid}"
+if command -v crontab >/dev/null 2>&1; then
+  (crontab -l 2>/dev/null | grep -v "# james-routine:${sid}$" || true) | crontab - 2>/dev/null || true
+fi
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user disable --now "\${UNIT}.timer" >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/systemd/user/\${UNIT}.service" "$HOME/.config/systemd/user/\${UNIT}.timer"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+rm -f "$HOME/.local/share/james-routines/${sid}.sh"
+`;
+  if (removeOnly || !routine.enabled || routine.engine !== "os") {
+    await exec("sh", ["-c", uninstallScript], opts).catch(() => null);
+    return { backend: null };
+  }
+  const sp = routine.spaceId ? spaces().find((s) => s.id === routine.spaceId) : null;
+  const proj = routine.projectId
+    ? (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === routine.projectId)
+    : null;
+  const cwd = routine.cwd || sp?.folder || proj?.folders?.[0]?.path || "";
+  const def = shared("james.defaultAgent");
+  const baseArgv = routine.agentRun ?? def?.run ?? ["claude"];
+  const m = (routine.agentModel || "").trim();
+  const bin0 = (baseArgv[0] || "claude").split("/").pop();
+  const argv = m ? [...baseArgv, bin0 === "codex" || bin0 === "opencode" || bin0 === "gemini" ? "-m" : "--model", m] : baseArgv;
+  const prompt = shQuote(routine.cmd);
+  let execLine = routine.cmd;
+  if (routine.mode === "agent") {
+    if (bin0 === "claude" || bin0 === "gemini" || bin0 === "agy" || bin0 === "antigravity") {
+      execLine = `${argv.map(shQuote).join(" ")} -p ${prompt}`;
+    } else if (bin0 === "codex") {
+      execLine = `${argv.map(shQuote).join(" ")} exec ${prompt}`;
+    } else if (bin0 === "opencode") {
+      execLine = `${argv.map(shQuote).join(" ")} run ${prompt}`;
+    } else {
+      execLine = `${argv.map(shQuote).join(" ")} ${prompt}`;
+    }
+  }
+  const scriptBody = [
+    "#!/usr/bin/env sh",
+    'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin:$PATH"',
+    'mkdir -p "$HOME/.local/share/james-routines"',
+    `LOG="$HOME/.local/share/james-routines/${sid}.log"`,
+    "{",
+    '  echo "=== $(date -Iseconds) ==="',
+    cwd ? `  cd ${shQuote(cwd)} || exit 1` : "",
+    `  ${execLine}`,
+    '  EC=$?',
+    '  echo "EXIT:$EC"',
+    '  exit $EC',
+    '} > "$LOG" 2>&1',
+  ].filter(Boolean).join("\n");
+  const cronExpr = routineToCronExpr(routine);
+  const calExpr = routineToSystemdCalendar(routine);
+  const installScript = `
+set -e
+UNIT="james-routine-${sid}"
+mkdir -p "$HOME/.local/share/james-routines"
+SCRIPT="$HOME/.local/share/james-routines/${sid}.sh"
+cat <<'JAMES_EOF' > "$SCRIPT"
+${scriptBody}
+JAMES_EOF
+chmod +x "$SCRIPT"
+if command -v crontab >/dev/null 2>&1; then
+  (crontab -l 2>/dev/null | grep -v "# james-routine:${sid}$" || true; echo "${cronExpr} $SCRIPT # james-routine:${sid}") | crontab -
+  echo "BACKEND:cron"
+elif command -v systemctl >/dev/null 2>&1; then
+  mkdir -p "$HOME/.config/systemd/user"
+  cat <<UNIT_EOF > "$HOME/.config/systemd/user/\${UNIT}.service"
+[Unit]
+Description=JamesHerdr Routine: ${String(routine.name || "Routine").replace(/\n/g, " ")}
+
+[Service]
+Type=oneshot
+ExecStart=$SCRIPT
+UNIT_EOF
+  cat <<TIMER_EOF > "$HOME/.config/systemd/user/\${UNIT}.timer"
+[Unit]
+Description=JamesHerdr Routine Timer: ${String(routine.name || "Routine").replace(/\n/g, " ")}
+
+[Timer]
+OnCalendar=${calExpr}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+TIMER_EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now "\${UNIT}.timer"
+  echo "BACKEND:systemd"
+fi
+`;
+  const res = await exec("sh", ["-c", installScript], opts);
+  const match = /BACKEND:(cron|systemd)/.exec(res.stdout || "");
+  return { backend: match ? match[1] : "os" };
 }
 
 export class Lists {
@@ -514,6 +667,39 @@ export class Lists {
                   );
                   this.tickRoutines(spawnCx);
                 }
+              } else if (cmd.action === "routine.sync" && cmd.id) {
+                const curR = shared("james-routines.data");
+                const target = Array.isArray(curR) ? curR.find((r) => r.id === cmd.id) : null;
+                if (target) {
+                  syncOsRoutineFromBridge(target, !target.enabled || target.engine !== "os")
+                    .then(({ backend }) => {
+                      const latest = shared("james-routines.data");
+                      if (Array.isArray(latest)) {
+                        setShared(
+                          "james-routines.data",
+                          latest.map((r) => (r.id === target.id ? { ...r, osBackend: backend, osSyncError: "" } : r)),
+                        );
+                      }
+                    })
+                    .catch((err) => {
+                      const latest = shared("james-routines.data");
+                      if (Array.isArray(latest)) {
+                        setShared(
+                          "james-routines.data",
+                          latest.map((r) =>
+                            r.id === target.id
+                              ? { ...r, osSyncError: String(err?.message || err || "OS sync failed").slice(0, 140) }
+                              : r,
+                          ),
+                        );
+                      }
+                    });
+                }
+              } else if (cmd.action === "routine.remove" && cmd.id) {
+                syncOsRoutineFromBridge(
+                  { id: cmd.id, engine: cmd.engine || "os", machine: cmd.machine || null },
+                  true,
+                ).catch(() => null);
               } else if (cmd.action === "config.set" && cmd.key === "autoPrompt") {
                 setShared("james.autoPrompt", Boolean(cmd.value));
                 changed = true;
@@ -544,6 +730,7 @@ export class Lists {
     if (due.length === 0) return;
 
     const allSpaces = spaces();
+    const allProjects = shared("james.projects.v2")?.projects ?? [];
     const updated = raw.map((r) =>
       due.some((d) => d.id === r.id) ? { ...r, nextRunAt: computeNextRoutineRun(r, now) } : r,
     );
@@ -560,7 +747,8 @@ export class Lists {
 
     for (const r of due) {
       const sp = r.spaceId ? allSpaces.find((s) => s.id === r.spaceId) : null;
-      const folder = sp?.folder || undefined;
+      const proj = r.projectId ? allProjects.find((p) => p.id === r.projectId) : null;
+      const folder = r.cwd || sp?.folder || proj?.folders?.[0]?.path || undefined;
       if (r.mode === "terminal") {
         run("tab.new", {
           name: r.name,
@@ -577,7 +765,12 @@ export class Lists {
         patchRoutine(r.id, { lastRunAt: now, lastStatus: "ok", runCount: (r.runCount || 0) + 1 });
       } else if (r.mode === "agent") {
         const def = shared("james.defaultAgent");
-        const argv = r.agentRun ?? def?.run;
+        const baseArgv = r.agentRun ?? def?.run;
+        const m = (r.agentModel || "").trim();
+        const bin0 = (baseArgv?.[0] ?? "").split("/").pop();
+        const argv = baseArgv && m
+          ? [...baseArgv, bin0 === "codex" || bin0 === "opencode" || bin0 === "gemini" ? "-m" : "--model", m]
+          : baseArgv;
         if (argv) {
           run("tab.new", {
             name: r.name.slice(0, 28),

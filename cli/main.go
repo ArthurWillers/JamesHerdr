@@ -67,19 +67,32 @@ type StateDoc struct {
 }
 
 type RoutineItem struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Enabled         bool   `json:"enabled"`
-	Engine          string `json:"engine"`
-	Mode            string `json:"mode"`
-	Cmd             string `json:"cmd"`
-	ScheduleType    string `json:"scheduleType,omitempty"`
-	IntervalMinutes int    `json:"intervalMinutes,omitempty"`
-	DailyTime       string `json:"dailyTime,omitempty"`
-	SpaceID         string `json:"spaceId,omitempty"`
-	LastStatus      string `json:"lastStatus,omitempty"`
-	LastRunAt       int64  `json:"lastRunAt,omitempty"`
-	RunCount        int    `json:"runCount,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	Engine          string   `json:"engine"`
+	Mode            string   `json:"mode"`
+	Cmd             string   `json:"cmd"`
+	Machine         *string  `json:"machine,omitempty"`
+	ScheduleType    string   `json:"scheduleType,omitempty"`
+	IntervalMinutes int      `json:"intervalMinutes,omitempty"`
+	DailyTime       string   `json:"dailyTime,omitempty"`
+	Weekdays        []int    `json:"weekdays,omitempty"`
+	CronExpr        string   `json:"cronExpr,omitempty"`
+	ProjectID       string   `json:"projectId,omitempty"`
+	SpaceID         string   `json:"spaceId,omitempty"`
+	Cwd             string   `json:"cwd,omitempty"`
+	AgentKey        string   `json:"agentKey,omitempty"`
+	AgentName       string   `json:"agentName,omitempty"`
+	AgentRun        []string `json:"agentRun,omitempty"`
+	AgentModel      string   `json:"agentModel,omitempty"`
+	OSBackend       string   `json:"osBackend,omitempty"`
+	OSSyncError     string   `json:"osSyncError,omitempty"`
+	LastStatus      string   `json:"lastStatus,omitempty"`
+	LastRunAt       int64    `json:"lastRunAt,omitempty"`
+	LastOutput      string   `json:"lastOutput,omitempty"`
+	RunCount        int      `json:"runCount,omitempty"`
+	NextRunAt       *int64   `json:"nextRunAt,omitempty"`
 }
 
 var agentMode bool
@@ -1642,9 +1655,74 @@ func runNote(args []string) int {
 	return outErr("unknown_command", fmt.Sprintf("Unknown note command: %s", sub))
 }
 
+func parseDurationMinutes(raw string) (int, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasSuffix(s, "m") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "m"))
+		return n, err == nil && n > 0
+	}
+	if strings.HasSuffix(s, "h") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "h"))
+		return n * 60, err == nil && n > 0
+	}
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		return n * 1440, err == nil && n > 0
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n > 0
+}
+
+func parseWeekdays(raw string) []int {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == "all" || s == "everyday" {
+		return nil
+	}
+	if s == "mon-fri" || s == "weekdays" {
+		return []int{1, 2, 3, 4, 5}
+	}
+	nameMap := map[string]int{
+		"sun": 0, "0": 0, "7": 0,
+		"mon": 1, "1": 1,
+		"tue": 2, "2": 2,
+		"wed": 3, "3": 3,
+		"thu": 4, "4": 4,
+		"fri": 5, "5": 5,
+		"sat": 6, "6": 6,
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		p := strings.TrimSpace(part)
+		if d, ok := nameMap[p]; ok && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func findRoutineIndex(list []RoutineItem, query string) int {
+	q := strings.ToLower(strings.TrimSpace(query))
+	for i := range list {
+		if strings.ToLower(list[i].ID) == q || strings.ToLower(list[i].Name) == q {
+			return i
+		}
+	}
+	for i := range list {
+		if strings.Contains(strings.ToLower(list[i].Name), q) {
+			return i
+		}
+	}
+	return -1
+}
+
 func runRoutine(args []string) int {
 	if len(args) == 0 {
-		return outErr("usage", "Usage: james-herdr routine <list|run|toggle> [id-or-name]")
+		return outErr("usage", "Usage: james-herdr routine <list|add|run|toggle|rm|logs> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1663,25 +1741,237 @@ func runRoutine(args []string) int {
 			if r.Enabled {
 				st = "on"
 			}
-			fmt.Printf("%-10s  %-3s  %-10s  %-10s  %s\n", r.ID, st, r.Engine, r.Mode, r.Name)
+			sched := fmt.Sprintf("%dm", r.IntervalMinutes)
+			if r.ScheduleType == "daily" {
+				sched = "daily@" + r.DailyTime
+			} else if r.ScheduleType == "cron" {
+				sched = r.CronExpr
+			}
+			fmt.Printf("%-18s  %-3s  %-4s  %-10s  %-14s  %s\n", r.ID, st, r.Engine, r.Mode, sched, r.Name)
 		}
 		return 0
+
+	case "add":
+		var name, cmd, every, daily, weekdaysRaw, cronExpr, engine, mode, agentCLI, model, projRef, spaceRef, cwd, machine string
+		disabled := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--name":
+				if i+1 < len(rest) {
+					name = rest[i+1]
+					i++
+				}
+			case "--cmd":
+				if i+1 < len(rest) {
+					cmd = rest[i+1]
+					i++
+				}
+			case "--every":
+				if i+1 < len(rest) {
+					every = rest[i+1]
+					i++
+				}
+			case "--daily":
+				if i+1 < len(rest) {
+					daily = rest[i+1]
+					i++
+				}
+			case "--weekdays":
+				if i+1 < len(rest) {
+					weekdaysRaw = rest[i+1]
+					i++
+				}
+			case "--cron":
+				if i+1 < len(rest) {
+					cronExpr = rest[i+1]
+					i++
+				}
+			case "--engine":
+				if i+1 < len(rest) {
+					engine = strings.ToLower(strings.TrimSpace(rest[i+1]))
+					i++
+				}
+			case "--mode":
+				if i+1 < len(rest) {
+					mode = strings.ToLower(strings.TrimSpace(rest[i+1]))
+					i++
+				}
+			case "--agent":
+				if i+1 < len(rest) {
+					agentCLI = strings.TrimSpace(rest[i+1])
+					i++
+				}
+			case "--model":
+				if i+1 < len(rest) {
+					model = strings.TrimSpace(rest[i+1])
+					i++
+				}
+			case "--project":
+				if i+1 < len(rest) {
+					projRef = rest[i+1]
+					i++
+				}
+			case "--space":
+				if i+1 < len(rest) {
+					spaceRef = rest[i+1]
+					i++
+				}
+			case "--cwd":
+				if i+1 < len(rest) {
+					cwd = rest[i+1]
+					i++
+				}
+			case "--machine":
+				if i+1 < len(rest) {
+					machine = rest[i+1]
+					i++
+				}
+			case "--disabled":
+				disabled = true
+			default:
+				if cmd == "" && !strings.HasPrefix(rest[i], "-") {
+					cmd = rest[i]
+				}
+			}
+		}
+		if strings.TrimSpace(cmd) == "" {
+			return outErr("usage", "Usage: james-herdr routine add --cmd \"...\" [--name N] [--every 30m | --daily 09:00 | --cron \"0 9 * * 1-5\"] [--weekdays mon-fri] [--engine os|app] [--mode background|terminal|agent] [--agent claude] [--model M] [--project P] [--cwd DIR]")
+		}
+		if engine == "" {
+			engine = "os"
+		}
+		if mode == "" {
+			if agentCLI != "" {
+				mode = "agent"
+			} else {
+				mode = "background"
+			}
+		}
+		if engine == "os" && mode == "terminal" {
+			mode = "background"
+		}
+		if strings.TrimSpace(name) == "" {
+			fields := strings.Fields(cmd)
+			if len(fields) > 0 {
+				name = fields[0]
+			} else {
+				name = "Routine"
+			}
+		}
+
+		scheduleType := "interval"
+		intervalMinutes := 30
+		dailyTime := "09:00"
+		var weekdays []int
+		if strings.TrimSpace(cronExpr) != "" {
+			scheduleType = "cron"
+			engine = "os"
+		} else if strings.TrimSpace(daily) != "" {
+			scheduleType = "daily"
+			dailyTime = strings.TrimSpace(daily)
+			weekdays = parseWeekdays(weekdaysRaw)
+		} else if strings.TrimSpace(every) != "" {
+			if mins, ok := parseDurationMinutes(every); ok {
+				intervalMinutes = mins
+			} else {
+				return outErr("invalid_interval", fmt.Sprintf("Invalid --every duration: %s", every))
+			}
+		}
+
+		var projectID, spaceID string
+		if projRef != "" {
+			pf := loadProjects()
+			if idx := findProjectIdx(pf, projRef); idx >= 0 {
+				p := pf.Projects[idx]
+				projectID = p.ID
+				if cwd == "" && len(p.Folders) > 0 {
+					cwd = p.Folders[0].Path
+				}
+			} else {
+				return outErr("not_found", fmt.Sprintf("Project not found: %s", projRef))
+			}
+		}
+		if spaceRef != "" {
+			sid := resolveSpaceID(spaceRef)
+			if sid == "" {
+				return outErr("not_found", fmt.Sprintf("Space not found: %s", spaceRef))
+			}
+			spaceID = sid
+			if cwd == "" {
+				st := loadState()
+				for _, sp := range st.Spaces {
+					if sp.ID == sid && sp.Folder != "" {
+						cwd = sp.Folder
+						break
+					}
+				}
+			}
+		}
+		if cwd != "" {
+			cwd = expandHome(cwd)
+		}
+
+		var machinePtr *string
+		if machine != "" {
+			machinePtr = &machine
+		}
+		var agentRun []string
+		var agentKey, agentName string
+		if mode == "agent" {
+			if agentCLI != "" {
+				agentRun = []string{agentCLI}
+				agentKey = agentCLI
+				agentName = agentCLI
+			} else {
+				agentKey = "__default__"
+			}
+		}
+
+		nowMs := time.Now().UnixMilli()
+		id := fmt.Sprintf("%d-%s", nowMs, strings.ReplaceAll(fmt.Sprintf("%x", nowMs&0xffff), "0", "a"))
+		var nextPtr *int64
+		if !disabled && scheduleType != "cron" {
+			n := nowMs + int64(intervalMinutes)*60*1000
+			nextPtr = &n
+		}
+		item := RoutineItem{
+			ID:              id,
+			Name:            name,
+			Enabled:         !disabled,
+			Engine:          engine,
+			Mode:            mode,
+			Cmd:             cmd,
+			Machine:         machinePtr,
+			ScheduleType:    scheduleType,
+			IntervalMinutes: intervalMinutes,
+			DailyTime:       dailyTime,
+			Weekdays:        weekdays,
+			CronExpr:        strings.TrimSpace(cronExpr),
+			ProjectID:       projectID,
+			SpaceID:         spaceID,
+			Cwd:             cwd,
+			AgentKey:        agentKey,
+			AgentName:       agentName,
+			AgentRun:        agentRun,
+			AgentModel:      model,
+			NextRunAt:       nextPtr,
+		}
+		list = append([]RoutineItem{item}, list...)
+		saveRoutines(list)
+		if engine == "os" {
+			enqueueCmd(map[string]any{"action": "routine.sync", "id": item.ID})
+		}
+		return outOK(item, fmt.Sprintf("Created routine %s (%s).", item.Name, item.ID))
 
 	case "run":
 		if len(rest) < 1 {
 			return outErr("usage", "Usage: james-herdr routine run <id-or-name>")
 		}
-		q := strings.ToLower(strings.TrimSpace(rest[0]))
-		var found *RoutineItem
-		for i := range list {
-			if strings.ToLower(list[i].ID) == q || strings.ToLower(list[i].Name) == q || strings.Contains(strings.ToLower(list[i].Name), q) {
-				found = &list[i]
-				break
-			}
-		}
-		if found == nil {
+		idx := findRoutineIndex(list, rest[0])
+		if idx < 0 {
 			return outErr("not_found", fmt.Sprintf("Routine not found: %s", rest[0]))
 		}
+		found := list[idx]
 		enqueueCmd(map[string]any{"action": "routine.run", "id": found.ID})
 		return outOK(map[string]any{"id": found.ID, "name": found.Name, "queued": true}, fmt.Sprintf("Queued routine %s (%s).", found.Name, found.ID))
 
@@ -1689,20 +1979,73 @@ func runRoutine(args []string) int {
 		if len(rest) < 1 {
 			return outErr("usage", "Usage: james-herdr routine toggle <id-or-name>")
 		}
-		q := strings.ToLower(strings.TrimSpace(rest[0]))
-		idx := -1
-		for i := range list {
-			if strings.ToLower(list[i].ID) == q || strings.ToLower(list[i].Name) == q || strings.Contains(strings.ToLower(list[i].Name), q) {
-				idx = i
-				break
-			}
-		}
+		idx := findRoutineIndex(list, rest[0])
 		if idx < 0 {
 			return outErr("not_found", fmt.Sprintf("Routine not found: %s", rest[0]))
 		}
 		list[idx].Enabled = !list[idx].Enabled
+		if list[idx].Enabled && list[idx].ScheduleType != "cron" {
+			mins := list[idx].IntervalMinutes
+			if mins <= 0 {
+				mins = 30
+			}
+			n := time.Now().UnixMilli() + int64(mins)*60*1000
+			list[idx].NextRunAt = &n
+		} else {
+			list[idx].NextRunAt = nil
+		}
 		saveRoutines(list)
+		if list[idx].Engine == "os" {
+			enqueueCmd(map[string]any{"action": "routine.sync", "id": list[idx].ID})
+		}
 		return outOK(map[string]any{"id": list[idx].ID, "name": list[idx].Name, "enabled": list[idx].Enabled}, fmt.Sprintf("Routine %s enabled=%v", list[idx].Name, list[idx].Enabled))
+
+	case "rm", "remove", "delete":
+		if len(rest) < 1 {
+			return outErr("usage", "Usage: james-herdr routine rm <id-or-name>")
+		}
+		idx := findRoutineIndex(list, rest[0])
+		if idx < 0 {
+			return outErr("not_found", fmt.Sprintf("Routine not found: %s", rest[0]))
+		}
+		removed := list[idx]
+		next := append([]RoutineItem{}, list[:idx]...)
+		next = append(next, list[idx+1:]...)
+		saveRoutines(next)
+		if removed.Engine == "os" {
+			payload := map[string]any{"action": "routine.remove", "id": removed.ID, "engine": removed.Engine}
+			if removed.Machine != nil {
+				payload["machine"] = *removed.Machine
+			}
+			enqueueCmd(payload)
+		}
+		return outOK(map[string]any{"id": removed.ID, "name": removed.Name, "removed": true}, fmt.Sprintf("Removed routine %s (%s).", removed.Name, removed.ID))
+
+	case "logs", "log":
+		if len(rest) < 1 {
+			return outErr("usage", "Usage: james-herdr routine logs <id-or-name>")
+		}
+		idx := findRoutineIndex(list, rest[0])
+		if idx < 0 {
+			return outErr("not_found", fmt.Sprintf("Routine not found: %s", rest[0]))
+		}
+		r := list[idx]
+		sid := ""
+		for _, ch := range r.ID {
+			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+				sid += string(ch)
+			}
+		}
+		homeDir, _ := os.UserHomeDir()
+		logPath := filepath.Join(homeDir, ".local", "share", "james-routines", sid+".log")
+		out := r.LastOutput
+		if raw, err := os.ReadFile(logPath); err == nil && len(raw) > 0 {
+			out = strings.TrimSpace(string(raw))
+		}
+		if out == "" {
+			out = "(no log output yet)"
+		}
+		return outOK(map[string]any{"id": r.ID, "name": r.Name, "logPath": logPath, "output": out}, out)
 	}
 	return outErr("unknown_command", fmt.Sprintf("Unknown routine command: %s", sub))
 }
@@ -2180,7 +2523,7 @@ Usage:
   james-herdr [--agent] agent <list|launch|send|focus>
   james-herdr [--agent] note <list|get|set|append> [--general] [--project P] [--space S] [text]
   james-herdr [--agent] runbook <list|add|rm> [--general] [--project P] [--space S]
-  james-herdr [--agent] routine <list|run|toggle> [id-or-name]
+  james-herdr [--agent] routine <list|add|run|toggle|rm|logs> [args...]
   james-herdr [--agent] memory <status|run|search|...>   (optional akitaonrails/ai-memory integration)
   james-herdr [--agent] config <get [key] | set <key> <value>>
   james-herdr [--agent] todo <list|add|done|reopen|note|rm>
