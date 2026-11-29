@@ -908,7 +908,7 @@ export default class JamesRunbook extends View {
       // Header
       .child(
         h_flex()
-          .h(46)
+          .h(this.fixedGeneral ? 46 : 36)
           .flex_none()
           .px(this.fixedGeneral ? 18 : 12)
           .gap(8)

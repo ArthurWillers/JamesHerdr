@@ -55,6 +55,7 @@ const GUIDE_FILE = `${STORE_DIR}/AGENT_GUIDE.md`;
 const AGENT_BIN = `${home()}/.local/bin/jh`;
 
 const PRIO_ORDER = ["medium", "high", "low"];
+const PRIO_RANK = { high: 0, medium: 1, low: 2 };
 const prioColor = (t, p) =>
   p === "high" ? t.ansi1 : p === "low" ? t.ansi2 : t.accent;
 
@@ -401,11 +402,17 @@ export default class JamesTodos extends View {
     if (!text) return;
     const bucket = this.targetAddBucket();
     const list = [...(this.getData()[bucket] ?? [])];
-    list.unshift({
+    const samePrio = list.filter((x) => !x.done && (x.priority ?? "medium") === priority);
+    const maxOrder = samePrio.reduce(
+      (max, x, idx) => Math.max(max, typeof x.order === "number" ? x.order : idx),
+      -1
+    );
+    list.push({
       id: `${Math.random().toString(36).slice(2, 6)}${Date.now().toString(36).slice(-4)}`,
       text,
       note: "",
       priority,
+      order: maxOrder + 1,
       due,
       done: false,
       doneAt: null,
@@ -438,6 +445,31 @@ export default class JamesTodos extends View {
     const cur = item.priority ?? "medium";
     const next = PRIO_ORDER[(PRIO_ORDER.indexOf(cur) + 1) % PRIO_ORDER.length];
     this.updateTodo(bucket, item.id, { priority: next }, cx);
+  }
+
+  moveOrder(bucket, item, delta, cx) {
+    const prio = item.priority ?? "medium";
+    const list = [...(this.getData()[bucket] ?? [])];
+    const group = list
+      .map((x, idx) => ({ x, idx }))
+      .filter(({ x }) => !x.done && (x.priority ?? "medium") === prio)
+      .sort((a, b) => {
+        const oa = typeof a.x.order === "number" ? a.x.order : a.idx;
+        const ob = typeof b.x.order === "number" ? b.x.order : b.idx;
+        return oa - ob || a.idx - b.idx;
+      });
+    const pos = group.findIndex(({ x }) => x.id === item.id);
+    const targetPos = pos + delta;
+    if (pos < 0 || targetPos < 0 || targetPos >= group.length) return;
+    const reordered = group.map(({ x }) => x);
+    const [moved] = reordered.splice(pos, 1);
+    reordered.splice(targetPos, 0, moved);
+    const orderById = new Map(reordered.map((x, idx) => [x.id, idx]));
+    const nextList = list.map((x) =>
+      orderById.has(x.id) ? { ...x, order: orderById.get(x.id) } : x
+    );
+    this.saveList(bucket, nextList);
+    cx.notify();
   }
 
   startEdit(bucket, item, cx) {
@@ -746,7 +778,7 @@ export default class JamesTodos extends View {
       );
   }
 
-  renderRow(entry, t, showProjectTag) {
+  renderRow(entry, t, showProjectTag, { canMoveUp = false, canMoveDown = false } = {}) {
     const { bucket, item } = entry;
     const color = prioColor(t, item.priority);
     const hovered = this.hotId === item.id;
@@ -897,6 +929,50 @@ export default class JamesTodos extends View {
           // Hover actions
           .when((hovered || botOpen) && !editing, (row) =>
             row
+              .when(!item.done && canMoveUp, (el) =>
+                el.child(
+                  div()
+                    .id(`todo-up-${item.id}`)
+                    .size(18)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .text_size(11)
+                    .text_color(t.muted)
+                    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                    .tooltip("Move up")
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.moveOrder(bucket, item, -1, cx);
+                    })
+                    .child("↑")
+                )
+              )
+              .when(!item.done && canMoveDown, (el) =>
+                el.child(
+                  div()
+                    .id(`todo-down-${item.id}`)
+                    .size(18)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .text_size(11)
+                    .text_color(t.muted)
+                    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                    .tooltip("Move down")
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.moveOrder(bucket, item, 1, cx);
+                    })
+                    .child("↓")
+                )
+              )
               .child(
                 div()
                   .id(`todo-prio-${item.id}`)
@@ -1006,7 +1082,17 @@ export default class JamesTodos extends View {
         ? allItems
         : spaceItems;
 
-    const openEntries = entries.filter((x) => !x.item.done);
+    const openEntries = entries
+      .filter((x) => !x.item.done)
+      .map((x, idx) => ({ ...x, _idx: idx }))
+      .sort((a, b) => {
+        const pa = PRIO_RANK[a.item.priority ?? "medium"] ?? 1;
+        const pb = PRIO_RANK[b.item.priority ?? "medium"] ?? 1;
+        if (pa !== pb) return pa - pb;
+        const oa = typeof a.item.order === "number" ? a.item.order : a._idx;
+        const ob = typeof b.item.order === "number" ? b.item.order : b._idx;
+        return oa - ob || a._idx - b._idx;
+      });
     const doneEntries = entries.filter((x) => x.item.done);
     const showProjectTag = this.tab === "all";
 
@@ -1069,7 +1155,7 @@ export default class JamesTodos extends View {
       // Clean over9k-style Header
       .child(
         h_flex()
-          .h(42)
+          .h(this.fixedGeneral ? 46 : 36)
           .flex_none()
           .px(12)
           .gap(8)
@@ -1222,7 +1308,19 @@ export default class JamesTodos extends View {
           .pb(10)
           .gap(1)
           .overflow_y_scrollbar()
-          .children(openEntries.map((entry) => this.renderRow(entry, t, showProjectTag)))
+          .children(
+            openEntries.map((entry) => {
+              const prio = entry.item.priority ?? "medium";
+              const sameGroup = openEntries.filter(
+                (e) => e.bucket === entry.bucket && (e.item.priority ?? "medium") === prio
+              );
+              const gIdx = sameGroup.findIndex((e) => e.item.id === entry.item.id);
+              return this.renderRow(entry, t, showProjectTag, {
+                canMoveUp: gIdx > 0,
+                canMoveDown: gIdx >= 0 && gIdx < sameGroup.length - 1,
+              });
+            })
+          )
           .when(openEntries.length === 0 && doneEntries.length === 0, (el) =>
             el.child(
               div()

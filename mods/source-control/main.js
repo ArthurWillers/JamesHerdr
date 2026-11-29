@@ -1598,7 +1598,7 @@ fi
     };
 
     return h_flex()
-      .h(40)
+      .h(36)
       .flex_none()
       .pl(12)
       .pr(8)

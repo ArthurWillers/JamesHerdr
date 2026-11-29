@@ -139,7 +139,7 @@
                           "mod": "james-pane"
                         },
                         "reveal": "always",
-                        "height": 30,
+                        "height": 36,
                         "position": "top"
                       },
                       "background": "background",

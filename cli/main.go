@@ -130,6 +130,7 @@ type TodoItem struct {
 	Text     string `json:"text"`
 	Note     string `json:"note"`
 	Priority string `json:"priority"`
+	Order    *int   `json:"order,omitempty"`
 	Done     bool   `json:"done"`
 	Due      string `json:"due,omitempty"`
 	DoneAt   *int64 `json:"doneAt,omitempty"`
@@ -1272,6 +1273,16 @@ func runTodo(args []string) int {
 			buckets = []string{detectTodoBucket(general, space, projArg)}
 		}
 		out := map[string][]TodoItem{}
+		prioRank := func(p string) int {
+			switch p {
+			case "high":
+				return 0
+			case "low":
+				return 2
+			default:
+				return 1
+			}
+		}
 		for _, b := range buckets {
 			var filtered []TodoItem
 			for _, it := range data[b] {
@@ -1283,6 +1294,23 @@ func runTodo(args []string) int {
 				}
 				filtered = append(filtered, it)
 			}
+			sort.SliceStable(filtered, func(i, j int) bool {
+				if filtered[i].Done != filtered[j].Done {
+					return !filtered[i].Done
+				}
+				pi, pj := prioRank(filtered[i].Priority), prioRank(filtered[j].Priority)
+				if pi != pj {
+					return pi < pj
+				}
+				oi, oj := i, j
+				if filtered[i].Order != nil {
+					oi = *filtered[i].Order
+				}
+				if filtered[j].Order != nil {
+					oj = *filtered[j].Order
+				}
+				return oi < oj
+			})
 			if filtered == nil {
 				filtered = []TodoItem{}
 			}
@@ -1340,6 +1368,109 @@ func runTodo(args []string) int {
 		data[bucket] = append([]TodoItem{item}, data[bucket]...)
 		saveTodos(data)
 		return outOK(map[string]any{"bucket": bucket, "item": item}, fmt.Sprintf("Added %s: %s", item.ID, text))
+
+	case "order", "move":
+		if len(pos) < 2 {
+			return outErr("usage", "Usage: james-herdr todo order <id-or-text> <up|down|top|bottom|N>")
+		}
+		query, dir := pos[0], strings.ToLower(strings.TrimSpace(pos[1]))
+		data := loadTodos()
+		var search []string
+		if general || space != "" || projArg != "" {
+			search = []string{detectTodoBucket(general, space, projArg)}
+		} else {
+			b := detectTodoBucket(false, "", "")
+			search = append(search, b)
+			if b != globalKey {
+				search = append(search, globalKey)
+			}
+			for k := range data {
+				if k != b && k != globalKey {
+					search = append(search, k)
+				}
+			}
+		}
+		for _, b := range search {
+			items := data[b]
+			idx, errMsg := findTodoItem(items, query)
+			if idx >= 0 {
+				it := items[idx]
+				p := it.Priority
+				if p == "" {
+					p = "medium"
+				}
+				type entry struct {
+					origIdx int
+					ord     int
+				}
+				var grp []entry
+				for i, x := range items {
+					xp := x.Priority
+					if xp == "" {
+						xp = "medium"
+					}
+					if !x.Done && xp == p {
+						o := i
+						if x.Order != nil {
+							o = *x.Order
+						}
+						grp = append(grp, entry{origIdx: i, ord: o})
+					}
+				}
+				sort.SliceStable(grp, func(i, j int) bool { return grp[i].ord < grp[j].ord })
+				gPos := -1
+				for i, g := range grp {
+					if g.origIdx == idx {
+						gPos = i
+						break
+					}
+				}
+				if gPos < 0 {
+					return outErr("invalid", "Cannot reorder a completed to-do")
+				}
+				targetPos := gPos
+				switch dir {
+				case "up":
+					if gPos > 0 {
+						targetPos = gPos - 1
+					}
+				case "down":
+					if gPos < len(grp)-1 {
+						targetPos = gPos + 1
+					}
+				case "top", "first":
+					targetPos = 0
+				case "bottom", "last":
+					targetPos = len(grp) - 1
+				default:
+					if n, err := strconv.Atoi(dir); err == nil {
+						if n < 1 {
+							n = 1
+						}
+						if n > len(grp) {
+							n = len(grp)
+						}
+						targetPos = n - 1
+					} else {
+						return outErr("usage", "Order target must be up|down|top|bottom|<number>")
+					}
+				}
+				moved := grp[gPos]
+				grp = append(grp[:gPos], grp[gPos+1:]...)
+				grp = append(grp[:targetPos], append([]entry{moved}, grp[targetPos:]...)...)
+				for newOrd, g := range grp {
+					v := newOrd
+					items[g.origIdx].Order = &v
+				}
+				data[b] = items
+				saveTodos(data)
+				return outOK(map[string]any{"bucket": b, "id": it.ID, "priority": p, "position": targetPos + 1}, fmt.Sprintf("Moved %s to #%d in %s priority.", it.ID, targetPos+1, p))
+			}
+			if strings.HasPrefix(errMsg, "Ambiguous") || strings.HasPrefix(errMsg, "Multiple") {
+				return outErr("ambiguous", errMsg)
+			}
+		}
+		return outErr("not_found", fmt.Sprintf("No to-do matching '%s'", query))
 
 	case "done", "tick", "reopen", "undo", "note", "rm", "del", "delete":
 		if len(pos) < 1 {

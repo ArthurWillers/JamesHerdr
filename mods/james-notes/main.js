@@ -1,6 +1,19 @@
 // Persistent Markdown Scratchpad / Notes mod with per-Project/Space and General scopes.
-import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, Popup } from "gpui-base";
+// Obsidian-style Live Preview: always renders Markdown; clicking any line edits it raw in-place
+// with full cursor preservation (Up/Down/Left/Right, Enter split, Backspace merge, Ctrl+A full-doc select).
+import { View, div } from "gpui-kit";
+import {
+  v_flex,
+  h_flex,
+  Editor,
+  EditorState,
+  Input,
+  InputState,
+  Textarea,
+  TextareaState,
+  Popup,
+  TextView,
+} from "gpui-base";
 import { spaces, panes, focused, theme, settings, shared, setShared, props } from "herdr";
 import { tr } from "./i18n.js";
 
@@ -65,14 +78,67 @@ function activeSpaceInfo() {
   return { scopeId, label, proj, space, folder };
 }
 
+function parseBlocks(text) {
+  const lines = (text ?? "").split("\n");
+  if (lines.length === 0) {
+    return [{ startLine: 0, endLine: 0, text: "", isCodeBlock: false }];
+  }
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (/^\s*```/.test(lines[i])) {
+      const start = i;
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({
+        startLine: start,
+        endLine: i - 1,
+        text: lines.slice(start, i).join("\n"),
+        isCodeBlock: true,
+      });
+    } else {
+      blocks.push({
+        startLine: i,
+        endLine: i,
+        text: lines[i],
+        isCodeBlock: false,
+      });
+      i++;
+    }
+  }
+  return blocks;
+}
+
 export default class JamesNotes extends View {
   init(_props, cx) {
     this.fixedGeneral = props()?.scope === "general";
     this.tab = this.fixedGeneral ? "general" : "space"; // "space" | "general"
+    this.mode = localStorage.getItem("notes.viewMode") === "raw" ? "raw" : "live"; // "live" | "raw"
+    this.activeBlockIdx = null;
+    this.suppressBlockChange = false;
     this.loadedBucket = null;
     this.suppressChange = false;
     this.saveSeq = 0;
     this.saveStatus = "";
+
+    this.lineInput = InputState.new({ placeholder: "" });
+    this.blockInput = TextareaState.new({ placeholder: "", rows: 4 });
+
+    this.lineInput.on("change", (_ev, cx) => {
+      if (this.suppressBlockChange || this.activeBlockIdx === null) return;
+      this.commitActiveBlockValue(this.lineInput.value() ?? "", cx);
+    });
+    this.lineInput.on("submit", (_ev, cx) => {
+      if (this.activeBlockIdx === null) return;
+      this.handleLineEnter(cx);
+    });
+    this.blockInput.on("change", (_ev, cx) => {
+      if (this.suppressBlockChange || this.activeBlockIdx === null) return;
+      this.commitActiveBlockValue(this.blockInput.value() ?? "", cx);
+    });
 
     const t = theme();
     const initialBucket = this.currentBucket();
@@ -96,6 +162,13 @@ export default class JamesNotes extends View {
         type: t.ansi3,
         number: t.ansi1,
         constant: t.ansi6,
+        heading: t.accent,
+        strong: t.foreground,
+        emphasis: t.foreground,
+        code: t.ansi2,
+        quote: t.dim,
+        list: t.accent,
+        link: t.ansi4,
       },
     });
 
@@ -157,18 +230,166 @@ export default class JamesNotes extends View {
 
   switchBucket(nextBucket) {
     if (this.loadedBucket === nextBucket) return;
-    // Flush current content before switching
     if (this.loadedBucket) {
       const curVal = this.editor.value();
       const all = { ...this.getData(), [this.loadedBucket]: curVal };
       setShared(STORE_KEY, all);
     }
+    this.activeBlockIdx = null;
     this.loadedBucket = nextBucket;
     const nextText = this.getData()[nextBucket] ?? "";
     this.suppressChange = true;
     this.editor.set_value(nextText);
     this.suppressChange = false;
     this.saveStatus = "";
+  }
+
+  saveTextNow(nextText, cx) {
+    const bucket = this.loadedBucket ?? this.currentBucket();
+    this.suppressChange = true;
+    this.editor.set_value(nextText);
+    this.suppressChange = false;
+    const seq = ++this.saveSeq;
+    setShared(STORE_KEY, { ...this.getData(), [bucket]: nextText });
+    this.saveStatus = "saved";
+    cx.notify();
+    cx.timer.after(1800, (tCx) => {
+      if (this.saveSeq === seq && this.saveStatus === "saved") {
+        this.saveStatus = "";
+        tCx.notify();
+      }
+    });
+  }
+
+  commitActiveBlockValue(newBlockText, cx) {
+    const cur = this.editor.value() ?? "";
+    const blocks = parseBlocks(cur);
+    const blk = blocks[this.activeBlockIdx];
+    if (!blk) return;
+    const lines = cur.split("\n");
+    const replacement = newBlockText.split("\n");
+    lines.splice(blk.startLine, blk.endLine - blk.startLine + 1, ...replacement);
+    this.saveTextNow(lines.join("\n"), cx);
+  }
+
+  activateBlock(idx, blocks, cx, cursorCol = null) {
+    const blk = blocks[idx];
+    if (!blk) return;
+    this.activeBlockIdx = idx;
+    this.suppressBlockChange = true;
+    if (blk.isCodeBlock) {
+      this.blockInput.set_value(blk.text);
+      const pos = cursorCol === null ? blk.text.length : Math.max(0, Math.min(cursorCol, blk.text.length));
+      cx.timer.after(15, () => {
+        this.blockInput.focus();
+        this.blockInput.set_selected_range({ start: pos, end: pos });
+      });
+    } else {
+      this.lineInput.set_value(blk.text);
+      const pos = cursorCol === null ? blk.text.length : Math.max(0, Math.min(cursorCol, blk.text.length));
+      cx.timer.after(15, () => {
+        this.lineInput.focus();
+        this.lineInput.set_selected_range({ start: pos, end: pos });
+      });
+    }
+    this.suppressBlockChange = false;
+    cx.notify();
+  }
+
+  selectWholeDocument(cx) {
+    const val = this.editor.value() ?? "";
+    this.activeBlockIdx = null;
+    this.mode = "raw";
+    this.tempRawFromSelectAll = true;
+    cx.timer.after(15, () => {
+      this.editor.focus();
+      this.editor.set_selected_range({ start: 0, end: val.length });
+    });
+    cx.notify();
+  }
+
+  handleLineEnter(cx) {
+    const cur = this.editor.value() ?? "";
+    const blocks = parseBlocks(cur);
+    const blk = blocks[this.activeBlockIdx];
+    if (!blk) return;
+    const val = this.lineInput.value() ?? "";
+    const range = this.lineInput.selected_range?.() ?? { start: val.length, end: val.length };
+    const before = val.slice(0, range.start);
+    const after = val.slice(range.end);
+    const lines = cur.split("\n");
+
+    let nextPrefix = "";
+    const taskMatch = /^(\s*- \[[ xX]\] )(.*)$/.exec(before);
+    const listMatch = /^(\s*[-*] )(.*)$/.exec(before);
+    const quoteMatch = /^(\s*> )(.*)$/.exec(before);
+    if (taskMatch && taskMatch[2].trim() === "" && after.trim() === "") {
+      lines[blk.startLine] = "";
+    } else if (listMatch && listMatch[2].trim() === "" && after.trim() === "") {
+      lines[blk.startLine] = "";
+    } else if (quoteMatch && quoteMatch[2].trim() === "" && after.trim() === "") {
+      lines[blk.startLine] = "";
+    } else {
+      if (taskMatch) nextPrefix = taskMatch[1].replace(/\[[xX]\]/, "[ ]");
+      else if (listMatch) nextPrefix = listMatch[1];
+      else if (quoteMatch) nextPrefix = quoteMatch[1];
+      lines[blk.startLine] = before;
+    }
+
+    lines.splice(blk.endLine + 1, 0, `${nextPrefix}${after}`);
+    const nextText = lines.join("\n");
+    this.saveTextNow(nextText, cx);
+    const nextBlocks = parseBlocks(nextText);
+    const targetIdx = Math.min(this.activeBlockIdx + 1, nextBlocks.length - 1);
+    this.activateBlock(targetIdx, nextBlocks, cx, nextPrefix.length);
+  }
+
+  mergeWithPreviousLine(cx) {
+    const cur = this.editor.value() ?? "";
+    const blocks = parseBlocks(cur);
+    if (blocks.length <= 1 || this.activeBlockIdx <= 0) return;
+    const blk = blocks[this.activeBlockIdx];
+    const prev = blocks[this.activeBlockIdx - 1];
+    if (!blk || !prev || blk.isCodeBlock || prev.isCodeBlock) return;
+    const lines = cur.split("\n");
+    const joinCol = prev.text.length;
+    lines[prev.startLine] = `${prev.text}${this.lineInput.value() ?? ""}`;
+    lines.splice(blk.startLine, 1);
+    const nextText = lines.join("\n");
+    this.saveTextNow(nextText, cx);
+    const nextBlocks = parseBlocks(nextText);
+    this.activateBlock(this.activeBlockIdx - 1, nextBlocks, cx, joinCol);
+  }
+
+  insertSnippet(snippet, newLine = false, cx) {
+    if (this.mode === "live") {
+      if (this.activeBlockIdx !== null) {
+        const curLine = this.lineInput.value() ?? "";
+        const range = this.lineInput.selected_range?.() ?? { start: curLine.length, end: curLine.length };
+        const nextLine = newLine && !curLine.trim()
+          ? snippet
+          : `${curLine.slice(0, range.start)}${snippet}${curLine.slice(range.end)}`;
+        const nextCol = newLine && !curLine.trim() ? snippet.length : range.start + snippet.length;
+        this.suppressBlockChange = true;
+        this.lineInput.set_value(nextLine);
+        this.suppressBlockChange = false;
+        this.commitActiveBlockValue(nextLine, cx);
+        cx.timer.after(15, () => {
+          this.lineInput.focus();
+          this.lineInput.set_selected_range({ start: nextCol, end: nextCol });
+        });
+        return;
+      }
+      const cur = this.editor.value() ?? "";
+      const nextText = cur ? (cur.endsWith("\n") ? `${cur}${snippet}` : `${cur}\n${snippet}`) : snippet;
+      this.saveTextNow(nextText, cx);
+      const nextBlocks = parseBlocks(nextText);
+      this.activateBlock(nextBlocks.length - 1, nextBlocks, cx, snippet.length);
+      return;
+    }
+    this.editor.replace(snippet);
+    this.editor.focus();
+    cx.notify();
   }
 
   render() {
@@ -224,12 +445,29 @@ export default class JamesNotes extends View {
       .on_mouse_down("left", (_ev, cx) => {
         cx.stop_propagation();
         tipState.id = null;
-        this.editor.set_value("");
-        const all = { ...this.getData(), [this.loadedBucket]: "" };
-        setShared(STORE_KEY, all);
-        cx.notify();
+        this.activeBlockIdx = null;
+        this.saveTextNow("", cx);
       })
       .child(tr("notes.clear"));
+
+    const fmtBtn = (id, label, snippet, newLine = false) =>
+      h_flex()
+        .id(`notes-fmt-${id}`)
+        .h(20)
+        .px(6)
+        .rounded(4)
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(10.5)
+        .font_weight(500)
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_ev, cx) => {
+          cx.stop_propagation();
+          this.insertSnippet(snippet, newLine, cx);
+        })
+        .child(label);
 
     return v_flex()
       .id("james-notes")
@@ -244,7 +482,7 @@ export default class JamesNotes extends View {
       // Header
       .child(
         h_flex()
-          .h(42)
+          .h(this.fixedGeneral ? 46 : 36)
           .flex_none()
           .px(14)
           .gap(8)
@@ -264,6 +502,32 @@ export default class JamesNotes extends View {
               .text_color(t.dim)
               .child(this.tab === "general" ? tr("todos.general") : info.label)
           )
+          .child(
+            h_flex()
+              .id("notes-mode-toggle")
+              .h(22)
+              .px(8)
+              .rounded(5)
+              .items_center()
+              .cursor_pointer()
+              .border_1()
+              .border_color(this.mode === "raw" ? t.accent : t.border)
+              .bg(this.mode === "raw" ? t.selected : t.raised)
+              .text_size(11)
+              .font_weight(500)
+              .text_color(this.mode === "raw" ? t.foreground : t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                this.activeBlockIdx = null;
+                this.tempRawFromSelectAll = false;
+                this.mode = this.mode === "raw" ? "live" : "raw";
+                localStorage.setItem("notes.viewMode", this.mode);
+                if (this.mode === "raw") cx.timer.after(15, () => this.editor.focus());
+                cx.notify();
+              })
+              .child(this.mode === "raw" ? "Live" : "Raw")
+          )
       )
       // Scope Tabs
       .when(!this.fixedGeneral, (el) =>
@@ -279,14 +543,192 @@ export default class JamesNotes extends View {
             .child(tabBtn("general", tr("todos.general")))
         )
       )
-      // Markdown Editor Body
+      // Formatting Toolbar
       .child(
-        div()
-          .flex_1()
-          .min_h(0)
-          .p(6)
-          .child(Editor.new(this.editor).size_full())
+        h_flex()
+          .h(28)
+          .flex_none()
+          .px(10)
+          .gap(2)
+          .items_center()
+          .border_b(1)
+          .border_color(t.border)
+          .bg(t.chrome ?? t.background)
+          .child(fmtBtn("h1", "H1", "# ", true))
+          .child(fmtBtn("h2", "H2", "## ", true))
+          .child(fmtBtn("bold", "B", "**text**", false))
+          .child(fmtBtn("italic", "I", "*text*", false))
+          .child(fmtBtn("code", "`code`", "`code`", false))
+          .child(fmtBtn("fence", "```", "```\n\n```", true))
+          .child(fmtBtn("list", "• List", "- ", true))
+          .child(fmtBtn("task", "☐ Task", "- [ ] ", true))
+          .child(fmtBtn("quote", ">", "> ", true))
       )
+      // Raw Editor Mode (also entered automatically on Ctrl+A with full text selected!)
+      .when(this.mode === "raw", (el) =>
+        el.child(
+          div()
+            .flex_1()
+            .min_h(0)
+            .p(8)
+            .on_key_down((ev, cx) => {
+              const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+              if (k === "escape" && this.tempRawFromSelectAll) {
+                this.tempRawFromSelectAll = false;
+                this.mode = "live";
+                cx.notify();
+              }
+            })
+            .child(Editor.new(this.editor).size_full())
+        )
+      )
+      // Obsidian-style Live Preview Mode
+      .when(this.mode === "live", (el) => {
+        const blocks = parseBlocks(val);
+        return el.child(
+          v_flex()
+            .id("notes-live-scroll")
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .p(14)
+            .gap(1)
+            .cursor_text()
+            .on_key_up((ev, cx) => {
+              const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+              if ((ev?.modifiers?.control || ev?.modifiers?.platform) && k === "a") {
+                this.selectWholeDocument(cx);
+              }
+            })
+            .on_mouse_down("left", (_ev, cx) => {
+              if (this.activeBlockIdx !== null) {
+                this.activeBlockIdx = null;
+                cx.notify();
+                return;
+              }
+              const lastIdx = blocks.length - 1;
+              if (blocks[lastIdx]?.text.trim() === "") {
+                this.activateBlock(lastIdx, blocks, cx, 0);
+              } else {
+                const nextText = val ? `${val}\n` : "";
+                this.saveTextNow(nextText, cx);
+                const nextBlocks = parseBlocks(nextText);
+                this.activateBlock(nextBlocks.length - 1, nextBlocks, cx, 0);
+              }
+            })
+            .children(
+              blocks.map((blk, idx) => {
+                const isActive = this.activeBlockIdx === idx;
+                if (isActive) {
+                  if (blk.isCodeBlock) {
+                    return v_flex()
+                      .id(`notes-blk-edit-${idx}`)
+                      .w_full()
+                      .p(6)
+                      .gap(4)
+                      .rounded(6)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.raised)
+                      .on_mouse_down("left", (_ev, cx) => cx.stop_propagation())
+                      .on_key_down((ev, cx) => {
+                        const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+                        if ((ev?.modifiers?.control || ev?.modifiers?.platform) && k === "a") {
+                          this.selectWholeDocument(cx);
+                        } else if (k === "escape") {
+                          this.activeBlockIdx = null;
+                          cx.notify();
+                        }
+                      })
+                      .child(
+                        Textarea.new(this.blockInput)
+                          .w_full()
+                          .font_family(settings().font_family)
+                          .text_size(12.5)
+                          .text_color(t.foreground)
+                      );
+                  }
+                  return h_flex()
+                    .id(`notes-blk-edit-${idx}`)
+                    .w_full()
+                    .px(4)
+                    .py(1)
+                    .on_mouse_down("left", (_ev, cx) => cx.stop_propagation())
+                    .on_key_down((ev, cx) => {
+                      const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+                      const mod = Boolean(ev?.modifiers?.control || ev?.modifiers?.platform);
+                      const range = this.lineInput.selected_range?.() ?? { start: 0, end: 0 };
+                      const lineLen = (this.lineInput.value() ?? "").length;
+                      if (mod && k === "a") {
+                        this.selectWholeDocument(cx);
+                      } else if (k === "escape") {
+                        this.activeBlockIdx = null;
+                        cx.notify();
+                      } else if ((k === "up" || k === "arrowup") && idx > 0) {
+                        this.activateBlock(idx - 1, blocks, cx, range.start);
+                      } else if ((k === "down" || k === "arrowdown") && idx < blocks.length - 1) {
+                        this.activateBlock(idx + 1, blocks, cx, range.start);
+                      } else if ((k === "left" || k === "arrowleft") && range.start === 0 && range.end === 0 && idx > 0) {
+                        this.activateBlock(idx - 1, blocks, cx, null);
+                      } else if ((k === "right" || k === "arrowright") && range.start === lineLen && range.end === lineLen && idx < blocks.length - 1) {
+                        this.activateBlock(idx + 1, blocks, cx, 0);
+                      } else if (k === "backspace" && range.start === 0 && range.end === 0 && idx > 0) {
+                        this.mergeWithPreviousLine(cx);
+                      }
+                    })
+                    .on_key_up((ev, cx) => {
+                      const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+                      if ((ev?.modifiers?.control || ev?.modifiers?.platform) && k === "a") {
+                        this.selectWholeDocument(cx);
+                      }
+                    })
+                    .child(
+                      Input.new(this.lineInput)
+                        .flex_1()
+                        .w_full()
+                        .font_family(settings().font_family)
+                        .text_size(12.5)
+                        .text_color(t.foreground)
+                    );
+                }
+
+                if (blk.text.trim() === "") {
+                  return div()
+                    .id(`notes-blk-${idx}`)
+                    .w_full()
+                    .h(18)
+                    .cursor_text()
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.activateBlock(idx, blocks, cx, 0);
+                    });
+                }
+
+                return div()
+                  .id(`notes-blk-${idx}`)
+                  .w_full()
+                  .px(4)
+                  .py(1)
+                  .cursor_text()
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    this.activateBlock(idx, blocks, cx, null);
+                  })
+                  .child(
+                    TextView.markdown(
+                      `notes-blk-md-${this.loadedBucket ?? "global"}-${idx}`,
+                      blk.text
+                    )
+                      .text_size(12.5)
+                      .w_full()
+                      .min_w(0)
+                      .scrollable(false)
+                      .selectable(false)
+                  );
+              })
+            )
+        );
+      })
       // Footer
       .child(
         h_flex()
