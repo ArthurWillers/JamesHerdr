@@ -308,6 +308,43 @@ export default class JamesNotes extends View {
     cx.notify();
   }
 
+  // Ctrl+A always works in two steps: 1st press selects the current line/block,
+  // 2nd press (within 2s) selects the whole note.
+  handleCtrlA(isCodeBlock, cx) {
+    const now = Date.now();
+    if (this.lastCtrlAAt && now - this.lastCtrlAAt < 2000) {
+      this.lastCtrlAAt = 0;
+      this.selectWholeDocument(cx);
+      return;
+    }
+    this.lastCtrlAAt = now;
+    const state = isCodeBlock ? this.blockInput : this.lineInput;
+    const len = (state.value() ?? "").length;
+    cx.timer.after(5, () => state.set_selected_range({ start: 0, end: len }));
+  }
+
+  // Counts each physical Ctrl+A press exactly once, whether the native input
+  // swallows key_down (select-all action) or not.
+  ctrlAKeyDown(ev, isCodeBlock, cx) {
+    const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+    const mod = Boolean(ev?.modifiers?.control || ev?.modifiers?.platform);
+    if (!(mod && k === "a")) return false;
+    if (!this.ctrlAPressHandled) {
+      this.ctrlAPressHandled = true;
+      this.handleCtrlA(isCodeBlock, cx);
+    }
+    return true;
+  }
+
+  ctrlAKeyUp(ev, isCodeBlock, cx) {
+    const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
+    if (k !== "a") return;
+    if (!this.ctrlAPressHandled && (ev?.modifiers?.control || ev?.modifiers?.platform)) {
+      this.handleCtrlA(isCodeBlock, cx);
+    }
+    this.ctrlAPressHandled = false;
+  }
+
   handleLineEnter(cx) {
     const cur = this.editor.value() ?? "";
     const blocks = parseBlocks(cur);
@@ -594,12 +631,6 @@ export default class JamesNotes extends View {
             .p(14)
             .gap(1)
             .cursor_text()
-            .on_key_up((ev, cx) => {
-              const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
-              if ((ev?.modifiers?.control || ev?.modifiers?.platform) && k === "a") {
-                this.selectWholeDocument(cx);
-              }
-            })
             .on_mouse_down("left", (_ev, cx) => {
               if (this.activeBlockIdx !== null) {
                 this.activeBlockIdx = null;
@@ -632,14 +663,14 @@ export default class JamesNotes extends View {
                       .bg(t.raised)
                       .on_mouse_down("left", (_ev, cx) => cx.stop_propagation())
                       .on_key_down((ev, cx) => {
+                        if (this.ctrlAKeyDown(ev, true, cx)) return;
                         const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
-                        if ((ev?.modifiers?.control || ev?.modifiers?.platform) && k === "a") {
-                          this.selectWholeDocument(cx);
-                        } else if (k === "escape") {
+                        if (k === "escape") {
                           this.activeBlockIdx = null;
                           cx.notify();
                         }
                       })
+                      .on_key_up((ev, cx) => this.ctrlAKeyUp(ev, true, cx))
                       .child(
                         Textarea.new(this.blockInput)
                           .w_full()
@@ -655,13 +686,11 @@ export default class JamesNotes extends View {
                     .py(1)
                     .on_mouse_down("left", (_ev, cx) => cx.stop_propagation())
                     .on_key_down((ev, cx) => {
+                      if (this.ctrlAKeyDown(ev, false, cx)) return;
                       const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
-                      const mod = Boolean(ev?.modifiers?.control || ev?.modifiers?.platform);
                       const range = this.lineInput.selected_range?.() ?? { start: 0, end: 0 };
                       const lineLen = (this.lineInput.value() ?? "").length;
-                      if (mod && k === "a") {
-                        this.selectWholeDocument(cx);
-                      } else if (k === "escape") {
+                      if (k === "escape") {
                         this.activeBlockIdx = null;
                         cx.notify();
                       } else if ((k === "up" || k === "arrowup") && idx > 0) {
@@ -676,12 +705,7 @@ export default class JamesNotes extends View {
                         this.mergeWithPreviousLine(cx);
                       }
                     })
-                    .on_key_up((ev, cx) => {
-                      const k = (ev?.key ?? ev?.keystroke ?? "").toLowerCase();
-                      if ((ev?.modifiers?.control || ev?.modifiers?.platform) && k === "a") {
-                        this.selectWholeDocument(cx);
-                      }
-                    })
+                    .on_key_up((ev, cx) => this.ctrlAKeyUp(ev, false, cx))
                     .child(
                       Input.new(this.lineInput)
                         .flex_1()
