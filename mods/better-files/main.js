@@ -33,6 +33,10 @@ import { viewerMethods } from "./views/viewer.js";
 import { contextMenuMethods } from "./views/context-menu.js";
 
 const DEFAULT_SETTINGS = { refresh: { tree: "10s", file: "2s" }, editors: [], fileManager: { name: "", command: [] }, gutter: true, markdown: "preview" };
+const isWindowAwake = () => {
+  const w = window();
+  return !w || (w.visible !== false && w.active !== false);
+};
 const SYNC_MS = 300;
 const CLEANUP_KEY = "better-files.cleanup";
 const CLEANUP_OVERFLOW = "better-files.cleanupOverflow";
@@ -82,7 +86,14 @@ class BetterFiles extends View {
     // The preview's position, so an `#anchor` link can scroll it. A handle must be made here.
     this.previewScroll = ScrollHandle.new();
     this.syncViewer(cx);
-    cx.timer.every(SYNC_MS, (cx) => this.syncViewer(cx));
+    cx.timer.every(SYNC_MS, (timerCx) => {
+      this.syncViewer(timerCx);
+      if (this.fileDirtyWhileHidden && isWindowAwake()) {
+        this.fileDirtyWhileHidden = false;
+        this.readFile(timerCx);
+        this.readHunks(timerCx);
+      }
+    });
     cx.spawn(async (cx) => {
       const { settings } = await loadSettings("better-files", DEFAULT_SETTINGS);
       this.markdownDefault = settings.markdown === "code" ? "code" : "preview";
@@ -96,9 +107,14 @@ class BetterFiles extends View {
         this.text = undefined;
         this.readFile(cx);
       }
-      cx.timer.every(Math.max(500, duration(settings.refresh.file, 2000)), (cx) => {
-        this.readFile(cx);
-        this.readHunks(cx);
+      cx.timer.every(Math.max(500, duration(settings.refresh.file, 2000)), (timerCx) => {
+        if (!isWindowAwake()) {
+          this.fileDirtyWhileHidden = true;
+          return;
+        }
+        this.fileDirtyWhileHidden = false;
+        this.readFile(timerCx);
+        this.readHunks(timerCx);
       });
     });
   }
@@ -142,7 +158,14 @@ class BetterFiles extends View {
       for (const problem of problems) console.warn(`better-files mod.json settings: ${problem}`);
       this.findEditors(cx, Array.isArray(settings.editors) ? settings.editors : []);
       this.shareFileManager(settings.fileManager);
-      cx.timer.every(Math.max(1000, duration(settings.refresh.tree, 10000)), (cx) => this.refresh(cx));
+      cx.timer.every(Math.max(1000, duration(settings.refresh.tree, 10000)), (timerCx) => {
+        if (!isWindowAwake()) {
+          this.treeDirtyWhileHidden = true;
+          return;
+        }
+        this.treeDirtyWhileHidden = false;
+        this.refresh(timerCx);
+      });
     });
     cx.spawn(async (cx) => {
       // "focus" gives the tree the keyboard, for a key bound to better-files.focus.
@@ -298,6 +321,10 @@ class BetterFiles extends View {
   // Keeps up with the focused pane, tabs closing, and questions left by the menu.
   follow(cx) {
     this.retryCleanup(cx);
+    if (this.treeDirtyWhileHidden && isWindowAwake()) {
+      this.treeDirtyWhileHidden = false;
+      this.refresh(cx);
+    }
     if (this.placeKey() !== this.key) {
       this.refresh(cx);
       if ((this.on ?? null) !== this.agentsOn) {

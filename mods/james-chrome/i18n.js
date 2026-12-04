@@ -331,6 +331,18 @@ const EN = {
   "sc.confirm_discard": "Discard",
   "sc.cancel": "Cancel",
   "sc.refresh": "Refresh",
+  "sc.publish_github": "Publish to GitHub",
+  "sc.publish": "Publish",
+  "sc.publishing": "Publishing…",
+  "sc.publish_repo_name": "Repository name",
+  "sc.publish_private": "Private",
+  "sc.publish_public": "Public",
+  "sc.publish_ok": "Repository published to GitHub.",
+  "sc.publish_ok_no_commits": "Repository created on GitHub (no commits to push yet).",
+  "sc.publish_fail": "Failed to publish to GitHub",
+  "sc.init_repo": "Initialize Repository",
+  "sc.init_repo_ok": "Git repository initialized.",
+  "sc.init_repo_fail": "Failed to initialize repository",
 };
 
 export function supportedLangs() {

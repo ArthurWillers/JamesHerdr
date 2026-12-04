@@ -138,6 +138,7 @@
                         "content": {
                           "mod": "james-pane"
                         },
+                        "program_background": true,
                         "reveal": "always",
                         "height": 36,
                         "position": "top"

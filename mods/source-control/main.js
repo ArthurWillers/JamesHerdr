@@ -31,6 +31,7 @@ import {
   exec,
   readTextFile,
   watchFolder,
+  window,
   theme,
   shared,
   setShared,
@@ -43,6 +44,10 @@ import {
 
 const manualRepoBySpace = {};
 let lastFocusFolderAt = 0;
+const isWindowAwake = () => {
+  const w = window();
+  return !w || (w.visible !== false && w.active !== false);
+};
 
 function expandHomePath(p, on) {
   if (!p) return "";
@@ -309,6 +314,16 @@ export default class JamesChanges extends View {
     this.ahead = 0;
     this.behind = 0;
     this.hasUpstream = false;
+    this.hasRemote = true;
+    this.showPublish = false;
+    this.publishPrivate = true;
+    this.publishError = null;
+    this.publishNameInput = InputState.new({
+      placeholder: tr("sc.publish_repo_name"),
+    });
+    this.publishNameInput.on("submit", (_e, cx) => {
+      if (this.showPublish) this.publishToGitHub(cx);
+    });
 
     this.collapsed = new Set();
     this.tree = localStorage.getItem("sc.tree") === "1";
@@ -368,6 +383,12 @@ export default class JamesChanges extends View {
     this.discoverProjectRepos(cx, true);
     this.refresh(cx);
     cx.timer.every(10000, (timerCx) => {
+      if (!isWindowAwake()) {
+        this.wasWindowAwake = false;
+        return;
+      }
+      this.wasWindowAwake = true;
+      this.dirtyWhileHidden = false;
       this.discoverProjectRepos(timerCx);
       this.refresh(timerCx);
     });
@@ -497,7 +518,10 @@ fi
       try {
         while (this.watched === root) {
           await watchFolder(root);
-          if (this.watched === root) this.refresh(cx);
+          if (this.watched === root) {
+            if (!isWindowAwake()) this.dirtyWhileHidden = true;
+            else this.refresh(cx);
+          }
         }
       } catch {
         this.watched = null;
@@ -518,6 +542,7 @@ fi
       ahead: this.ahead,
       behind: this.behind,
       hasUpstream: this.hasUpstream,
+      hasRemote: this.hasRemote,
       hasHead: this.hasHead,
       conflicts: this.conflicts,
       staged: this.staged,
@@ -544,6 +569,7 @@ fi
       this.ahead = snap.ahead;
       this.behind = snap.behind;
       this.hasUpstream = snap.hasUpstream;
+      this.hasRemote = snap.hasRemote ?? true;
       this.hasHead = snap.hasHead;
       this.conflicts = snap.conflicts;
       this.staged = snap.staged;
@@ -563,6 +589,8 @@ fi
     this.commitFiles = {};
     this.expandedCommit = null;
     this.branchFromCommit = null;
+    this.showPublish = false;
+    this.publishError = null;
     this.open = null;
     this.lastOpened = null;
     this.asking = null;
@@ -643,7 +671,7 @@ fi
           "--format=%H%x1f%P%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s%x1f%b%x1e",
         ];
 
-        const [status, head, branchRes, upstreamRes, logRes, cachedNum, workNum, stashRes] = await Promise.all([
+        const [status, head, branchRes, upstreamRes, remoteRes, logRes, cachedNum, workNum, stashRes] = await Promise.all([
           git([
             "status",
             "--porcelain=v1",
@@ -654,6 +682,7 @@ fi
           git(["rev-parse", "--verify", "HEAD"]),
           git(["symbolic-ref", "--short", "HEAD"]),
           git(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]),
+          git(["remote"]),
           git(logArgs),
           git(["diff", "--cached", "--numstat", "-z", "--no-renames"]),
           git(["diff", "--numstat", "-z", "--no-renames"]),
@@ -665,6 +694,8 @@ fi
 
         this.branch =
           branchRes.code === 0 ? branchRes.stdout.trim() : "detached";
+        this.hasRemote =
+          remoteRes.code === 0 && remoteRes.stdout.trim().length > 0;
         if (upstreamRes.code === 0) {
           const [a, b] = upstreamRes.stdout.trim().split(/\s+/);
           this.ahead = Number(a) || 0;
@@ -1670,30 +1701,79 @@ fi
             .child(this.statusFlash)
         )
       )
-      .child(
-        syncPill(
-          "sc-hdr-pull",
-          ICON.arrowDown,
-          this.behind,
-          this.behind > 0 ? `${tr("sc.pull")} (${this.behind})` : tr("sc.pull"),
-          pulling,
-          (cx) => this.gitAction(["pull", "--ff-only"], cx, "Pull")
-        )
-      )
-      .child(
-        syncPill(
-          "sc-hdr-push",
-          ICON.arrowUp,
-          this.ahead,
-          this.ahead > 0 ? `${tr("sc.push")} (${this.ahead})` : tr("sc.push"),
-          pushing,
-          (cx) =>
-            this.gitAction(
-              this.hasUpstream ? ["push"] : ["push", "-u", "origin", "HEAD"],
-              cx,
-              "Push"
+      .when(Boolean(this.root) && !this.hasRemote, (el) =>
+        el.child(
+          h_flex()
+            .id("sc-hdr-publish")
+            .h(22)
+            .px(7)
+            .gap(4)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .cursor_pointer()
+            .bg(this.showPublish ? t.accent : t.accent + "22")
+            .hover((s) =>
+              s.bg(this.showPublish ? t.accent : t.accent + "33")
+            )
+            .tooltip(tr("sc.publish_github"))
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              if (this.showPublish) {
+                this.showPublish = false;
+                this.publishError = null;
+                cx.notify();
+              } else {
+                this.openPublishPanel(cx);
+              }
+            })
+            .child(
+              this.busy && this.busyAction === "Publish"
+                ? svg(ICON.spinner)
+                    .size(12)
+                    .text_color(this.showPublish ? t.background : t.accent)
+                    .spin(900)
+                : svg(ICON.cloud)
+                    .size(12)
+                    .text_color(this.showPublish ? t.background : t.accent)
+            )
+            .child(
+              div()
+                .text_size(11)
+                .font_weight(600)
+                .text_color(this.showPublish ? t.background : t.accent)
+                .child(tr("sc.publish"))
             )
         )
+      )
+      .when(!this.root || this.hasRemote, (el) =>
+        el
+          .child(
+            syncPill(
+              "sc-hdr-pull",
+              ICON.arrowDown,
+              this.behind,
+              this.behind > 0 ? `${tr("sc.pull")} (${this.behind})` : tr("sc.pull"),
+              pulling,
+              (cx) => this.gitAction(["pull", "--ff-only"], cx, "Pull")
+            )
+          )
+          .child(
+            syncPill(
+              "sc-hdr-push",
+              ICON.arrowUp,
+              this.ahead,
+              this.ahead > 0 ? `${tr("sc.push")} (${this.ahead})` : tr("sc.push"),
+              pushing,
+              (cx) =>
+                this.gitAction(
+                  this.hasUpstream ? ["push"] : ["push", "-u", "origin", "HEAD"],
+                  cx,
+                  "Push"
+                )
+            )
+          )
       )
       .child(
         this.iconBtn(
@@ -2981,7 +3061,275 @@ fi
       .children(rows);
   }
 
-  renderNotice(iconPath, title, hint, t, spin = false) {
+  openPublishPanel(cx) {
+    const dir = this.root || location().cwd || "";
+    const cleanDir = dir.replace(/\/+$/, "");
+    const base = cleanDir.split("/").filter(Boolean).pop() || "";
+    this.publishNameInput.set_value(base);
+    this.publishError = null;
+    this.showPublish = true;
+    cx.notify();
+  }
+
+  initRepository(cx) {
+    const { cwd, on } = location();
+    if (!cwd || this.busy) return;
+    this.busy = true;
+    this.busyAction = "Init";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("git", ["init"], { cwd, on });
+        if (res.code !== 0) {
+          throw new Error((res.stderr || res.stdout || "git init failed").trim());
+        }
+        notify({
+          level: "info",
+          title: tr("sc.init_repo"),
+          body: tr("sc.init_repo_ok"),
+        });
+        this.busy = false;
+        this.busyAction = null;
+        this.discoverProjectRepos(cx, true);
+        this.refresh(cx);
+      } catch (err) {
+        this.busy = false;
+        this.busyAction = null;
+        notify({
+          level: "error",
+          title: tr("sc.init_repo_fail"),
+          body: String(err?.message || err),
+        });
+        cx.notify();
+      }
+    });
+  }
+
+  publishToGitHub(cx) {
+    if (this.busy) return;
+    const repoName = this.publishNameInput.value().trim();
+    if (!repoName) {
+      this.publishError = "Enter a repository name.";
+      cx.notify();
+      return;
+    }
+    const loc = location();
+    const dir = this.root || loc.cwd;
+    const on = this.root ? this.on : loc.on;
+    if (!dir) return;
+
+    this.busy = true;
+    this.busyAction = "Publish";
+    this.publishError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        if (!this.root) {
+          const initRes = await exec("git", ["init"], { cwd: dir, on });
+          if (initRes.code !== 0) {
+            throw new Error(
+              (initRes.stderr || initRes.stdout || "git init failed").trim()
+            );
+          }
+        }
+        const headRes = await exec("git", ["rev-parse", "--verify", "HEAD"], {
+          cwd: dir,
+          on,
+        });
+        const hasCommits = headRes.code === 0;
+        const ghArgs = [
+          "repo",
+          "create",
+          repoName,
+          this.publishPrivate ? "--private" : "--public",
+          "--source=.",
+          "--remote=origin",
+          ...(hasCommits ? ["--push"] : []),
+        ];
+        const res = await exec("gh", ghArgs, { cwd: dir, on });
+        if (res.code !== 0) {
+          throw new Error(
+            (res.stderr || res.stdout || "gh repo create failed").trim()
+          );
+        }
+        this.busy = false;
+        this.busyAction = null;
+        this.showPublish = false;
+        this.publishError = null;
+        notify({
+          level: "info",
+          title: tr("sc.publish_github"),
+          body: hasCommits
+            ? tr("sc.publish_ok")
+            : tr("sc.publish_ok_no_commits"),
+        });
+        this.discoverProjectRepos(cx, true);
+        this.refresh(cx);
+      } catch (err) {
+        const msg = String(err?.message || err);
+        this.busy = false;
+        this.busyAction = null;
+        this.publishError = msg;
+        notify({
+          level: "error",
+          title: tr("sc.publish_fail"),
+          body: msg,
+        });
+        cx.notify();
+      }
+    });
+  }
+
+  renderPublishPanel(t) {
+    if (!this.showPublish) return null;
+    const publishing = this.busy && this.busyAction === "Publish";
+    const visBtn = (id, label, active, onClick) =>
+      div()
+        .id(id)
+        .h(22)
+        .px(8)
+        .flex()
+        .items_center()
+        .rounded(4)
+        .cursor_pointer()
+        .text_size(11)
+        .font_weight(active ? 600 : 400)
+        .text_color(active ? t.accent : t.muted)
+        .when(active, (e) => e.bg(t.accent + "22"))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_ev, cx) => {
+          cx.stop_propagation();
+          onClick(cx);
+        })
+        .child(label);
+
+    return v_flex()
+      .id("sc-publish-panel")
+      .flex_none()
+      .px(10)
+      .py(8)
+      .gap(6)
+      .bg(t.chrome ?? t.background)
+      .border_b(1)
+      .border_color(t.border)
+      .child(
+        h_flex()
+          .items_center()
+          .gap(6)
+          .child(svg(ICON.cloud).size(12).flex_none().text_color(t.accent))
+          .child(
+            div()
+              .flex_1()
+              .text_size(11.5)
+              .font_weight(600)
+              .text_color(t.foreground)
+              .child(tr("sc.publish_github"))
+          )
+          .child(
+            this.iconBtn(
+              "sc-publish-close",
+              ICON.close,
+              tr("sc.cancel"),
+              (cx) => {
+                this.showPublish = false;
+                this.publishError = null;
+                cx.notify();
+              },
+              t
+            )
+          )
+      )
+      .child(
+        div()
+          .w_full()
+          .rounded(5)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.background)
+          .px(6)
+          .py(2)
+          .child(Input.new(this.publishNameInput))
+      )
+      .child(
+        h_flex()
+          .items_center()
+          .gap(6)
+          .child(
+            h_flex()
+              .gap(2)
+              .p(2)
+              .rounded(5)
+              .bg(t.background)
+              .border_1()
+              .border_color(t.border)
+              .child(
+                visBtn(
+                  "sc-pub-private",
+                  tr("sc.publish_private"),
+                  this.publishPrivate,
+                  (cx) => {
+                    this.publishPrivate = true;
+                    cx.notify();
+                  }
+                )
+              )
+              .child(
+                visBtn(
+                  "sc-pub-public",
+                  tr("sc.publish_public"),
+                  !this.publishPrivate,
+                  (cx) => {
+                    this.publishPrivate = false;
+                    cx.notify();
+                  }
+                )
+              )
+          )
+          .child(div().flex_1())
+          .child(
+            h_flex()
+              .id("sc-publish-submit")
+              .h(24)
+              .px(10)
+              .gap(5)
+              .items_center()
+              .rounded(5)
+              .cursor_pointer()
+              .bg(t.accent)
+              .hover((s) => s.opacity(0.9))
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                this.publishToGitHub(cx);
+              })
+              .when(publishing, (e) =>
+                e.child(
+                  svg(ICON.spinner)
+                    .size(11)
+                    .text_color(t.background)
+                    .spin(900)
+                )
+              )
+              .child(
+                div()
+                  .text_size(11.5)
+                  .font_weight(600)
+                  .text_color(t.background)
+                  .child(publishing ? tr("sc.publishing") : tr("sc.publish"))
+              )
+          )
+      )
+      .when(Boolean(this.publishError), (el) =>
+        el.child(
+          div()
+            .text_size(11)
+            .text_color(t.ansi1)
+            .child(this.publishError)
+        )
+      );
+  }
+
+  renderNotice(iconPath, title, hint, t, spin = false, actions = []) {
     return v_flex()
       .flex_1()
       .py(32)
@@ -2998,6 +3346,15 @@ fi
       .child(div().text_size(13).text_color(t.muted).child(title))
       .when(Boolean(hint), (e) =>
         e.child(div().text_size(12).text_color(t.dim).child(hint))
+      )
+      .when(actions.length > 0, (e) =>
+        e.child(
+          v_flex()
+            .mt(8)
+            .gap(6)
+            .items_center()
+            .children(actions)
+        )
       );
   }
 
@@ -3127,8 +3484,15 @@ fi
 
   render(cx) {
     if (this.mode === "diff") return this.renderDiffTab();
-    this.discoverProjectRepos(cx);
-    if (key() !== this.context) this.refresh(cx);
+    if (isWindowAwake() && (this.wasWindowAwake === false || this.dirtyWhileHidden)) {
+      this.wasWindowAwake = true;
+      this.dirtyWhileHidden = false;
+      this.discoverProjectRepos(cx);
+      this.refresh(cx);
+    } else {
+      this.discoverProjectRepos(cx);
+      if (key() !== this.context) this.refresh(cx);
+    }
 
     const t = theme();
     const allFiles = [...this.staged, ...this.unstaged];
@@ -3190,8 +3554,59 @@ fi
             this.renderNotice(
               ICON.branch,
               tr("sc.not_git"),
-              "Focus a folder inside a git repository.",
-              t
+              location().cwd
+                ? "Initialize a git repository or publish directly to GitHub."
+                : "Focus a folder inside a git repository.",
+              t,
+              false,
+              location().cwd
+                ? [
+                    div()
+                      .id("sc-init-repo-btn")
+                      .h(26)
+                      .px(12)
+                      .flex()
+                      .items_center()
+                      .justify_center()
+                      .rounded(5)
+                      .cursor_pointer()
+                      .bg(t.hover)
+                      .border_1()
+                      .border_color(t.border)
+                      .hover((s) => s.bg(t.selected))
+                      .text_size(11.5)
+                      .font_weight(500)
+                      .text_color(t.foreground)
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.initRepository(cx);
+                      })
+                      .child(tr("sc.init_repo")),
+                    h_flex()
+                      .id("sc-empty-publish-btn")
+                      .h(26)
+                      .px(12)
+                      .gap(5)
+                      .items_center()
+                      .justify_center()
+                      .rounded(5)
+                      .cursor_pointer()
+                      .bg(t.accent)
+                      .hover((s) => s.opacity(0.9))
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.openPublishPanel(cx);
+                      })
+                      .child(svg(ICON.cloud).size(12).text_color(t.background))
+                      .child(
+                        div()
+                          .text_size(11.5)
+                          .font_weight(600)
+                          .text_color(t.background)
+                          .child(tr("sc.publish_github"))
+                      ),
+                  ]
+                : []
             ),
           ]
         : this.error
@@ -3348,10 +3763,17 @@ fi
           return;
         }
         if (e.key !== "escape") return;
-        if (this.showCommitMenu || this.asking || this.branchFromCommit) {
+        if (
+          this.showCommitMenu ||
+          this.asking ||
+          this.branchFromCommit ||
+          this.showPublish
+        ) {
           this.showCommitMenu = false;
           this.asking = null;
           this.branchFromCommit = null;
+          this.showPublish = false;
+          this.publishError = null;
           cx.stop_propagation();
           cx.notify();
           return;
@@ -3400,6 +3822,7 @@ fi
       })
       .child(this.renderHeader(t))
       .when(Boolean(this.renderRepoBar(t)), (el) => el.child(this.renderRepoBar(t)))
+      .when(Boolean(this.showPublish), (el) => el.child(this.renderPublishPanel(t)))
       .child(this.renderComposer(t, canCommit, activeModeObj))
       .child(
         v_flex()

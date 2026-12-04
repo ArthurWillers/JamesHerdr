@@ -261,7 +261,8 @@ export class Spaces {
   }
 
   addFallbacks(due, now, used) {
-    if (!window().active) return;
+    const w = window();
+    if (w && (w.visible === false || w.active === false)) return;
     const every = duration(this.settings.git.retry_after, GIT_FALLBACK_MS);
     for (const key of used) {
       const watched = this.git[key] || this.unsure.has(key);
