@@ -22,6 +22,7 @@ import {
 } from "herdr";
 import { Spaces } from "./spaces.js";
 import { Agents } from "./agents.js";
+import { Conversations } from "./conversations.js";
 import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
 
@@ -31,7 +32,7 @@ function notify(opts) {
   setShared("better-alerts.queue", [...(Array.isArray(q) ? q : []), opts]);
 }
 
-const TABS = ["spaces", "agents"];
+const TABS = ["spaces", "agents", "chats"];
 
 function shQuote(str) {
   return `'${String(str ?? "").replace(/'/g, `'\\''`)}'`;
@@ -207,6 +208,8 @@ export class Lists {
     this.spaces.init(props, cx);
     this.agents = new Agents();
     this.agents.init(props, cx);
+    this.conversations = new Conversations();
+    this.conversations.init(props, cx);
     this.runningRoutines = new Set();
     const saved = localStorage.getItem("lists.tab");
     this.tab = TABS.includes(saved) ? saved : "spaces";
@@ -947,7 +950,7 @@ export class Lists {
       );
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const collapsed = this.spaces.collapsed();
     const root = v_flex()
@@ -973,8 +976,10 @@ export class Lists {
         .child(v_flex().flex_1().min_h(0).child(this.agents.render()));
 
     const view = this.agents.readView();
+    this.conversations.syncIfDirty(cx);
     root.child(this.cockpitDock(t)).child(this.tabBar(t, view));
-    if (this.tab !== "spaces") return root.child(this.agents.render({ view, heading: false }));
+    if (this.tab === "agents") return root.child(this.agents.render({ view, heading: false }));
+    if (this.tab === "chats") return root.child(this.conversations.render(cx));
 
     const nested = { ...view, sort: { id: "grouped" }, byPriority: false, nested: true };
     const order = [];
@@ -1042,9 +1047,16 @@ export class Lists {
         h_flex()
           .flex_1()
           .gap(2)
-          .child(tab("spaces", "Spaces", null))
-          .child(tab("agents", "Agents", view.count)),
+          .child(tab("spaces", "Projects", null))
+          .child(tab("agents", "Agents", view.count))
+          .child(tab("chats", "Chats", this.conversations.count() || null)),
       )
-      .child(this.tab === "spaces" ? this.spaces.headerButtons() : this.agents.sortMenu());
+      .child(
+        this.tab === "spaces"
+          ? this.spaces.headerButtons()
+          : this.tab === "chats"
+            ? this.conversations.headerButtons()
+            : this.agents.sortMenu(),
+      );
   }
 }

@@ -74,6 +74,16 @@ If [akitaonrails/ai-memory](https://aimemory.sh/install/) is installed:
 - `jh todo done <id-or-text>` — mark a to-do completed
 - `jh todo rm <id-or-text>` — remove a to-do
 Full To-do CLI guide: `~/.local/share/james-herdr/AGENT_GUIDE.md`.
+
+## 6. Harness Adapter Layer (`jh harness`)
+Normalized, harness-agnostic inspection & control (Antigravity `agy` first, extensible to Claude/Codex/OpenCode):
+- `jh --agent harness list` — installed harnesses & capabilities matrix
+- `jh --agent harness models [--harness H] [--refresh]` — available models (cached)
+- `jh --agent harness conversations <list|get|update|delete|resume-cmd>` — conversation history, search, annotations, and 1-click resume spec
+- `jh --agent harness artifacts <list|read> <conv-id> [rel-path]` — plans, walkthroughs, markdown, mermaid, and image artifacts
+- `jh --agent harness subagents <conv-id>` / `files <conv-id>` / `status` — live subagents, workflows, schedules, edited files, and session status
+- `jh --agent harness customizations [--cwd DIR]` — unified plugins, skills, rules, and MCP servers snapshot
+- `jh --agent harness policy <get|set <key> <value>>` — security, sandbox, permission preset, and default model settings
 EOF
 
 ln -sf "$DATA_DIR/HERDR_AGENT.md" "$DATA_DIR/AGENTS.md"

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"james-herdr/internal/harness"
 )
 
 const globalKey = "__global__"
@@ -1573,9 +1575,17 @@ Full workspace CLI guide: `+"`~/.local/share/james-herdr/HERDR_AGENT.md`"+`. Whe
 %s`, startMark, binPath, endMark)
 
 	re := regexp.MustCompile(`(?s)<!-- james-todo:start -->.*?<!-- james-todo:end -->\n?`)
-	_ = os.MkdirAll(filepath.Join(homeDir(), ".agents"), 0o755)
+	// Remove legacy block from ~/.agents/AGENTS.md so it isn't duplicated alongside ~/.gemini/GEMINI.md
+	sharedAgentsMD := filepath.Join(homeDir(), ".agents", "AGENTS.md")
+	if raw, err := os.ReadFile(sharedAgentsMD); err == nil {
+		cleaned := strings.TrimSpace(re.ReplaceAllString(string(raw), ""))
+		if cleaned == "" {
+			_ = os.Remove(sharedAgentsMD)
+		} else {
+			_ = writeAtomic(sharedAgentsMD, []byte(cleaned+"\n"))
+		}
+	}
 	targets := []string{
-		filepath.Join(homeDir(), ".agents", "AGENTS.md"),
 		filepath.Join(homeDir(), ".claude", "CLAUDE.md"),
 		filepath.Join(homeDir(), ".gemini", "GEMINI.md"),
 		filepath.Join(homeDir(), ".codex", "AGENTS.md"),
@@ -2415,6 +2425,17 @@ func runContext(args []string) int {
 	noteBucket := resolveNoteBucket(false, spaceArg, projArg)
 	mem := detectAiMemory()
 
+	reg := newHarnessRegistry()
+	var harnessSnap map[string]any
+	if defID := reg.ResolveDefaultID(); defID != "" {
+		harnessSnap = map[string]any{"default": defID}
+		if ad, err := reg.Get(defID); err == nil {
+			if st, err := ad.GetStatus(harness.StatusFilter{Folders: dirs}); err == nil && st != nil && st.ConversationID != "" {
+				harnessSnap["activeSession"] = st
+			}
+		}
+	}
+
 	payload := map[string]any{
 		"space":   curSpace,
 		"project": curProj,
@@ -2431,6 +2452,7 @@ func runContext(args []string) int {
 		},
 		"agents":   st.Agents,
 		"aiMemory": mem,
+		"harness":  harnessSnap,
 	}
 	if agentMode {
 		return outOK(payload, "")
@@ -2658,6 +2680,7 @@ Usage:
   james-herdr [--agent] memory <status|run|search|...>   (optional akitaonrails/ai-memory integration)
   james-herdr [--agent] config <get [key] | set <key> <value>>
   james-herdr [--agent] todo <list|add|done|reopen|note|rm>
+  james-herdr [--agent] harness <list|models|launch-cmd|conversations|artifacts|subagents|files|status|customizations|plugins|skills|rules|mcp|policy>
   james-herdr git-scan [--auto-scan] [--primary DIR] [DIRS...]
   james-herdr guide`)
 }
@@ -2708,6 +2731,8 @@ func main() {
 		os.Exit(runConfig(rest))
 	case "todo":
 		os.Exit(runTodo(rest))
+	case "harness":
+		os.Exit(runHarness(rest))
 	case "git-scan":
 		os.Exit(runGitScan(rest))
 	case "setup-rules":

@@ -3,8 +3,10 @@
 // Needs You spotlight, Projects Hub, Cross-Project Open To-dos, Apps quick-nav, Routines, and General Notes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Editor, EditorState } from "gpui-base";
-import { spaces, agents, run, openOverlay, theme, settings, shared, setShared, home } from "herdr";
+import { spaces, agents, panes, run, exec, openOverlay, theme, settings, shared, setShared, home, checking, notify as appNotify } from "herdr";
 import { tr, currentLang } from "./i18n.js";
+
+const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
 
 const ICON = {
   check: "mods/james-chrome/check.svg",
@@ -18,7 +20,120 @@ const ICON = {
   sliders: "mods/source-control/icons/sliders.svg",
   sparkles: "mods/source-control/icons/sparkles.svg",
   folder: "mods/james-chrome/folder.svg",
+  pin: "mods/james-chrome/pin.svg",
+  pinOff: "mods/james-chrome/pin-off.svg",
+  archive: "mods/james-chrome/archive.svg",
+  x: "mods/james-chrome/x.svg",
+  refresh: "mods/source-control/icons/refresh.svg",
+  search: "mods/james-chrome/search.svg",
+  file: "mods/james-chrome/file-text.svg",
 };
+
+function dashNotify(opts) {
+  appNotify(opts);
+  const q = shared("better-alerts.queue");
+  setShared("better-alerts.queue", [...(Array.isArray(q) ? q : []), opts]);
+}
+
+function normPath(p) {
+  if (!p) return "";
+  const h = home();
+  let s = String(p).trim();
+  if (s === "~") s = h;
+  else if (s.startsWith("~/")) s = h + s.slice(1);
+  return s.length > 1 ? s.replace(/\/+$/, "") : s;
+}
+
+function relTime(iso) {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const m = Math.floor(Math.max(0, Date.now() - ts) / 60000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const d = Math.floor(h / 24);
+  return d < 30 ? `${d}d` : `${Math.floor(d / 30)}mo`;
+}
+
+function findProjectForDir(targetDir) {
+  if (!targetDir) return null;
+  const h = normPath(home());
+  const projects = shared("james.projects.v2")?.projects ?? [];
+  for (const proj of projects) {
+    for (const f of proj.folders ?? []) {
+      const nf = normPath(f.path);
+      if (!nf) continue;
+      if (nf === h) {
+        if (targetDir === nf) return proj;
+      } else if (targetDir === nf || targetDir.startsWith(`${nf}/`)) {
+        return proj;
+      }
+    }
+  }
+  return null;
+}
+
+function findOpenTabForConversation(conv) {
+  const allSpaces = spaces();
+  const allPanes = panes();
+  const tracked = (shared("james.openConversations") ?? {})[conv.id];
+  const expectedTitle = (conv.title || "").slice(0, 40).trim().toLowerCase();
+  const wsSet = new Set((conv.workspaces ?? []).map(normPath).filter(Boolean));
+  const h = (conv.harness || "").toLowerCase();
+
+  if (tracked?.tabName) {
+    for (const sp of allSpaces) {
+      if (tracked.spaceId && sp.id !== tracked.spaceId) continue;
+      const tab = (sp.tabs ?? []).find((t) => !t.settled && t.name === tracked.tabName);
+      if (tab) return { spaceId: sp.id, tabId: tab.id };
+    }
+  }
+  if (expectedTitle) {
+    for (const sp of allSpaces) {
+      const tab = (sp.tabs ?? []).find(
+        (t) => !t.settled && (t.name || "").trim().toLowerCase() === expectedTitle,
+      );
+      if (tab) return { spaceId: sp.id, tabId: tab.id };
+    }
+  }
+  if ((conv.open || conv.status === "running") && wsSet.size > 0) {
+    for (const p of allPanes) {
+      if (!p.program?.agent) continue;
+      const pName = (p.program.name || "").toLowerCase();
+      const pKey = (p.program.key || "").toLowerCase();
+      const harnessMatch =
+        !h ||
+        pKey === h ||
+        pName.includes(h) ||
+        (h === "antigravity" && (pKey === "agy" || pName.includes("antigravity")));
+      if (!harnessMatch) continue;
+      const sp = allSpaces.find((s) => (s.tabs ?? []).some((t) => t.id === p.tab && !t.settled));
+      if (!sp) continue;
+      const paneCwd = normPath(p.cwd || sp.folder || "");
+      if (paneCwd && wsSet.has(paneCwd)) {
+        return { spaceId: sp.id, tabId: p.tab, terminal: p.terminal };
+      }
+    }
+  }
+  return null;
+}
+
+async function runJHRaw(args) {
+  const res = await exec(JH_BIN(), ["--agent", ...args]).catch(() => null);
+  if (!res || !res.stdout) return { ok: false, error: { message: "CLI execution failed" } };
+  try {
+    return JSON.parse(res.stdout);
+  } catch {
+    return { ok: false, error: { message: res.stderr || "Invalid CLI output" } };
+  }
+}
+
+async function runJH(args) {
+  const parsed = await runJHRaw(args);
+  return parsed?.ok ? parsed.data : null;
+}
 
 const GLOBAL_KEY = "__global__";
 const PRIO_ORDER = { high: 0, medium: 1, low: 2 };
@@ -59,10 +174,32 @@ function prioColor(priority) {
 }
 
 export default class JamesDashboard extends View {
-  init() {
+  init(_props, cx) {
     this.todoInput = InputState.new({ placeholder: tr("todos.placeholder") });
-    this.todoInput.on("submit", (_ev, cx) => this.addGeneralTodo(cx));
+    this.todoInput.on("submit", (_ev, icx) => this.addGeneralTodo(icx));
     this.newTodoPriority = "medium";
+
+    this.conversations = Array.isArray(shared("james.conversations.cache")) ? shared("james.conversations.cache") : [];
+    this.convFilter = "all"; // "all" | "pinned" | "archived"
+    this.convQuery = "";
+    this.convLoading = false;
+    this.convSearchSeq = 0;
+    this.lastConvLiveSig = "";
+    this.convLiveTimerSet = false;
+    this.convSearchInput = InputState.new({ placeholder: "Filter conversations..." });
+    this.convSearchInput.on("change", (_ev, icx) => {
+      this.convQuery = (this.convSearchInput.value() ?? "").trim();
+      const seq = ++this.convSearchSeq;
+      icx.timer.after(220, (timerCx) => {
+        if (this.convSearchSeq !== seq) return;
+        this.refreshConversations(timerCx);
+      });
+    });
+
+    if (!checking()) {
+      this.refreshConversations(cx);
+      cx.timer.every(5000, (timerCx) => this.refreshConversations(timerCx, true));
+    }
 
     const t = theme();
     const notesData = shared("james-notes.data") ?? {};
@@ -120,6 +257,161 @@ export default class JamesDashboard extends View {
     setShared("james-todos.data", { ...all, [GLOBAL_KEY]: list });
     this.todoInput.set_value("");
     cx.notify();
+  }
+
+  refreshConversations(cx, silent = false) {
+    if (this.convLoading && silent) return;
+    if (!silent) {
+      this.convLoading = true;
+      cx.notify();
+    }
+    const args = ["harness", "conversations", "list", "--limit", "12"];
+    if (this.convFilter === "archived") args.push("--include-archived");
+    if (this.convQuery) args.push("--query", this.convQuery);
+    cx.spawn(async (spawnCx) => {
+      const data = await runJH(args);
+      this.convLoading = false;
+      if (data && Array.isArray(data.conversations)) {
+        this.conversations = data.conversations;
+        if (this.convFilter === "all" && !this.convQuery) {
+          setShared("james.conversations.cache", data.conversations);
+        }
+      }
+      spawnCx.notify();
+    });
+  }
+
+  resumeConversation(conv, cx) {
+    const existing = findOpenTabForConversation(conv);
+    if (existing) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("space.select", { id: existing.spaceId });
+      run("tab.select", { id: existing.tabId });
+      if (existing.terminal) {
+        run("pane.focus", { terminal: existing.terminal });
+      }
+      setShared("james.activeConversation", {
+        id: conv.id,
+        harness: conv.harness,
+        title: conv.title,
+        at: Date.now(),
+      });
+      return;
+    }
+
+    cx.spawn(async (spawnCx) => {
+      const spec = await runJH([
+        "harness",
+        "conversations",
+        "resume-cmd",
+        conv.id,
+        "--harness",
+        conv.harness || "antigravity",
+      ]);
+      if (!spec || !Array.isArray(spec.argv) || spec.argv.length === 0) {
+        dashNotify({ title: "Resume failed", body: `Could not resume ${conv.title}` });
+        return;
+      }
+      const targetDir = normPath(spec.cwd || conv.workspaces?.[0] || "");
+      const allSpaces = spaces();
+      const matchedProj = findProjectForDir(targetDir);
+      const projSpaceSet = new Set(matchedProj?.spaceIds ?? []);
+      const targetSpace =
+        (targetDir && allSpaces.find((s) => normPath(s.folder) === targetDir)) ||
+        (matchedProj && allSpaces.find((s) => projSpaceSet.has(s.id))) ||
+        (!targetDir ? allSpaces.find((s) => s.active) || allSpaces[0] : null);
+      run("layout.select", { stack: "center-stage", child: "work" });
+      const tabName = (conv.title || "Resumed Chat").slice(0, 40);
+      const wsName = targetDir === normPath(home()) ? "~" : targetDir.split("/").filter(Boolean).pop() || "Chat";
+      if (targetSpace) {
+        run("space.select", { id: targetSpace.id });
+        const argv =
+          targetDir && normPath(targetSpace.folder) !== targetDir
+            ? ["sh", "-c", 'cd "$1" && shift && exec "$@"', "_", targetDir, ...spec.argv]
+            : spec.argv;
+        run("tab.new", {
+          space: targetSpace.id,
+          name: tabName,
+          argv,
+        });
+        const openMap = shared("james.openConversations") ?? {};
+        setShared("james.openConversations", {
+          ...openMap,
+          [conv.id]: { spaceId: targetSpace.id, tabName, cwd: targetDir, at: Date.now() },
+        });
+      } else if (matchedProj) {
+        setShared("james.projectLaunchReq", {
+          projectId: matchedProj.id,
+          folder: targetDir,
+          spaceName: wsName || matchedProj.name,
+          mode: "agent",
+          argv: spec.argv,
+          agentName: tabName,
+          useAutoPrompt: false,
+          at: Date.now(),
+        });
+        const openMap = shared("james.openConversations") ?? {};
+        setShared("james.openConversations", {
+          ...openMap,
+          [conv.id]: { spaceId: null, tabName, cwd: targetDir, at: Date.now() },
+        });
+      } else if (targetDir) {
+        run("space.new", {
+          folder: targetDir,
+          name: wsName,
+          tab: tabName,
+          argv: spec.argv,
+        });
+        const openMap = shared("james.openConversations") ?? {};
+        setShared("james.openConversations", {
+          ...openMap,
+          [conv.id]: { spaceId: null, tabName, cwd: targetDir, at: Date.now() },
+        });
+      }
+      setShared("james.activeConversation", {
+        id: conv.id,
+        harness: conv.harness,
+        title: conv.title,
+        at: Date.now(),
+      });
+      spawnCx.notify();
+      spawnCx.timer.after(900, (tCx) => this.refreshConversations(tCx, true));
+    });
+  }
+
+  updateConversation(conv, flags, cx) {
+    cx.spawn(async (spawnCx) => {
+      await runJH([
+        "harness",
+        "conversations",
+        "update",
+        conv.id,
+        "--harness",
+        conv.harness || "antigravity",
+        ...flags,
+      ]);
+      this.refreshConversations(spawnCx, true);
+    });
+  }
+
+  deleteConversation(conv, cx) {
+    cx.spawn(async (spawnCx) => {
+      const res = await runJHRaw([
+        "harness",
+        "conversations",
+        "delete",
+        conv.id,
+        "--harness",
+        conv.harness || "antigravity",
+      ]);
+      if (!res?.ok) {
+        dashNotify({
+          title: "Cannot delete conversation",
+          body: res?.error?.message || "Close the active session first.",
+        });
+      }
+      this.refreshConversations(spawnCx, true);
+    });
   }
 
   cycleTodoPriority(bucket, id, cx) {
@@ -187,8 +479,19 @@ export default class JamesDashboard extends View {
     cx.notify();
   }
 
-  render() {
+  render(cx) {
     const t = theme();
+    if (!checking()) {
+      const sig = `${panes().length}|${agents().map((a) => `${a.address}:${a.status}`).join(",")}`;
+      if (sig !== this.lastConvLiveSig && !this.convLiveTimerSet) {
+        this.lastConvLiveSig = sig;
+        this.convLiveTimerSet = true;
+        cx.timer.after(650, (timerCx) => {
+          this.convLiveTimerSet = false;
+          this.refreshConversations(timerCx, true);
+        });
+      }
+    }
     const allSpaces = spaces();
     const allAgents = agents();
     const projects = Array.isArray(shared("james.projects.v2")?.projects)
@@ -771,6 +1074,274 @@ export default class JamesDashboard extends View {
                                     )
                                 );
                             })
+                          )
+                      )
+                  )
+                  // Recent Conversations Card (Harness-Agnostic 1-Click Resume)
+                  .child(
+                    v_flex()
+                      .w_full()
+                      .rounded(10)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.background)
+                      .child(
+                        cardHeader("RECENT CONVERSATIONS", "Refresh", (icx) =>
+                          this.refreshConversations(icx)
+                        )
+                      )
+                      .child(
+                        v_flex()
+                          .p(10)
+                          .gap(8)
+                          .child(
+                            h_flex()
+                              .gap(6)
+                              .items_center()
+                              .child(
+                                Input.new(this.convSearchInput)
+                                  .flex_1()
+                                  .h(28)
+                                  .px(10)
+                                  .rounded(6)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .bg(t.raised)
+                                  .text_size(12)
+                              )
+                              .children(
+                                [
+                                  { id: "all", label: "All" },
+                                  { id: "pinned", label: "Pinned" },
+                                  { id: "archived", label: "Archived" },
+                                ].map((f) => {
+                                  const active = this.convFilter === f.id;
+                                  return div()
+                                    .id(`dash-conv-filter-${f.id}`)
+                                    .px(8)
+                                    .py(4)
+                                    .rounded(5)
+                                    .cursor_pointer()
+                                    .text_size(11)
+                                    .font_weight(active ? 600 : 500)
+                                    .text_color(active ? t.foreground : t.dim)
+                                    .when(active, (el) => el.bg(t.selected))
+                                    .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+                                    .on_mouse_down("left", (_ev, icx) => {
+                                      icx.stop_propagation();
+                                      this.convFilter = f.id;
+                                      this.refreshConversations(icx);
+                                    })
+                                    .child(f.label);
+                                })
+                              )
+                          )
+                          .children(
+                            (() => {
+                              const list = (this.conversations ?? []).filter((c) => {
+                                if (this.convFilter === "pinned") return Boolean(c.pinned);
+                                if (this.convFilter === "archived") return Boolean(c.archived);
+                                return !c.archived;
+                              });
+                              if (this.convLoading && list.length === 0) {
+                                return [
+                                  div()
+                                    .p(8)
+                                    .text_size(12)
+                                    .text_color(t.dim)
+                                    .child("Loading conversations..."),
+                                ];
+                              }
+                              if (list.length === 0) {
+                                return [
+                                  div()
+                                    .p(8)
+                                    .text_size(12)
+                                    .text_color(t.dim)
+                                    .child("No conversations match this filter."),
+                                ];
+                              }
+                              return list.slice(0, 8).map((c) => {
+                                const ws = c.workspaces?.[0]
+                                  ? c.workspaces[0].split("/").filter(Boolean).pop()
+                                  : "";
+                                const dotColor =
+                                  c.status === "running"
+                                    ? t.working
+                                    : c.status === "error"
+                                      ? t.blocked
+                                      : c.open
+                                        ? (t.done ?? t.accent)
+                                        : t.dim;
+                                const hLabel = c.harness === "antigravity" ? "agy" : c.harness || "agent";
+                                const meta = [
+                                  hLabel,
+                                  ws,
+                                  c.stepCount ? `${c.stepCount} steps` : "",
+                                  relTime(c.updatedAt),
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ");
+                                return h_flex()
+                                  .id(`dash-conv-${c.id}`)
+                                  .px(10)
+                                  .py(8)
+                                  .gap(10)
+                                  .rounded(8)
+                                  .items_center()
+                                  .bg(t.raised)
+                                  .border_1()
+                                  .border_color(c.pinned ? t.accent : t.border)
+                                  .hover((s) => s.bg(t.hover))
+                                  .child(div().size(7).rounded(4).flex_none().bg(dotColor))
+                                  .child(
+                                    v_flex()
+                                      .flex_1()
+                                      .min_w(0)
+                                      .gap(2)
+                                      .child(
+                                        h_flex()
+                                          .gap(6)
+                                          .items_center()
+                                          .child(
+                                            div()
+                                              .flex_1()
+                                              .min_w(0)
+                                              .text_size(12.2)
+                                              .font_weight(c.pinned ? 600 : 500)
+                                              .text_color(t.foreground)
+                                              .truncate()
+                                              .child(c.title || "(untitled)")
+                                          )
+                                          .when(Boolean(c.hasArtifacts), (el) =>
+                                            el.child(
+                                              h_flex()
+                                                .px(5)
+                                                .py(1)
+                                                .gap(3)
+                                                .rounded(4)
+                                                .bg(t.selected)
+                                                .items_center()
+                                                .flex_none()
+                                                .cursor_pointer()
+                                                .tooltip(`${c.artifactCount} artifact${c.artifactCount === 1 ? "" : "s"} — click to open Artifacts panel`)
+                                                .on_mouse_down("left", (_e, icx) => {
+                                                  icx.stop_propagation();
+                                                  setShared("james.artifacts.target", {
+                                                    conversationId: c.id,
+                                                    harness: c.harness || "antigravity",
+                                                    title: c.title || "",
+                                                    at: Date.now(),
+                                                  });
+                                                  run("layout.select", { stack: "center-stage", child: "work" });
+                                                  run("layout.select", { stack: "panel-body", child: "artifacts" });
+                                                  run("layout.show", { id: "panel" });
+                                                })
+                                                .child(svg(ICON.file).size(10).text_color(t.accent))
+                                                .child(
+                                                  div()
+                                                    .text_size(10)
+                                                    .text_color(t.accent)
+                                                    .child(`${c.artifactCount}`)
+                                                )
+                                            )
+                                          )
+                                      )
+                                      .child(
+                                        div()
+                                          .text_size(10.8)
+                                          .text_color(t.dim)
+                                          .truncate()
+                                          .child(meta)
+                                      )
+                                  )
+                                  .child(
+                                    h_flex()
+                                      .gap(4)
+                                      .flex_none()
+                                      .items_center()
+                                      .child(
+                                        div()
+                                          .id(`dash-conv-pin-${c.id}`)
+                                          .size(24)
+                                          .flex()
+                                          .items_center()
+                                          .justify_center()
+                                          .rounded(5)
+                                          .cursor_pointer()
+                                          .text_color(c.pinned ? t.accent : t.dim)
+                                          .tooltip(c.pinned ? "Unpin" : "Pin")
+                                          .hover((s) => s.bg(t.background).text_color(t.foreground))
+                                          .on_mouse_down("left", (_ev, icx) => {
+                                            icx.stop_propagation();
+                                            this.updateConversation(c, [c.pinned ? "--unpin" : "--pin"], icx);
+                                          })
+                                          .child(svg(c.pinned ? ICON.pinOff : ICON.pin).size(12))
+                                      )
+                                      .child(
+                                        div()
+                                          .id(`dash-conv-arc-${c.id}`)
+                                          .size(24)
+                                          .flex()
+                                          .items_center()
+                                          .justify_center()
+                                          .rounded(5)
+                                          .cursor_pointer()
+                                          .text_color(t.dim)
+                                          .tooltip(c.archived ? "Unarchive" : "Archive")
+                                          .hover((s) => s.bg(t.background).text_color(t.foreground))
+                                          .on_mouse_down("left", (_ev, icx) => {
+                                            icx.stop_propagation();
+                                            this.updateConversation(
+                                              c,
+                                              [c.archived ? "--unarchive" : "--archive"],
+                                              icx
+                                            );
+                                          })
+                                          .child(svg(ICON.archive).size(12))
+                                      )
+                                      .child(
+                                        div()
+                                          .id(`dash-conv-del-${c.id}`)
+                                          .size(24)
+                                          .flex()
+                                          .items_center()
+                                          .justify_center()
+                                          .rounded(5)
+                                          .cursor_pointer()
+                                          .text_color(t.dim)
+                                          .tooltip("Delete")
+                                          .hover((s) => s.bg(t.background).text_color("#f14c4c"))
+                                          .on_mouse_down("left", (_ev, icx) => {
+                                            icx.stop_propagation();
+                                            this.deleteConversation(c, icx);
+                                          })
+                                          .child(svg(ICON.x).size(12))
+                                      )
+                                      .child(
+                                        h_flex()
+                                          .id(`dash-conv-resume-${c.id}`)
+                                          .h(26)
+                                          .px(9)
+                                          .rounded(6)
+                                          .items_center()
+                                          .cursor_pointer()
+                                          .border_1()
+                                          .border_color(t.accent)
+                                          .bg(t.selected)
+                                          .text_size(11)
+                                          .font_weight(600)
+                                          .text_color(t.foreground)
+                                          .hover((s) => s.bg(t.hover))
+                                          .on_mouse_down("left", (_ev, icx) => {
+                                            icx.stop_propagation();
+                                            this.resumeConversation(c, icx);
+                                          })
+                                          .child(c.open ? "Focus" : "Resume")
+                                      )
+                                  );
+                              });
+                            })()
                           )
                       )
                   )

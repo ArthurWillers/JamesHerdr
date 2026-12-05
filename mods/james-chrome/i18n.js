@@ -44,6 +44,7 @@ const EN = {
   "act.todos": "To-do",
   "act.runbook": "Runbook",
   "act.notes": "Notes",
+  "act.artifacts": "Artifacts",
   "todos.title": "To-do",
   "todos.space": "Space",
   "todos.general": "General",

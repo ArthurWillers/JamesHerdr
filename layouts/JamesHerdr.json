@@ -200,6 +200,13 @@
                           "content": {
                             "mod": "james-notes"
                           }
+                        },
+                        {
+                          "id": "artifacts",
+                          "type": "block",
+                          "content": {
+                            "mod": "james-artifacts"
+                          }
                         }
                       ],
                       "active": "files"
