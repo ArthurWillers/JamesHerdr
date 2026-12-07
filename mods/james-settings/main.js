@@ -292,7 +292,49 @@ export default class JamesSettings extends View {
 
     this.sidebarCfg = { combined: true, pull_request_status: true, agent_name: "tab" };
     this.filesCfg = { gutter: true, markdown: "preview", refresh: { tree: "10s", file: "2s" } };
-    this.alertsCfg = { blocked: true, done: true };
+    this.alertsCfg = { blocked: true, done: true, harness: true };
+
+    this.policyHarnesses = [];
+    this.policyHarnessId = "";
+    this.policyData = null;
+    this.policyLoading = false;
+    this.policyError = "";
+    this.policyAllowInput = InputState.new({
+      placeholder: "Add allow rule (e.g. read_url(docs.example.com))...",
+    });
+    this.policyAllowInput.on("submit", (_ev, cx) => {
+      const val = this.policyAllowInput.value().trim();
+      if (val) {
+        this.policyAllowInput.set_value("");
+        this.updateHarnessPolicy("allowAdd", val, cx);
+      }
+    });
+    this.policyDenyInput = InputState.new({
+      placeholder: "Add deny rule (e.g. run_command(rm -rf *))...",
+    });
+    this.policyDenyInput.on("submit", (_ev, cx) => {
+      const val = this.policyDenyInput.value().trim();
+      if (val) {
+        this.policyDenyInput.set_value("");
+        this.updateHarnessPolicy("denyAdd", val, cx);
+      }
+    });
+
+    this.customTab = "plugins";
+    this.customHarnessId = "";
+    this.customData = null;
+    this.customLoading = false;
+    this.customError = "";
+    this.customInspectPath = "";
+    this.customInspectText = "";
+    this.customSearch = "";
+    this.customSearchInput = InputState.new({
+      placeholder: "Filter by name, scope, or path...",
+    });
+    this.customSearchInput.on("change", (_ev, cx) => {
+      this.customSearch = this.customSearchInput.value().trim().toLowerCase();
+      cx.notify();
+    });
 
     this.autoPrompt = shared("james.autoPrompt") !== false;
     this.useAiMemory = shared("james.useAiMemory") === true;
@@ -649,12 +691,226 @@ export default class JamesSettings extends View {
           this.alertsCfg = {
             blocked: a.blocked !== false,
             done: a.done !== false,
+            harness: a.harness !== false,
           };
         }
         spawnCx.notify();
       } catch {
         // ignore
       }
+    });
+    this.loadHarnessPolicies(cx);
+    this.loadCustomizations(cx);
+  }
+
+  loadCustomizations(cx, targetHarness = "") {
+    if (checking()) return;
+    this.customLoading = true;
+    this.customError = "";
+    cx.notify();
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    const activeSpace = spaces().find((s) => s.active);
+    const cwd = liveSpaceFolder(activeSpace) || "";
+    cx.spawn(async (spawnCx) => {
+      try {
+        if (!targetHarness && this.policyHarnesses.length === 0) {
+          const listRes = await exec(jhBin, ["--agent", "harness", "list"]).catch(() => null);
+          if (listRes?.code === 0 && listRes.stdout) {
+            const parsed = JSON.parse(listRes.stdout);
+            const items = Array.isArray(parsed?.data?.harnesses) ? parsed.data.harnesses : [];
+            this.policyHarnesses = items.filter((h) => h.installed);
+          }
+        }
+        const hid = targetHarness || this.customHarnessId || this.policyHarnessId || this.policyHarnesses[0]?.id || "";
+        if (hid) this.customHarnessId = hid;
+        const args = ["--agent", "harness", "customizations"];
+        if (hid) args.push("--harness", hid);
+        if (cwd) args.push("--cwd", cwd);
+        const res = await exec(jhBin, args).catch(() => null);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.customData = parsed.data;
+            if (!this.customHarnessId && parsed.data.harness) {
+              this.customHarnessId = parsed.data.harness;
+            }
+            this.customError = "";
+          } else {
+            this.customData = null;
+            this.customError = parsed?.error?.message || "Customizations not supported by this harness.";
+          }
+        } else {
+          let errMsg = "Customizations not supported by this harness.";
+          try {
+            const p = JSON.parse(res?.stdout || "{}");
+            if (p?.error?.message) errMsg = p.error.message;
+          } catch {}
+          this.customData = null;
+          this.customError = errMsg;
+        }
+      } catch (e) {
+        this.customData = null;
+        this.customError = String(e);
+      }
+      this.customLoading = false;
+      spawnCx.notify();
+    });
+  }
+
+  toggleCustomizationItem(kind, name, enable, cx) {
+    const hid = this.customHarnessId || this.customData?.harness || "";
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    const sub = kind === "plugin" ? "plugins" : "mcp";
+    const action = enable ? "enable" : "disable";
+    const args = ["--agent", "harness", sub, action, name];
+    if (hid) args.push("--harness", hid);
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, args);
+        if (res?.code === 0) {
+          notify({
+            title: `${kind === "plugin" ? "Plugin" : "MCP Server"} ${action}d`,
+            body: name,
+            level: "success",
+          });
+          this.loadCustomizations(spawnCx, hid);
+          return;
+        }
+        let msg = res?.stderr || `Failed to ${action} ${name}`;
+        try {
+          const p = JSON.parse(res?.stdout || "{}");
+          if (p?.error?.message) msg = p.error.message;
+        } catch {}
+        notify({ title: "Update failed", body: msg, level: "error" });
+      } catch (e) {
+        notify({ title: "Update failed", body: String(e), level: "error" });
+      }
+      spawnCx.notify();
+    });
+  }
+
+  inspectCustomFile(filePath, cx) {
+    if (!filePath) return;
+    if (this.customInspectPath === filePath) {
+      this.customInspectPath = "";
+      this.customInspectText = "";
+      cx.notify();
+      return;
+    }
+    this.customInspectPath = filePath;
+    this.customInspectText = "Loading...";
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      try {
+        let raw = await readTextFile(filePath).catch(() => null);
+        if (raw == null) {
+          raw = await readTextFile(`${filePath}/plugin.json`).catch(() => null);
+        }
+        if (raw == null) {
+          raw = await readTextFile(`${filePath}/README.md`).catch(() => null);
+        }
+        if (raw == null) {
+          this.customInspectText = "(Unable to read file preview)";
+        } else {
+          this.customInspectText = raw.length > 5000 ? `${raw.slice(0, 5000)}\n\n… (truncated)` : raw;
+        }
+      } catch (e) {
+        this.customInspectText = `Error: ${e}`;
+      }
+      spawnCx.notify();
+    });
+  }
+
+  loadHarnessPolicies(cx, targetHarness = "") {
+    if (checking()) return;
+    this.policyLoading = true;
+    this.policyError = "";
+    cx.notify();
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        if (!targetHarness && this.policyHarnesses.length === 0) {
+          const listRes = await exec(jhBin, ["--agent", "harness", "list"]).catch(() => null);
+          if (listRes?.code === 0 && listRes.stdout) {
+            const parsed = JSON.parse(listRes.stdout);
+            const items = Array.isArray(parsed?.data?.harnesses) ? parsed.data.harnesses : [];
+            this.policyHarnesses = items.filter((h) => h.installed);
+            const defId = parsed?.data?.default || "";
+            const firstWithPol = this.policyHarnesses.find((h) => h.capabilities?.policies);
+            this.policyHarnessId =
+              targetHarness ||
+              this.policyHarnessId ||
+              (this.policyHarnesses.find((h) => h.id === defId && h.capabilities?.policies)?.id) ||
+              firstWithPol?.id ||
+              this.policyHarnesses[0]?.id ||
+              "";
+          }
+        } else if (targetHarness) {
+          this.policyHarnessId = targetHarness;
+        }
+        const hid = this.policyHarnessId;
+        if (!hid) {
+          this.policyData = null;
+          this.policyLoading = false;
+          spawnCx.notify();
+          return;
+        }
+        const polRes = await exec(jhBin, ["--agent", "harness", "policy", "get", "--harness", hid]).catch(() => null);
+        if (polRes?.code === 0 && polRes.stdout) {
+          const parsed = JSON.parse(polRes.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.policyData = parsed.data;
+            this.policyError = "";
+          } else {
+            this.policyData = null;
+            this.policyError = parsed?.error?.message || "Policies not supported by this harness.";
+          }
+        } else {
+          let errMsg = "Policies not supported by this harness.";
+          try {
+            const p = JSON.parse(polRes?.stdout || "{}");
+            if (p?.error?.message) errMsg = p.error.message;
+          } catch {}
+          this.policyData = null;
+          this.policyError = errMsg;
+        }
+      } catch (e) {
+        this.policyData = null;
+        this.policyError = String(e);
+      }
+      this.policyLoading = false;
+      spawnCx.notify();
+    });
+  }
+
+  updateHarnessPolicy(key, value, cx) {
+    const hid = this.policyHarnessId;
+    if (!hid) return;
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, ["--agent", "harness", "policy", "set", key, String(value), "--harness", hid]);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.policyData = parsed.data;
+            this.policyError = "";
+            notify({ title: "Policy updated", body: `${hid}: ${key}`, level: "success" });
+            spawnCx.notify();
+            return;
+          }
+        }
+        let msg = res?.stderr || "Failed to update policy";
+        try {
+          const p = JSON.parse(res?.stdout || "{}");
+          if (p?.error?.message) msg = p.error.message;
+        } catch {}
+        this.policyError = msg;
+        notify({ title: "Policy update failed", body: msg, level: "error" });
+      } catch (e) {
+        this.policyError = String(e);
+      }
+      spawnCx.notify();
     });
   }
 
@@ -678,6 +934,219 @@ export default class JamesSettings extends View {
       } catch {
         // ignore
       }
+    });
+    this.loadHarnessPolicies(cx);
+    this.loadCustomizations(cx);
+  }
+
+  loadCustomizations(cx, targetHarness = "") {
+    if (checking()) return;
+    this.customLoading = true;
+    this.customError = "";
+    cx.notify();
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    const activeSpace = spaces().find((s) => s.active);
+    const cwd = liveSpaceFolder(activeSpace) || "";
+    cx.spawn(async (spawnCx) => {
+      try {
+        if (!targetHarness && this.policyHarnesses.length === 0) {
+          const listRes = await exec(jhBin, ["--agent", "harness", "list"]).catch(() => null);
+          if (listRes?.code === 0 && listRes.stdout) {
+            const parsed = JSON.parse(listRes.stdout);
+            const items = Array.isArray(parsed?.data?.harnesses) ? parsed.data.harnesses : [];
+            this.policyHarnesses = items.filter((h) => h.installed);
+          }
+        }
+        const hid = targetHarness || this.customHarnessId || this.policyHarnessId || this.policyHarnesses[0]?.id || "";
+        if (hid) this.customHarnessId = hid;
+        const args = ["--agent", "harness", "customizations"];
+        if (hid) args.push("--harness", hid);
+        if (cwd) args.push("--cwd", cwd);
+        const res = await exec(jhBin, args).catch(() => null);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.customData = parsed.data;
+            if (!this.customHarnessId && parsed.data.harness) {
+              this.customHarnessId = parsed.data.harness;
+            }
+            this.customError = "";
+          } else {
+            this.customData = null;
+            this.customError = parsed?.error?.message || "Customizations not supported by this harness.";
+          }
+        } else {
+          let errMsg = "Customizations not supported by this harness.";
+          try {
+            const p = JSON.parse(res?.stdout || "{}");
+            if (p?.error?.message) errMsg = p.error.message;
+          } catch {}
+          this.customData = null;
+          this.customError = errMsg;
+        }
+      } catch (e) {
+        this.customData = null;
+        this.customError = String(e);
+      }
+      this.customLoading = false;
+      spawnCx.notify();
+    });
+  }
+
+  toggleCustomizationItem(kind, name, enable, cx) {
+    const hid = this.customHarnessId || this.customData?.harness || "";
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    const sub = kind === "plugin" ? "plugins" : "mcp";
+    const action = enable ? "enable" : "disable";
+    const args = ["--agent", "harness", sub, action, name];
+    if (hid) args.push("--harness", hid);
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, args);
+        if (res?.code === 0) {
+          notify({
+            title: `${kind === "plugin" ? "Plugin" : "MCP Server"} ${action}d`,
+            body: name,
+            level: "success",
+          });
+          this.loadCustomizations(spawnCx, hid);
+          return;
+        }
+        let msg = res?.stderr || `Failed to ${action} ${name}`;
+        try {
+          const p = JSON.parse(res?.stdout || "{}");
+          if (p?.error?.message) msg = p.error.message;
+        } catch {}
+        notify({ title: "Update failed", body: msg, level: "error" });
+      } catch (e) {
+        notify({ title: "Update failed", body: String(e), level: "error" });
+      }
+      spawnCx.notify();
+    });
+  }
+
+  inspectCustomFile(filePath, cx) {
+    if (!filePath) return;
+    if (this.customInspectPath === filePath) {
+      this.customInspectPath = "";
+      this.customInspectText = "";
+      cx.notify();
+      return;
+    }
+    this.customInspectPath = filePath;
+    this.customInspectText = "Loading...";
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      try {
+        let raw = await readTextFile(filePath).catch(() => null);
+        if (raw == null) {
+          raw = await readTextFile(`${filePath}/plugin.json`).catch(() => null);
+        }
+        if (raw == null) {
+          raw = await readTextFile(`${filePath}/README.md`).catch(() => null);
+        }
+        if (raw == null) {
+          this.customInspectText = "(Unable to read file preview)";
+        } else {
+          this.customInspectText = raw.length > 5000 ? `${raw.slice(0, 5000)}\n\n… (truncated)` : raw;
+        }
+      } catch (e) {
+        this.customInspectText = `Error: ${e}`;
+      }
+      spawnCx.notify();
+    });
+  }
+
+  loadHarnessPolicies(cx, targetHarness = "") {
+    if (checking()) return;
+    this.policyLoading = true;
+    this.policyError = "";
+    cx.notify();
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        if (!targetHarness && this.policyHarnesses.length === 0) {
+          const listRes = await exec(jhBin, ["--agent", "harness", "list"]).catch(() => null);
+          if (listRes?.code === 0 && listRes.stdout) {
+            const parsed = JSON.parse(listRes.stdout);
+            const items = Array.isArray(parsed?.data?.harnesses) ? parsed.data.harnesses : [];
+            this.policyHarnesses = items.filter((h) => h.installed);
+            const defId = parsed?.data?.default || "";
+            const firstWithPol = this.policyHarnesses.find((h) => h.capabilities?.policies);
+            this.policyHarnessId =
+              targetHarness ||
+              this.policyHarnessId ||
+              (this.policyHarnesses.find((h) => h.id === defId && h.capabilities?.policies)?.id) ||
+              firstWithPol?.id ||
+              this.policyHarnesses[0]?.id ||
+              "";
+          }
+        } else if (targetHarness) {
+          this.policyHarnessId = targetHarness;
+        }
+        const hid = this.policyHarnessId;
+        if (!hid) {
+          this.policyData = null;
+          this.policyLoading = false;
+          spawnCx.notify();
+          return;
+        }
+        const polRes = await exec(jhBin, ["--agent", "harness", "policy", "get", "--harness", hid]).catch(() => null);
+        if (polRes?.code === 0 && polRes.stdout) {
+          const parsed = JSON.parse(polRes.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.policyData = parsed.data;
+            this.policyError = "";
+          } else {
+            this.policyData = null;
+            this.policyError = parsed?.error?.message || "Policies not supported by this harness.";
+          }
+        } else {
+          let errMsg = "Policies not supported by this harness.";
+          try {
+            const p = JSON.parse(polRes?.stdout || "{}");
+            if (p?.error?.message) errMsg = p.error.message;
+          } catch {}
+          this.policyData = null;
+          this.policyError = errMsg;
+        }
+      } catch (e) {
+        this.policyData = null;
+        this.policyError = String(e);
+      }
+      this.policyLoading = false;
+      spawnCx.notify();
+    });
+  }
+
+  updateHarnessPolicy(key, value, cx) {
+    const hid = this.policyHarnessId;
+    if (!hid) return;
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, ["--agent", "harness", "policy", "set", key, String(value), "--harness", hid]);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.policyData = parsed.data;
+            this.policyError = "";
+            notify({ title: "Policy updated", body: `${hid}: ${key}`, level: "success" });
+            spawnCx.notify();
+            return;
+          }
+        }
+        let msg = res?.stderr || "Failed to update policy";
+        try {
+          const p = JSON.parse(res?.stdout || "{}");
+          if (p?.error?.message) msg = p.error.message;
+        } catch {}
+        this.policyError = msg;
+        notify({ title: "Policy update failed", body: msg, level: "error" });
+      } catch (e) {
+        this.policyError = String(e);
+      }
+      spawnCx.notify();
     });
   }
 
@@ -1395,6 +1864,11 @@ export default class JamesSettings extends View {
         .on_mouse_down("left", (_ev, cx) => {
           cx.stop_propagation();
           this.section = id;
+          if (id === "policies" && !this.policyData && !this.policyLoading) {
+            this.loadHarnessPolicies(cx, this.policyHarnessId);
+          } else if (id === "customizations" && !this.customData && !this.customLoading) {
+            this.loadCustomizations(cx, this.customHarnessId);
+          }
           cx.notify();
         })
         .child(svg(iconPath).size(14).text_color(active ? t.accent : t.muted))
@@ -1486,6 +1960,8 @@ export default class JamesSettings extends View {
                   .child(tr("set.modules"))
               )
               .child(navItem("default-agent", ICON.sparkles, "Default Agent"))
+              .child(navItem("policies", ICON.sliders, "Harness Policies"))
+              .child(navItem("customizations", ICON.layers, "Customizations"))
               .child(navItem("projects", ICON.folder, "Projects"))
               .child(navItem("ai-commit", ICON.sliders, "AI Commit"))
               .child(navItem("sidebar", ICON.sliders, "Sidebar"))
@@ -1495,6 +1971,811 @@ export default class JamesSettings extends View {
                 sb.child(navItem("omarchy", ICON.refresh, "Omarchy"))
               )
           )
+          .when(this.section === "customizations", (panel) => {
+            const data = this.customData;
+            const q = this.customSearch;
+            const matchQ = (...fields) => !q || fields.some((f) => String(f ?? "").toLowerCase().includes(q));
+            const plugins = (data?.plugins ?? []).filter((p) => matchQ(p.name, p.source, p.path, (p.skills ?? []).join(" ")));
+            const skills = (data?.skills ?? []).filter((s) => matchQ(s.name, s.scope, s.source, s.description, s.path));
+            const rules = (data?.rules ?? []).filter((r) => matchQ(r.name, r.scope, r.trigger, r.path));
+            const mcp = (data?.mcp ?? []).filter((m) => matchQ(m.name, m.type, m.command, m.url, m.source));
+
+            const chip = (id, label, active, onClick) =>
+              h_flex()
+                .id(id)
+                .px(10)
+                .py(5)
+                .rounded(6)
+                .cursor_pointer()
+                .border_1()
+                .border_color(active ? t.accent : t.border)
+                .when(active, (el) => el.bg(t.accent + "22"))
+                .when(!active, (el) => el.bg(t.raised))
+                .hover((s) => s.bg(t.hover))
+                .on_mouse_down("left", (_ev, cx) => {
+                  cx.stop_propagation();
+                  onClick(cx);
+                })
+                .child(
+                  div()
+                    .text_size(12)
+                    .font_weight(active ? 600 : 400)
+                    .text_color(active ? t.accent : t.foreground)
+                    .child(label)
+                );
+
+            const badge = (text, accent = false) =>
+              div()
+                .px(6)
+                .py(1)
+                .rounded(4)
+                .bg(accent ? t.accent + "22" : t.background)
+                .border_1()
+                .border_color(accent ? t.accent : t.border)
+                .text_size(10)
+                .text_color(accent ? t.accent : t.muted)
+                .child(text);
+
+            const scopeColor = (scope) => {
+              if (scope === "workspace") return t.accent;
+              if (scope === "global") return t.done ?? t.foreground;
+              return t.muted;
+            };
+
+            return panel.child(
+              v_flex()
+                .id("settings-customizations-panel")
+                .flex_1()
+                .w_full()
+                .min_w(0)
+                .h_full()
+                .overflow_y_scroll()
+                .p(18)
+                .gap(14)
+                .child(
+                  h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                      v_flex()
+                        .gap(4)
+                        .child(div().text_size(12.5).font_weight(600).text_color(t.foreground).child("Harness Customizations"))
+                        .child(div().text_size(11.5).text_color(t.muted).child("Manage installed plugins, skills, workspace/global rules, and MCP servers."))
+                    )
+                    .child(
+                      h_flex()
+                        .id("custom-refresh")
+                        .px(8)
+                        .py(4)
+                        .rounded(5)
+                        .cursor_pointer()
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.loadCustomizations(cx, this.customHarnessId);
+                        })
+                        .child(div().text_size(11).text_color(t.muted).child("Refresh"))
+                    )
+                )
+                .when(this.policyHarnesses.length > 0, (el) =>
+                  el.child(
+                    h_flex()
+                      .gap(6)
+                      .flex_wrap()
+                      .children(
+                        this.policyHarnesses.map((h) =>
+                          chip(`custom-harness-${h.id}`, h.name || h.id, this.customHarnessId === h.id, (cx) => {
+                            this.customInspectPath = "";
+                            this.loadCustomizations(cx, h.id);
+                          })
+                        )
+                      )
+                  )
+                )
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .flex_wrap()
+                    .child(chip("custom-tab-plugins", `Plugins (${(data?.plugins ?? []).length})`, this.customTab === "plugins", (cx) => { this.customTab = "plugins"; cx.notify(); }))
+                    .child(chip("custom-tab-skills", `Skills (${(data?.skills ?? []).length})`, this.customTab === "skills", (cx) => { this.customTab = "skills"; cx.notify(); }))
+                    .child(chip("custom-tab-rules", `Rules (${(data?.rules ?? []).length})`, this.customTab === "rules", (cx) => { this.customTab = "rules"; cx.notify(); }))
+                    .child(chip("custom-tab-mcp", `MCP Servers (${(data?.mcp ?? []).length})`, this.customTab === "mcp", (cx) => { this.customTab = "mcp"; cx.notify(); }))
+                )
+                .child(
+                  Input.new(this.customSearchInput)
+                    .w_full()
+                    .h(30)
+                    .px(9)
+                    .rounded(6)
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(12)
+                    .text_color(t.foreground)
+                )
+                .when(this.customLoading, (el) =>
+                  el.child(div().text_size(12).text_color(t.dim).child("Loading customizations..."))
+                )
+                .when(!this.customLoading && Boolean(this.customError), (el) =>
+                  el.child(
+                    div()
+                      .p(10)
+                      .rounded(6)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.border)
+                      .text_size(12)
+                      .text_color(t.muted)
+                      .child(this.customError)
+                  )
+                )
+                .when(!this.customLoading && Boolean(this.customInspectPath), (el) =>
+                  el.child(
+                    v_flex()
+                      .p(10)
+                      .gap(8)
+                      .rounded(7)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.accent)
+                      .child(
+                        h_flex()
+                          .items_center()
+                          .justify_between()
+                          .gap(8)
+                          .child(
+                            div()
+                              .flex_1()
+                              .min_w(0)
+                              .truncate()
+                              .text_size(11)
+                              .font_weight(600)
+                              .text_color(t.accent)
+                              .child(this.customInspectPath)
+                          )
+                          .child(
+                            h_flex()
+                              .gap(6)
+                              .child(
+                                div()
+                                  .id("custom-inspect-copy")
+                                  .px(6)
+                                  .py(2)
+                                  .rounded(4)
+                                  .cursor_pointer()
+                                  .bg(t.background)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .text_size(10.5)
+                                  .text_color(t.muted)
+                                  .hover((s) => s.text_color(t.foreground))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(this.customInspectPath);
+                                    notify({ title: "Path copied", body: this.customInspectPath, level: "info" });
+                                  })
+                                  .child("Copy path")
+                              )
+                              .child(
+                                div()
+                                  .id("custom-inspect-close")
+                                  .px(6)
+                                  .py(2)
+                                  .rounded(4)
+                                  .cursor_pointer()
+                                  .bg(t.background)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .text_size(10.5)
+                                  .text_color(t.muted)
+                                  .hover((s) => s.text_color(t.foreground))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.customInspectPath = "";
+                                    this.customInspectText = "";
+                                    cx.notify();
+                                  })
+                                  .child("Close")
+                              )
+                          )
+                      )
+                      .child(
+                        div()
+                          .id("custom-inspect-body")
+                          .max_h(190)
+                          .overflow_y_scroll()
+                          .p(8)
+                          .rounded(5)
+                          .bg(t.background)
+                          .text_size(11)
+                          .text_color(t.muted)
+                          .child(this.customInspectText)
+                      )
+                  )
+                )
+                .when(!this.customLoading && Boolean(data) && this.customTab === "plugins", (el) =>
+                  el.child(
+                    plugins.length === 0
+                      ? div().text_size(12).text_color(t.dim).child("No plugins found.")
+                      : v_flex()
+                          .gap(8)
+                          .children(
+                            plugins.map((p, idx) =>
+                              v_flex()
+                                .id(`custom-plugin-${idx}`)
+                                .p(10)
+                                .gap(6)
+                                .rounded(7)
+                                .bg(t.raised)
+                                .border_1()
+                                .border_color(p.enabled ? t.border : t.border)
+                                .child(
+                                  h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8)
+                                    .child(
+                                      h_flex()
+                                        .gap(6)
+                                        .items_center()
+                                        .child(div().text_size(12.5).font_weight(600).text_color(t.foreground).child(p.name))
+                                        .when(Boolean(p.version), (r) => r.child(badge(`v${p.version}`)))
+                                        .when(Boolean(p.source), (r) => r.child(badge(p.source)))
+                                    )
+                                    .child(
+                                      h_flex()
+                                        .gap(6)
+                                        .when(Boolean(p.path), (r) =>
+                                          r.child(
+                                            div()
+                                              .id(`custom-plugin-inspect-${idx}`)
+                                              .px(8)
+                                              .py(3)
+                                              .rounded(5)
+                                              .cursor_pointer()
+                                              .bg(t.background)
+                                              .border_1()
+                                              .border_color(t.border)
+                                              .text_size(11)
+                                              .text_color(t.muted)
+                                              .hover((s) => s.text_color(t.foreground))
+                                              .on_mouse_down("left", (_ev, cx) => {
+                                                cx.stop_propagation();
+                                                this.inspectCustomFile(p.path, cx);
+                                              })
+                                              .child(this.customInspectPath === p.path ? "Hide" : "Inspect")
+                                          )
+                                        )
+                                        .child(
+                                          div()
+                                            .id(`custom-plugin-toggle-${idx}`)
+                                            .px(8)
+                                            .py(3)
+                                            .rounded(5)
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(p.enabled ? t.accent : t.border)
+                                            .when(p.enabled, (b) => b.bg(t.accent + "22"))
+                                            .when(!p.enabled, (b) => b.bg(t.background))
+                                            .text_size(11)
+                                            .font_weight(600)
+                                            .text_color(p.enabled ? t.accent : t.muted)
+                                            .on_mouse_down("left", (_ev, cx) => {
+                                              cx.stop_propagation();
+                                              this.toggleCustomizationItem("plugin", p.name, !p.enabled, cx);
+                                            })
+                                            .child(p.enabled ? "Enabled" : "Disabled")
+                                        )
+                                    )
+                                )
+                                .when(Boolean(p.path), (r) =>
+                                  r.child(div().truncate().text_size(10.8).text_color(t.dim).child(p.path))
+                                )
+                                .when(Array.isArray(p.skills) && p.skills.length > 0, (r) =>
+                                  r.child(
+                                    h_flex()
+                                      .gap(4)
+                                      .flex_wrap()
+                                      .children(p.skills.map((sk) => badge(sk)))
+                                  )
+                                )
+                            )
+                          )
+                  )
+                )
+                .when(!this.customLoading && Boolean(data) && this.customTab === "skills", (el) =>
+                  el.child(
+                    skills.length === 0
+                      ? div().text_size(12).text_color(t.dim).child("No skills match the filter.")
+                      : v_flex()
+                          .gap(6)
+                          .children(
+                            skills.map((sk, idx) =>
+                              v_flex()
+                                .id(`custom-skill-${idx}`)
+                                .p(9)
+                                .gap(4)
+                                .rounded(6)
+                                .bg(t.raised)
+                                .border_1()
+                                .border_color(t.border)
+                                .child(
+                                  h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8)
+                                    .child(
+                                      h_flex()
+                                        .gap(6)
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(sk.name))
+                                        .child(
+                                          div()
+                                            .px(6)
+                                            .py(1)
+                                            .rounded(4)
+                                            .bg(t.background)
+                                            .border_1()
+                                            .border_color(t.border)
+                                            .text_size(10)
+                                            .text_color(scopeColor(sk.scope))
+                                            .child(sk.scope || "global")
+                                        )
+                                        .when(Boolean(sk.priority), (r) => r.child(badge(`P${sk.priority}`)))
+                                        .when(Boolean(sk.overridden), (r) => r.child(badge("Overridden")))
+                                    )
+                                    .when(Boolean(sk.path), (r) =>
+                                      r.child(
+                                        div()
+                                          .id(`custom-skill-inspect-${idx}`)
+                                          .px(8)
+                                          .py(3)
+                                          .rounded(5)
+                                          .cursor_pointer()
+                                          .bg(t.background)
+                                          .border_1()
+                                          .border_color(t.border)
+                                          .text_size(10.8)
+                                          .text_color(t.muted)
+                                          .hover((s) => s.text_color(t.foreground))
+                                          .on_mouse_down("left", (_ev, cx) => {
+                                            cx.stop_propagation();
+                                            this.inspectCustomFile(sk.path, cx);
+                                          })
+                                          .child(this.customInspectPath === sk.path ? "Hide" : "Inspect")
+                                      )
+                                    )
+                                )
+                                .when(Boolean(sk.description), (r) =>
+                                  r.child(
+                                    div()
+                                      .truncate()
+                                      .text_size(11.2)
+                                      .text_color(t.muted)
+                                      .child(sk.description)
+                                  )
+                                )
+                                .when(Boolean(sk.path), (r) =>
+                                  r.child(div().truncate().text_size(10.5).text_color(t.dim).child(sk.path))
+                                )
+                            )
+                          )
+                  )
+                )
+                .when(!this.customLoading && Boolean(data) && this.customTab === "rules", (el) =>
+                  el.child(
+                    rules.length === 0
+                      ? div().text_size(12).text_color(t.dim).child("No rules found for this workspace.")
+                      : v_flex()
+                          .gap(6)
+                          .children(
+                            rules.map((rl, idx) =>
+                              v_flex()
+                                .id(`custom-rule-${idx}`)
+                                .p(9)
+                                .gap(4)
+                                .rounded(6)
+                                .bg(t.raised)
+                                .border_1()
+                                .border_color(t.border)
+                                .child(
+                                  h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8)
+                                    .child(
+                                      h_flex()
+                                        .gap(6)
+                                        .items_center()
+                                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(rl.name))
+                                        .child(
+                                          div()
+                                            .px(6)
+                                            .py(1)
+                                            .rounded(4)
+                                            .bg(t.background)
+                                            .border_1()
+                                            .border_color(t.border)
+                                            .text_size(10)
+                                            .text_color(scopeColor(rl.scope))
+                                            .child(rl.scope || "workspace")
+                                        )
+                                        .when(Boolean(rl.priority), (r) => r.child(badge(`P${rl.priority}`)))
+                                        .when(Boolean(rl.trigger), (r) => r.child(badge(rl.trigger)))
+                                    )
+                                    .when(Boolean(rl.path), (r) =>
+                                      r.child(
+                                        div()
+                                          .id(`custom-rule-inspect-${idx}`)
+                                          .px(8)
+                                          .py(3)
+                                          .rounded(5)
+                                          .cursor_pointer()
+                                          .bg(t.background)
+                                          .border_1()
+                                          .border_color(t.border)
+                                          .text_size(10.8)
+                                          .text_color(t.muted)
+                                          .hover((s) => s.text_color(t.foreground))
+                                          .on_mouse_down("left", (_ev, cx) => {
+                                            cx.stop_propagation();
+                                            this.inspectCustomFile(rl.path, cx);
+                                          })
+                                          .child(this.customInspectPath === rl.path ? "Hide" : "Inspect")
+                                      )
+                                    )
+                                )
+                                .when(Boolean(rl.path), (r) =>
+                                  r.child(div().truncate().text_size(10.5).text_color(t.dim).child(rl.path))
+                                )
+                            )
+                          )
+                  )
+                )
+                .when(!this.customLoading && Boolean(data) && this.customTab === "mcp", (el) =>
+                  el.child(
+                    mcp.length === 0
+                      ? div().text_size(12).text_color(t.dim).child("No MCP servers configured.")
+                      : v_flex()
+                          .gap(6)
+                          .children(
+                            mcp.map((m, idx) =>
+                              v_flex()
+                                .id(`custom-mcp-${idx}`)
+                                .p(9)
+                                .gap(4)
+                                .rounded(6)
+                                .bg(t.raised)
+                                .border_1()
+                                .border_color(t.border)
+                                .child(
+                                  h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8)
+                                    .child(
+                                      h_flex()
+                                        .gap(6)
+                                        .items_center()
+                                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(m.name))
+                                        .when(Boolean(m.type), (r) => r.child(badge(m.type)))
+                                        .when(Boolean(m.source), (r) => r.child(badge(m.source)))
+                                    )
+                                    .child(
+                                      div()
+                                        .id(`custom-mcp-toggle-${idx}`)
+                                        .px(8)
+                                        .py(3)
+                                        .rounded(5)
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(m.enabled ? t.accent : t.border)
+                                        .when(m.enabled, (b) => b.bg(t.accent + "22"))
+                                        .when(!m.enabled, (b) => b.bg(t.background))
+                                        .text_size(11)
+                                        .font_weight(600)
+                                        .text_color(m.enabled ? t.accent : t.muted)
+                                        .on_mouse_down("left", (_ev, cx) => {
+                                          cx.stop_propagation();
+                                          this.toggleCustomizationItem("mcp", m.name, !m.enabled, cx);
+                                        })
+                                        .child(m.enabled ? "Enabled" : "Disabled")
+                                    )
+                                )
+                                .when(Boolean(m.command || m.url), (r) =>
+                                  r.child(
+                                    div()
+                                      .truncate()
+                                      .text_size(10.8)
+                                      .text_color(t.dim)
+                                      .child(m.url || [m.command, ...(m.args ?? [])].join(" "))
+                                  )
+                                )
+                            )
+                          )
+                  )
+                )
+            );
+          })
+          .when(this.section === "policies", (panel) => {
+            const pol = this.policyData;
+            const chip = (id, label, active, onClick) =>
+              h_flex()
+                .id(id)
+                .px(10)
+                .py(5)
+                .rounded(6)
+                .cursor_pointer()
+                .border_1()
+                .border_color(active ? t.accent : t.border)
+                .when(active, (el) => el.bg(t.accent + "22"))
+                .when(!active, (el) => el.bg(t.raised))
+                .hover((s) => s.bg(t.hover))
+                .on_mouse_down("left", (_ev, cx) => {
+                  cx.stop_propagation();
+                  onClick(cx);
+                })
+                .child(
+                  div()
+                    .text_size(12)
+                    .font_weight(active ? 600 : 400)
+                    .text_color(active ? t.accent : t.foreground)
+                    .child(label)
+                );
+
+            const ruleList = (kind, title, items, inputState, addKey, rmKey) =>
+              v_flex()
+                .gap(8)
+                .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(title))
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .items_center()
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .child(
+                          Input.new(inputState)
+                            .w_full()
+                            .h(28)
+                            .px(8)
+                            .rounded(6)
+                            .bg(t.raised)
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(12)
+                            .text_color(t.foreground)
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .id(`pol-${kind}-add`)
+                        .px(10)
+                        .py(6)
+                        .rounded(6)
+                        .cursor_pointer()
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          const val = inputState.value().trim();
+                          if (val) {
+                            inputState.set_value("");
+                            this.updateHarnessPolicy(addKey, val, cx);
+                          }
+                        })
+                        .child(div().text_size(11.5).text_color(t.foreground).child("Add"))
+                    )
+                )
+                .when(!items || items.length === 0, (el) =>
+                  el.child(div().text_size(11.5).text_color(t.dim).child("No rules configured."))
+                )
+                .when(Array.isArray(items) && items.length > 0, (el) =>
+                  el.child(
+                    v_flex()
+                      .gap(4)
+                      .children(
+                        items.map((rule, idx) =>
+                          h_flex()
+                            .id(`pol-${kind}-rule-${idx}`)
+                            .px(9)
+                            .py(5)
+                            .rounded(5)
+                            .bg(t.raised)
+                            .border_1()
+                            .border_color(t.border)
+                            .items_center()
+                            .justify_between()
+                            .gap(8)
+                            .child(
+                              div()
+                                .flex_1()
+                                .min_w(0)
+                                .truncate()
+                                .text_size(11.5)
+                                .text_color(t.foreground)
+                                .child(rule)
+                            )
+                            .child(
+                              div()
+                                .id(`pol-${kind}-rm-${idx}`)
+                                .px(6)
+                                .py(2)
+                                .rounded(4)
+                                .cursor_pointer()
+                                .text_size(11)
+                                .text_color(t.muted)
+                                .hover((s) => s.bg(t.hover).text_color(t.blocked))
+                                .on_mouse_down("left", (_ev, cx) => {
+                                  cx.stop_propagation();
+                                  this.updateHarnessPolicy(rmKey, rule, cx);
+                                })
+                                .child("Remove")
+                            )
+                        )
+                      )
+                  )
+                );
+
+            return panel.child(
+              v_flex()
+                .id("settings-policies-panel")
+                .flex_1()
+                .w_full()
+                .min_w(0)
+                .h_full()
+                .overflow_y_scroll()
+                .p(18)
+                .gap(16)
+                .child(
+                  h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                      v_flex()
+                        .gap(4)
+                        .child(div().text_size(12.5).font_weight(600).text_color(t.foreground).child("Harness Security & Execution Policies"))
+                        .child(div().text_size(11.5).text_color(t.muted).child("Configure tool permissions, sandboxing, non-workspace access, and allowlist/denylist rules for your installed agent harness."))
+                    )
+                    .child(
+                      h_flex()
+                        .id("pol-refresh")
+                        .px(8)
+                        .py(4)
+                        .rounded(5)
+                        .cursor_pointer()
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.loadHarnessPolicies(cx, this.policyHarnessId);
+                        })
+                        .child(div().text_size(11).text_color(t.muted).child("Refresh"))
+                    )
+                )
+                .when(this.policyHarnesses.length > 0, (el) =>
+                  el.child(
+                    h_flex()
+                      .gap(6)
+                      .flex_wrap()
+                      .children(
+                        this.policyHarnesses.map((h) =>
+                          chip(`pol-harness-${h.id}`, h.name || h.id, this.policyHarnessId === h.id, (cx) => {
+                            this.loadHarnessPolicies(cx, h.id);
+                          })
+                        )
+                      )
+                  )
+                )
+                .when(this.policyLoading, (el) =>
+                  el.child(div().text_size(12).text_color(t.dim).child("Loading harness policies..."))
+                )
+                .when(!this.policyLoading && Boolean(this.policyError), (el) =>
+                  el.child(
+                    div()
+                      .p(10)
+                      .rounded(6)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.border)
+                      .text_size(12)
+                      .text_color(t.muted)
+                      .child(this.policyError)
+                  )
+                )
+                .when(!this.policyLoading && Boolean(pol), (el) =>
+                  el
+                    .child(
+                      v_flex()
+                        .gap(8)
+                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Permission Preset"))
+                        .child(
+                          h_flex()
+                            .gap(8)
+                            .flex_wrap()
+                            .child(chip("pol-preset-auto", "Auto", pol.permissionPreset === "AGENT_PERMISSION_PRESET_AUTO", (cx) => this.updateHarnessPolicy("permissionPreset", "AGENT_PERMISSION_PRESET_AUTO", cx)))
+                            .child(chip("pol-preset-ask", "Ask", pol.permissionPreset === "AGENT_PERMISSION_PRESET_ASK", (cx) => this.updateHarnessPolicy("permissionPreset", "AGENT_PERMISSION_PRESET_ASK", cx)))
+                            .child(chip("pol-preset-plan", "Plan", pol.permissionPreset === "AGENT_PERMISSION_PRESET_PLAN", (cx) => this.updateHarnessPolicy("permissionPreset", "AGENT_PERMISSION_PRESET_PLAN", cx)))
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .gap(8)
+                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Tool Execution Permission"))
+                        .child(
+                          h_flex()
+                            .gap(8)
+                            .flex_wrap()
+                            .child(chip("pol-tool-always", "Always Proceed", pol.toolPermission === "always-proceed", (cx) => this.updateHarnessPolicy("toolPermission", "always-proceed", cx)))
+                            .child(chip("pol-tool-ask", "Ask", pol.toolPermission === "ask", (cx) => this.updateHarnessPolicy("toolPermission", "ask", cx)))
+                            .child(chip("pol-tool-plan", "Plan Only", pol.toolPermission === "plan", (cx) => this.updateHarnessPolicy("toolPermission", "plan", cx)))
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .gap(8)
+                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Command Auto-Execution"))
+                        .child(
+                          h_flex()
+                            .gap(8)
+                            .flex_wrap()
+                            .child(chip("pol-exec-auto", "Auto", pol.autoExecutionPolicy === "CASCADE_COMMANDS_AUTO_EXECUTION_AUTO", (cx) => this.updateHarnessPolicy("autoExecutionPolicy", "CASCADE_COMMANDS_AUTO_EXECUTION_AUTO", cx)))
+                            .child(chip("pol-exec-eager", "Eager", pol.autoExecutionPolicy === "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER", (cx) => this.updateHarnessPolicy("autoExecutionPolicy", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER", cx)))
+                            .child(chip("pol-exec-off", "Off (Always Ask)", pol.autoExecutionPolicy === "CASCADE_COMMANDS_AUTO_EXECUTION_OFF", (cx) => this.updateHarnessPolicy("autoExecutionPolicy", "CASCADE_COMMANDS_AUTO_EXECUTION_OFF", cx)))
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .gap(8)
+                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Terminal Sandbox"))
+                        .child(
+                          h_flex()
+                            .gap(8)
+                            .child(chip("pol-sandbox-on", "Enabled", Boolean(pol.sandboxEnabled), (cx) => this.updateHarnessPolicy("sandboxEnabled", "true", cx)))
+                            .child(chip("pol-sandbox-off", "Disabled", !pol.sandboxEnabled, (cx) => this.updateHarnessPolicy("sandboxEnabled", "false", cx)))
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .gap(8)
+                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Non-Workspace File Access"))
+                        .child(
+                          h_flex()
+                            .gap(8)
+                            .flex_wrap()
+                            .child(chip("pol-nonws-ask", "Ask", pol.nonWorkspaceFileAccess === "AGENT_SETTING_POLICY_ASK", (cx) => this.updateHarnessPolicy("nonWorkspaceFileAccess", "AGENT_SETTING_POLICY_ASK", cx)))
+                            .child(chip("pol-nonws-allow", "Allow", pol.nonWorkspaceFileAccess === "AGENT_SETTING_POLICY_ALLOW", (cx) => this.updateHarnessPolicy("nonWorkspaceFileAccess", "AGENT_SETTING_POLICY_ALLOW", cx)))
+                            .child(chip("pol-nonws-deny", "Deny", pol.nonWorkspaceFileAccess === "AGENT_SETTING_POLICY_DENY", (cx) => this.updateHarnessPolicy("nonWorkspaceFileAccess", "AGENT_SETTING_POLICY_DENY", cx)))
+                        )
+                    )
+                    .child(
+                      v_flex()
+                        .gap(8)
+                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Browser JS & Network Policy"))
+                        .child(
+                          h_flex()
+                            .gap(8)
+                            .flex_wrap()
+                            .child(chip("pol-browser-disabled", "Disabled", pol.browserJsPolicy === "BROWSER_JS_EXECUTION_POLICY_DISABLED", (cx) => this.updateHarnessPolicy("browserJsPolicy", "BROWSER_JS_EXECUTION_POLICY_DISABLED", cx)))
+                            .child(chip("pol-browser-ask", "Ask", pol.browserJsPolicy === "BROWSER_JS_EXECUTION_POLICY_ASK", (cx) => this.updateHarnessPolicy("browserJsPolicy", "BROWSER_JS_EXECUTION_POLICY_ASK", cx)))
+                            .child(chip("pol-browser-auto", "Auto", pol.browserJsPolicy === "BROWSER_JS_EXECUTION_POLICY_AUTO", (cx) => this.updateHarnessPolicy("browserJsPolicy", "BROWSER_JS_EXECUTION_POLICY_AUTO", cx)))
+                        )
+                    )
+                    .child(div().h(1).bg(t.border))
+                    .child(ruleList("allow", "Allowlist Rules", pol.allowList, this.policyAllowInput, "allowAdd", "allowRemove"))
+                    .child(ruleList("deny", "Denylist Rules", pol.denyList, this.policyDenyInput, "denyAdd", "denyRemove"))
+                )
+            );
+          })
           .when(this.section === "default-agent", (panel) =>
             panel.child(
               v_flex()
@@ -2437,6 +3718,30 @@ export default class JamesSettings extends View {
                           chip("al-done-off", "Off", !al.done, (cx) => {
                             this.alertsCfg = { ...al, done: false };
                             this.saveExternalModConfig("better-alerts", { alerts: { ...al, done: false } }, cx);
+                            cx.notify();
+                          })
+                        )
+                    )
+                )
+                .child(
+                  v_flex()
+                    .gap(8)
+                    .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Harness turns, subagents & approvals"))
+                    .child(div().text_size(11).text_color(t.muted).child("Smart toasts (in-app) and desktop alerts (when unfocused) for long turns, completed subagents/workflows/tasks, and approval prompts."))
+                    .child(
+                      h_flex()
+                        .gap(8)
+                        .child(
+                          chip("al-harness-on", "On", al.harness !== false, (cx) => {
+                            this.alertsCfg = { ...al, harness: true };
+                            this.saveExternalModConfig("better-alerts", { alerts: { ...al, harness: true } }, cx);
+                            cx.notify();
+                          })
+                        )
+                        .child(
+                          chip("al-harness-off", "Off", al.harness === false, (cx) => {
+                            this.alertsCfg = { ...al, harness: false };
+                            this.saveExternalModConfig("better-alerts", { alerts: { ...al, harness: false } }, cx);
                             cx.notify();
                           })
                         )

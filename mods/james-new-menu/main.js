@@ -1,11 +1,19 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, exec, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home } from "herdr";
+import { theme, spaces, panes, knownAgents, exec, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home, checking } from "herdr";
 import { tr } from "./i18n.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
 const MODEL_BINS = new Set(["agy", "claude", "codex", "opencode", "gemini"]);
+const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
+const BIN_TO_HARNESS = { agy: "antigravity", claude: "claude", codex: "codex", opencode: "opencode", gemini: "gemini" };
+const PRESETS = [
+  { id: "default", label: "Default", tip: "Use harness default policy" },
+  { id: "auto", label: "Auto", tip: "Auto-proceed / autonomous mode" },
+  { id: "plan", label: "Plan", tip: "Plan-first / read-only analysis mode" },
+  { id: "sandbox", label: "Sandbox", tip: "Force sandboxed execution" },
+];
 
 function agentBin(agent) {
   return (agent?.run?.[0] ?? "").split("/").pop();
@@ -20,6 +28,26 @@ function withModelArg(argv, model) {
   const bin = (argv[0] ?? "").split("/").pop();
   const flag = bin === "codex" || bin === "opencode" || bin === "gemini" ? "-m" : "--model";
   return [...argv, flag, model];
+}
+
+function withPresetArgs(argv, preset) {
+  if (!preset || preset === "default" || !argv?.length) return argv;
+  const bin = (argv[0] ?? "").split("/").pop();
+  if (bin === "agy") {
+    if (preset === "auto") return [...argv, "--mode", "auto"];
+    if (preset === "plan") return [...argv, "--mode", "plan"];
+    if (preset === "sandbox") return [...argv, "--sandbox"];
+  } else if (bin === "claude") {
+    if (preset === "plan") return [...argv, "--permission-mode", "plan"];
+    if (preset === "auto") return [...argv, "--permission-mode", "acceptEdits"];
+  } else if (bin === "codex") {
+    if (preset === "auto") return [...argv, "--full-auto"];
+    if (preset === "plan" || preset === "sandbox") return [...argv, "--sandbox", "read-only"];
+  } else if (bin === "gemini") {
+    if (preset === "sandbox") return [...argv, "--sandbox"];
+    if (preset === "auto") return [...argv, "--yolo"];
+  }
+  return argv;
 }
 
 function shortcut(name) {
@@ -57,11 +85,44 @@ export default class NewMenu extends View {
     this.aiMemoryAvailable = !machine && shared("james.aiMemoryAvailable") === true;
     this.useAiMemory = this.aiMemoryAvailable && shared("james.useAiMemory") === true;
     this.selectedModels = {};
+    this.launchPreset = "default";
+    this.lastConv = null;
+    this.lastResumeSpec = null;
     this.modelPickerAgent = null;
     this.loadingModels = false;
     this.machine = machine;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    if (!checking() && !machine) {
+      const targetProj = proj || (targetSpace?.id ? projects.find((x) => (x.spaceIds ?? []).includes(targetSpace.id)) : null);
+      const listArgs = ["--agent", "harness", "conversations", "list", "--limit", "1"];
+      if (targetProj?.id) listArgs.push("--project", targetProj.id);
+      else if (targetSpace?.folder) listArgs.push("--folder", targetSpace.folder);
+      cx.spawn(async (spawnCx) => {
+        try {
+          const res = await exec(JH_BIN(), listArgs);
+          if (res?.code === 0 && res.stdout) {
+            const parsed = JSON.parse(res.stdout);
+            const conv = parsed?.data?.conversations?.[0];
+            if (conv?.id) {
+              this.lastConv = conv;
+              const rArgs = ["--agent", "harness", "conversations", "resume-cmd", conv.id];
+              if (conv.harness) rArgs.push("--harness", conv.harness);
+              const rRes = await exec(JH_BIN(), rArgs).catch(() => null);
+              if (rRes?.code === 0 && rRes.stdout) {
+                const rParsed = JSON.parse(rRes.stdout);
+                if (rParsed?.ok && rParsed.data?.argv?.length) {
+                  this.lastResumeSpec = rParsed.data;
+                }
+              }
+              spawnCx.notify();
+            }
+          }
+        } catch {
+          // ignore
+        }
+      });
+    }
     cx.spawn(async cx => {
       try {
         const checkScript =
@@ -135,7 +196,8 @@ export default class NewMenu extends View {
 
   launchInProject(proj, mode, agent = null) {
     const model = agent ? this.selectedModels[agent.key] || "" : "";
-    const baseArgv = agent ? withModelArg(agent.run, model) : null;
+    const withModel = agent ? withModelArg(agent.run, model) : null;
+    const baseArgv = withModel ? withPresetArgs(withModel, this.launchPreset) : null;
     const argv = baseArgv && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
     setShared("james.projectLaunchReq", {
       projectId: proj.id,
@@ -151,11 +213,42 @@ export default class NewMenu extends View {
     });
   }
 
+  resumeLastConversation(space, proj = null) {
+    if (!this.lastConv || !this.lastResumeSpec?.argv?.length) return;
+    const baseArgv = withPresetArgs(this.lastResumeSpec.argv, this.launchPreset);
+    const argv = this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
+    const label = this.lastConv.title ? `Resume: ${this.lastConv.title.slice(0, 24)}` : "Resume session";
+    if (proj) {
+      setShared("james.projectLaunchReq", {
+        projectId: proj.id,
+        folder: this.selectedFolder || this.lastResumeSpec.cwd || proj.folders?.[0]?.path || "",
+        spaceName: this.selectedFolder
+          ? (this.selectedFolder.replace(/\/+$/, "").split("/").pop() || proj.name)
+          : proj.name,
+        mode: "agent",
+        argv,
+        agentName: label,
+        useAutoPrompt: false,
+        at: Date.now(),
+      });
+      return;
+    }
+    if (space?.id) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("space.select", { id: space.id });
+    }
+    run("tab.new", {
+      name: label,
+      space: space?.id,
+      argv,
+    });
+  }
+
   launchAgent(agent, space, central = false) {
     const task = this.buildAgentTask(space, central);
     const bin = agentBin(agent);
     const isAgy = bin === "agy";
-    const baseArgv = withModelArg(agent.run, this.selectedModels[agent.key] || "");
+    const baseArgv = withPresetArgs(withModelArg(agent.run, this.selectedModels[agent.key] || ""), this.launchPreset);
     const withTaskArgv = task && isAgy ? [...baseArgv, "-i", task] : baseArgv;
     const finalArgv = !central && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
     const finalTask = task && !isAgy ? task : undefined;
@@ -211,6 +304,21 @@ export default class NewMenu extends View {
       this.loadingModels = true;
       cx.spawn(async (spawnCx) => {
         try {
+          const harnessId = !this.machine ? BIN_TO_HARNESS[bin] : null;
+          if (harnessId) {
+            const jhRes = await exec(JH_BIN(), ["--agent", "harness", "models", "--harness", harnessId]).catch(() => null);
+            if (jhRes?.code === 0 && jhRes.stdout) {
+              const parsed = JSON.parse(jhRes.stdout);
+              const items = parsed?.data?.models;
+              if (Array.isArray(items) && items.length > 0) {
+                const list = items.map((m) => m.label || m.id).filter(Boolean);
+                setShared(cacheKey, list);
+                this.loadingModels = false;
+                spawnCx.notify();
+                return;
+              }
+            }
+          }
           const pathPrefix = 'PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
           let cmd = "";
           if (bin === "agy") {
@@ -271,6 +379,68 @@ export default class NewMenu extends View {
           .text_color(picked ? t.accent : t.dim)
           .child(label),
       );
+  }
+
+  presetBar(idPrefix) {
+    const t = theme();
+    return h_flex()
+      .px(9)
+      .pb(5)
+      .gap(4)
+      .items_center()
+      .child(div().text_size(10).text_color(t.dim).mr(2).child("Preset"))
+      .children(
+        PRESETS.map((p) => {
+          const active = this.launchPreset === p.id;
+          return h_flex()
+            .id(`${idPrefix}-preset-${p.id}`)
+            .px(6)
+            .py(1)
+            .rounded(4)
+            .cursor_pointer()
+            .border_1()
+            .border_color(active ? t.accent : t.border)
+            .when(active, (el) => el.bg(t.accent + "22"))
+            .hover((s) => s.bg(t.hover))
+            .tooltip(p.tip)
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              this.launchPreset = p.id;
+              cx.notify();
+            })
+            .child(
+              div()
+                .text_size(10)
+                .font_weight(active ? 600 : 400)
+                .text_color(active ? t.accent : t.muted)
+                .child(p.label),
+            );
+        }),
+      );
+  }
+
+  resumeLastRow(space, proj = null) {
+    if (!this.lastConv || !this.lastResumeSpec?.argv?.length) return null;
+    const t = theme();
+    const title = this.lastConv.title || this.lastConv.id.slice(0, 8);
+    const shortTitle = title.length > 30 ? `${title.slice(0, 29)}…` : title;
+    const badge = h_flex()
+      .px(6)
+      .py(1)
+      .rounded(4)
+      .bg(t.raised)
+      .border_1()
+      .border_color(t.border)
+      .child(div().text_size(9.8).text_color(t.muted).child(this.lastConv.harness || "resume"));
+    return this.row(
+      proj ? "proj-resume-last" : "resume-last",
+      svg("mods/source-control/icons/refresh.svg").size(13).flex_none().text_color(t.accent),
+      `Resume: ${shortTitle}`,
+      () => this.resumeLastConversation(space, proj),
+      "",
+      true,
+      badge,
+    );
   }
 
   renderModelPicker() {
@@ -528,7 +698,11 @@ export default class NewMenu extends View {
               ),
           ),
         )
+        .child(this.presetBar("proj"))
         .child(div().h(1).mx(4).mb(4).bg(t.border))
+        .when(Boolean(this.lastConv && this.lastResumeSpec?.argv?.length), (el) =>
+          el.child(this.resumeLastRow(space, proj)),
+        )
         .child(
           this.row(
             "proj-term",
@@ -576,8 +750,9 @@ export default class NewMenu extends View {
         );
     }
 
-    const extraH = defaultAgent ? 78 : 0;
-    return v_flex().min_h(0).w_full().h(Math.min(560, 178 + extraH + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    const resumeH = this.lastConv && this.lastResumeSpec?.argv?.length ? 32 : 0;
+    const extraH = (defaultAgent ? 78 : 0) + 28 + resumeH;
+    return v_flex().min_h(0).w_full().h(Math.min(600, 178 + extraH + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -587,6 +762,9 @@ export default class NewMenu extends View {
         closeOverlay(props().overlay);
         this.launchAgent(agent, space, false);
       })
+      .when(Boolean(this.lastConv && this.lastResumeSpec?.argv?.length), (el) =>
+        el.child(this.resumeLastRow(space, null)),
+      )
       .when(Boolean(defaultAgent), el => el
         .child(this.row(
           `default-${defaultAgent.key}`,
@@ -692,6 +870,7 @@ export default class NewMenu extends View {
                 )
             )
         )
+        .child(this.presetBar("space"))
         .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
           .children(choices.map((a, i) => {
             const num = defaultAgent ? i + 2 : i + 1;

@@ -17,6 +17,7 @@ import {
   theme,
   shared,
   setShared,
+  home,
   checking,
 } from "herdr";
 import { tr } from "./i18n.js";
@@ -313,6 +314,9 @@ export default class JamesRoutines extends View {
     this.agentKey = "__default__";
     this.installedAgents = [];
     this.agentsMachine = undefined;
+    this.harnessSchedules = [];
+    this.harnessSchedulesLoading = false;
+    this.harnessSchedulesMeta = null;
 
     this.nameInput = InputState.new({ placeholder: tr("routines.name_placeholder") });
     this.cmdInput = InputState.new({ placeholder: tr("routines.cmd_placeholder") });
@@ -324,8 +328,93 @@ export default class JamesRoutines extends View {
 
     if (!checking()) {
       this.loadAgents(null, cx);
-      cx.timer.every(15000, (timerCx) => timerCx.notify());
+      this.loadHarnessSchedules(cx);
+      cx.timer.every(15000, (timerCx) => {
+        this.loadHarnessSchedules(timerCx);
+        timerCx.notify();
+      });
     }
+  }
+
+  loadHarnessSchedules(cx) {
+    if (checking() || this.harnessSchedulesLoading) return;
+    const activeSpace = spaces().find((s) => s.active);
+    if (activeSpace?.machine) {
+      this.harnessSchedules = [];
+      this.harnessSchedulesMeta = null;
+      return;
+    }
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const proj = activeSpace?.id
+      ? projects.find((p) => (p.spaceIds ?? []).includes(activeSpace.id))
+      : null;
+    const args = ["--agent", "harness", "subagents"];
+    if (proj?.id) args.push("--project", proj.id);
+    else if (activeSpace?.folder) args.push("--folder", activeSpace.folder);
+    this.harnessSchedulesLoading = true;
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, args).catch(() => null);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            const all = Array.isArray(parsed.data.items) ? parsed.data.items : [];
+            this.harnessSchedules = all.filter((it) => it.kind === "schedule");
+            this.harnessSchedulesMeta = {
+              harness: parsed.data.harness || "",
+              conversationId: parsed.data.conversationId || "",
+              title: parsed.data.title || "",
+            };
+          }
+        }
+      } catch {
+        // ignore transient CLI errors
+      } finally {
+        this.harnessSchedulesLoading = false;
+        spawnCx.notify();
+      }
+    });
+  }
+
+  promoteScheduleToRoutine(item, cx) {
+    this.adding = true;
+    this.editingId = null;
+    this.engine = "os";
+    this.mode = "agent";
+    this.presetId = item.cronExpression ? "cron" : "1h";
+    this.nameInput.set_value(item.title || "Agent schedule");
+    this.cmdInput.set_value(item.summary || item.title || "");
+    if (item.cronExpression) {
+      this.cronInput.set_value(item.cronExpression);
+    }
+    cx.notify();
+  }
+
+  runScheduleNow(item) {
+    const prompt = item.summary || item.title;
+    if (!prompt) return;
+    const activeSpace = spaces().find((s) => s.active);
+    const defKey = shared("james.defaultAgent");
+    const ag = this.installedAgents.find((a) => a.key === defKey) || this.installedAgents[0];
+    if (!ag?.run?.length) {
+      notify({ title: "No installed agent", body: "Configure a Default Agent in Settings.", level: "warning" });
+      return;
+    }
+    const bin = (ag.run[0] ?? "").split("/").pop();
+    const argv = bin === "agy" ? [...ag.run, "-i", prompt] : ag.run;
+    const task = bin === "agy" ? undefined : prompt;
+    if (activeSpace?.id) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("space.select", { id: activeSpace.id });
+    }
+    run("tab.new", {
+      name: item.title ? `Schedule: ${item.title.slice(0, 22)}` : "Agent Schedule",
+      space: activeSpace?.id,
+      argv,
+      ...(task ? { task } : {}),
+    });
+    notify({ title: "Schedule triggered", body: item.title || prompt.slice(0, 60), level: "info" });
   }
 
   loadAgents(machine, cx) {
@@ -1627,6 +1716,224 @@ export default class JamesRoutines extends View {
                   )
                 );
             })
+          )
+          // Agent Harness Schedules & Crons section
+          .child(
+            v_flex()
+              .mt(10)
+              .pt(12)
+              .gap(8)
+              .border_t(1)
+              .border_color(t.border)
+              .child(
+                h_flex()
+                  .items_center()
+                  .justify_between()
+                  .child(
+                    h_flex()
+                      .gap(8)
+                      .items_center()
+                      .child(
+                        div()
+                          .text_size(11.5)
+                          .font_weight(600)
+                          .text_color(t.muted)
+                          .child("AGENT SCHEDULES & CRONS")
+                      )
+                      .when(this.harnessSchedules.length > 0, (el) =>
+                        el.child(
+                          div()
+                            .px(6)
+                            .py(1)
+                            .rounded(4)
+                            .bg(t.raised)
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(10.5)
+                            .text_color(t.accent)
+                            .child(`${this.harnessSchedules.length} active`)
+                        )
+                      )
+                  )
+                  .child(
+                    h_flex()
+                      .gap(6)
+                      .child(
+                        div()
+                          .id("rt-harness-sched-open-tasks")
+                          .px(7)
+                          .py(3)
+                          .rounded(5)
+                          .cursor_pointer()
+                          .bg(t.raised)
+                          .border_1()
+                          .border_color(t.border)
+                          .text_size(10.8)
+                          .text_color(t.muted)
+                          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                          .on_mouse_down("left", (_ev, cx) => {
+                            cx.stop_propagation();
+                            run("layout.select", { stack: "panel-body", child: "tasks" });
+                            run("layout.show", { id: "panel" });
+                          })
+                          .child("Subagents & Tasks")
+                      )
+                      .child(
+                        div()
+                          .id("rt-harness-sched-refresh")
+                          .px(7)
+                          .py(3)
+                          .rounded(5)
+                          .cursor_pointer()
+                          .bg(t.raised)
+                          .border_1()
+                          .border_color(t.border)
+                          .text_size(10.8)
+                          .text_color(t.muted)
+                          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                          .on_mouse_down("left", (_ev, cx) => {
+                            cx.stop_propagation();
+                            this.loadHarnessSchedules(cx);
+                          })
+                          .child(this.harnessSchedulesLoading ? "…" : "Refresh")
+                      )
+                  )
+              )
+              .when(this.harnessSchedules.length === 0, (el) =>
+                el.child(
+                  div()
+                    .p(10)
+                    .rounded(8)
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(11.5)
+                    .text_color(t.dim)
+                    .child("No active agent schedules or crons detected in the current session.")
+                )
+              )
+              .when(this.harnessSchedules.length > 0, (el) =>
+                el.children(
+                  this.harnessSchedules.map((item, idx) => {
+                    const isActive = item.status === "scheduled" || item.status === "running";
+                    const dotColor = isActive
+                      ? (t.working ?? t.accent)
+                      : item.status === "error"
+                        ? t.blocked
+                        : t.dim;
+                    return v_flex()
+                      .id(`rt-hsched-${idx}`)
+                      .p(10)
+                      .gap(6)
+                      .rounded(8)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.border)
+                      .child(
+                        h_flex()
+                          .items_center()
+                          .justify_between()
+                          .gap(8)
+                          .child(
+                            h_flex()
+                              .flex_1()
+                              .min_w(0)
+                              .gap(8)
+                              .items_center()
+                              .child(div().size(7).rounded(4).flex_none().bg(dotColor))
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .truncate()
+                                  .text_size(12.5)
+                                  .font_weight(600)
+                                  .text_color(t.foreground)
+                                  .child(item.title || "Scheduled Task")
+                              )
+                              .when(Boolean(item.cronExpression), (r) =>
+                                r.child(
+                                  div()
+                                    .px(6)
+                                    .py(1)
+                                    .rounded(4)
+                                    .bg(t.background)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(10.5)
+                                    .text_color(t.accent)
+                                    .child(item.cronExpression)
+                                )
+                              )
+                              .child(
+                                div()
+                                  .px(6)
+                                  .py(1)
+                                  .rounded(4)
+                                  .bg(t.background)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .text_size(10)
+                                  .text_color(t.muted)
+                                  .child(item.status || "scheduled")
+                              )
+                          )
+                          .child(
+                            h_flex()
+                              .gap(6)
+                              .flex_none()
+                              .child(
+                                div()
+                                  .id(`rt-hsched-run-${idx}`)
+                                  .px(8)
+                                  .py(3)
+                                  .rounded(5)
+                                  .cursor_pointer()
+                                  .border_1()
+                                  .border_color(t.accent + "66")
+                                  .bg(t.selected)
+                                  .text_size(10.8)
+                                  .text_color(t.foreground)
+                                  .hover((s) => s.bg(t.hover))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.runScheduleNow(item);
+                                  })
+                                  .child("Run now")
+                              )
+                              .child(
+                                div()
+                                  .id(`rt-hsched-promote-${idx}`)
+                                  .px(8)
+                                  .py(3)
+                                  .rounded(5)
+                                  .cursor_pointer()
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .bg(t.background)
+                                  .text_size(10.8)
+                                  .text_color(t.muted)
+                                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.promoteScheduleToRoutine(item, cx);
+                                  })
+                                  .child("Promote to Routine")
+                              )
+                          )
+                      )
+                      .when(Boolean(item.summary), (card) =>
+                        card.child(
+                          div()
+                            .truncate()
+                            .text_size(11.2)
+                            .text_color(t.muted)
+                            .child(item.summary)
+                        )
+                      );
+                  })
+                )
+              )
           )
       );
   }
