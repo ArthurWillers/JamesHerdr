@@ -28,6 +28,7 @@ type Adapter interface {
 	ReadArtifact(convID, relPath string) (*ArtifactContent, error)
 	DeleteArtifact(convID, relPath string) error
 	ListSubagents(convID string) ([]SubagentRun, error)
+	ReadSubagentMessages(convID, targetID string) ([]SubagentMessage, error)
 	ListFileTouches(convID string) ([]FileTouch, error)
 	GetStatus(filter StatusFilter) (*SessionStatus, error)
 

@@ -534,21 +534,68 @@ func runHarnessArtifacts(reg *harness.Registry, args []string) int {
 }
 
 func runHarnessSubagents(reg *harness.Registry, args []string) int {
-	var hName, convID string
-	for i := 0; i < len(args); i++ {
-		if (args[i] == "--harness" || args[i] == "-H") && i+1 < len(args) {
-			i++
-			hName = args[i]
-		} else if convID == "" {
-			convID = args[i]
-		}
+	if len(args) > 0 && (args[0] == "messages" || args[0] == "msg" || args[0] == "log" || args[0] == "logs") {
+		return runHarnessSubagentMessages(reg, args[1:])
 	}
-	if convID == "" {
-		return outErr("usage", "Usage: jh harness subagents <conv-id> [--harness H]")
+	var hName, convID, folderArg, projArg string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--harness", "-H":
+			if i+1 < len(args) {
+				i++
+				hName = args[i]
+			}
+		case "--conv", "--conversation":
+			if i+1 < len(args) {
+				i++
+				convID = args[i]
+			}
+		case "--folder", "--cwd":
+			if i+1 < len(args) {
+				i++
+				folderArg = args[i]
+			}
+		case "--project":
+			if i+1 < len(args) {
+				i++
+				projArg = args[i]
+			}
+		default:
+			if !strings.HasPrefix(args[i], "-") && convID == "" {
+				convID = args[i]
+			}
+		}
 	}
 	ad, err := reg.Get(hName)
 	if err != nil {
 		return harnessErr(err)
+	}
+	var convTitle, convStatus, convModel string
+	if st, serr := ad.GetStatus(harness.StatusFilter{
+		ConversationID: convID,
+		Folder:         folderArg,
+		Folders:        projectFoldersByNeedle(projArg),
+	}); serr == nil && st != nil {
+		if convID == "" {
+			convID = st.ConversationID
+		}
+		convTitle = st.Title
+		convStatus = st.Status
+		convModel = st.Model
+	}
+	if convID == "" {
+		if agentMode {
+			return outOK(map[string]any{
+				"conversationId": "",
+				"title":          "",
+				"status":         "none",
+				"model":          "",
+				"harness":        ad.ID(),
+				"items":          []harness.SubagentRun{},
+			}, "")
+		}
+		fmt.Println("(no active or recent conversation found)")
+		return 0
 	}
 	items, err := ad.ListSubagents(convID)
 	if err != nil {
@@ -558,14 +605,73 @@ func runHarnessSubagents(reg *harness.Registry, args []string) int {
 		items = []harness.SubagentRun{}
 	}
 	if agentMode {
-		return outOK(map[string]any{"conversationId": convID, "harness": ad.ID(), "items": items}, "")
+		return outOK(map[string]any{
+			"conversationId": convID,
+			"title":          convTitle,
+			"status":         convStatus,
+			"model":          convModel,
+			"harness":        ad.ID(),
+			"items":          items,
+		}, "")
 	}
 	if len(items) == 0 {
-		fmt.Println("(no subagents, workflows, or schedules)")
+		fmt.Println("(no subagents, workflows, or tasks)")
 		return 0
 	}
 	for _, s := range items {
 		fmt.Printf("%-9s  %-10s  %s\n", s.Kind, s.Status, s.Title)
+	}
+	return 0
+}
+
+func runHarnessSubagentMessages(reg *harness.Registry, args []string) int {
+	var hName string
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		if (args[i] == "--harness" || args[i] == "-H") && i+1 < len(args) {
+			i++
+			hName = args[i]
+		} else if !strings.HasPrefix(args[i], "-") {
+			pos = append(pos, args[i])
+		}
+	}
+	if len(pos) < 1 {
+		return outErr("usage", "Usage: jh harness subagents messages <conv-id> [target-id] [--harness H]")
+	}
+	convID := pos[0]
+	targetID := ""
+	if len(pos) > 1 {
+		targetID = pos[1]
+	}
+	ad, err := reg.Get(hName)
+	if err != nil {
+		return harnessErr(err)
+	}
+	msgs, err := ad.ReadSubagentMessages(convID, targetID)
+	if err != nil {
+		return harnessErr(err)
+	}
+	if msgs == nil {
+		msgs = []harness.SubagentMessage{}
+	}
+	if agentMode {
+		return outOK(map[string]any{
+			"conversationId": convID,
+			"targetId":       targetID,
+			"harness":        ad.ID(),
+			"messages":       msgs,
+		}, "")
+	}
+	if len(msgs) == 0 {
+		fmt.Println("(no messages or logs)")
+		return 0
+	}
+	for _, m := range msgs {
+		label := m.Kind
+		if m.ToolName != "" {
+			label = m.ToolName
+		}
+		fmt.Printf("[%d] %-12s  %s\n", m.StepIndex, label, m.Text)
 	}
 	return 0
 }
@@ -942,7 +1048,8 @@ Usage:
   jh [--agent] harness conversations delete <id> [--harness H]
   jh [--agent] harness conversations resume-cmd <id> [--harness H] [--model M]
   jh [--agent] harness artifacts <list|read> <conv-id> [rel-path] [--harness H]
-  jh [--agent] harness subagents <conv-id> [--harness H]
+  jh [--agent] harness subagents [conv-id] [--folder DIR] [--project P] [--harness H]
+  jh [--agent] harness subagents messages <conv-id> [target-id] [--harness H]
   jh [--agent] harness files <conv-id> [--harness H]
   jh [--agent] harness status [--conv ID | --folder DIR | --project P] [--harness H]
   jh [--agent] harness customizations [--harness H] [--cwd DIR]

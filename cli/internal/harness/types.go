@@ -138,17 +138,40 @@ type SubagentRun struct {
 	ID             string `json:"id"`
 	ConversationID string `json:"conversationId"`
 	ParentID       string `json:"parentId,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	LogPath        string `json:"logPath,omitempty"`
 	Harness        string `json:"harness"`
-	Kind           string `json:"kind"` // subagent, workflow, schedule
+	Kind           string `json:"kind"` // subagent, workflow, task, schedule
 	Role           string `json:"role,omitempty"`
 	TypeName       string `json:"typeName,omitempty"`
 	Title          string `json:"title"`
-	Status         string `json:"status"` // running, done, idle, error, scheduled
+	Status         string `json:"status"` // running, done, idle, error, stopped, scheduled
 	Model          string `json:"model,omitempty"`
+	StepCount      int    `json:"stepCount,omitempty"`
+	Open           bool   `json:"open,omitempty"`
+	Duration       string `json:"duration,omitempty"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
 	StartedAt      string `json:"startedAt,omitempty"`
 	UpdatedAt      string `json:"updatedAt,omitempty"`
 	Summary        string `json:"summary,omitempty"`
+	Output         string `json:"output,omitempty"`
+	HasMessages    bool   `json:"hasMessages,omitempty"`
 	CronExpression string `json:"cronExpression,omitempty"`
+}
+
+// SubagentMessage represents a normalized message, tool call, or log block in a subagent/task thread.
+type SubagentMessage struct {
+	StepIndex    int    `json:"stepIndex"`
+	Kind         string `json:"kind"` // prompt, thinking, tool, message, log
+	Role         string `json:"role,omitempty"`
+	ToolName     string `json:"toolName,omitempty"`
+	ToolSummary  string `json:"toolSummary,omitempty"`
+	Text         string `json:"text"`
+	Status       string `json:"status,omitempty"`
+	Model        string `json:"model,omitempty"`
+	CreatedAt    string `json:"createdAt,omitempty"`
+	InputTokens  int64  `json:"inputTokens,omitempty"`
+	OutputTokens int64  `json:"outputTokens,omitempty"`
 }
 
 // FileTouch records a file creation or edit performed during a conversation.
@@ -172,9 +195,15 @@ type SessionStatus struct {
 	ConversationID  string `json:"conversationId,omitempty"`
 	Title           string `json:"title,omitempty"`
 	Model           string `json:"model,omitempty"`
-	Status          string `json:"status"` // running, idle, cancelling, none
+	Status          string `json:"status"` // running, idle, cancelling, error, none
+	NeedsApproval   bool   `json:"needsApproval,omitempty"`
+	ApprovalReason  string `json:"approvalReason,omitempty"`
 	ActiveSubagents int    `json:"activeSubagents"`
 	TotalSubagents  int    `json:"totalSubagents"`
+	ActiveWorkflows int    `json:"activeWorkflows,omitempty"`
+	TotalWorkflows  int    `json:"totalWorkflows,omitempty"`
+	ActiveTasks     int    `json:"activeTasks,omitempty"`
+	TotalTasks      int    `json:"totalTasks,omitempty"`
 	ActiveSchedules int    `json:"activeSchedules"`
 	InputTokens     int64  `json:"inputTokens,omitempty"`
 	OutputTokens    int64  `json:"outputTokens,omitempty"`

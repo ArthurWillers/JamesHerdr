@@ -114,8 +114,11 @@ func (s *stubAdapter) ReadArtifact(string, string) (*ArtifactContent, error) {
 	return nil, ErrNotSupported
 }
 func (s *stubAdapter) DeleteArtifact(string, string) error               { return ErrNotSupported }
-func (s *stubAdapter) ListSubagents(string) ([]SubagentRun, error)       { return nil, ErrNotSupported }
-func (s *stubAdapter) ListFileTouches(string) ([]FileTouch, error)       { return nil, ErrNotSupported }
+func (s *stubAdapter) ListSubagents(string) ([]SubagentRun, error) { return nil, ErrNotSupported }
+func (s *stubAdapter) ReadSubagentMessages(string, string) ([]SubagentMessage, error) {
+	return nil, ErrNotSupported
+}
+func (s *stubAdapter) ListFileTouches(string) ([]FileTouch, error) { return nil, ErrNotSupported }
 func (s *stubAdapter) GetStatus(StatusFilter) (*SessionStatus, error)    { return nil, ErrNotSupported }
 func (s *stubAdapter) ListPlugins() ([]Plugin, error)                    { return nil, ErrNotSupported }
 func (s *stubAdapter) SetPluginEnabled(string, bool) error               { return ErrNotSupported }

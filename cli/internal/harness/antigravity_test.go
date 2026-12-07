@@ -122,11 +122,15 @@ func TestAntigravityArtifactsAndTranscriptParsing(t *testing.T) {
 	if len(subs) != 3 {
 		t.Fatalf("expected 3 subagent/workflow/schedule items, got %d: %+v", len(subs), subs)
 	}
-	if subs[0].Kind != "subagent" || subs[0].Role != "Code Reviewer" {
-		t.Errorf("unexpected subagent item: %+v", subs[0])
+	byKind := map[string]SubagentRun{}
+	for _, s := range subs {
+		byKind[s.Kind] = s
 	}
-	if subs[1].Kind != "workflow" || subs[2].Kind != "schedule" || subs[2].CronExpression != "*/5 * * * *" {
-		t.Errorf("unexpected workflow/schedule items: %+v %+v", subs[1], subs[2])
+	if byKind["subagent"].Role != "Code Reviewer" {
+		t.Errorf("unexpected subagent item: %+v", byKind["subagent"])
+	}
+	if byKind["workflow"].Title != "Fan out tests" || byKind["schedule"].CronExpression != "*/5 * * * *" {
+		t.Errorf("unexpected workflow/schedule items: %+v %+v", byKind["workflow"], byKind["schedule"])
 	}
 
 	files, err := ad.ListFileTouches(convID)
@@ -135,6 +139,107 @@ func TestAntigravityArtifactsAndTranscriptParsing(t *testing.T) {
 	}
 	if len(files) != 2 || files[0].Action != "create" || files[1].Action != "edit" {
 		t.Errorf("unexpected file touches: %+v", files)
+	}
+}
+
+func TestAntigravityBackgroundTasksAndLifecycle(t *testing.T) {
+	ad, _ := newTestAntigravity(t)
+	convID := "conv-tasks"
+	brain := ad.brainDir(convID)
+	if err := os.MkdirAll(filepath.Join(brain, ".system_generated", "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	transcript := strings.Join([]string{
+		`{"step_index":1,"status":"DONE","created_at":"2026-12-04T18:00:00Z","tool_calls":[{"name":"run_command","arguments":{"CommandLine":"npm run dev","IsDaemon":true,"WaitMsBeforeAsync":500,"toolSummary":"Dev server startup"}}]}`,
+		`{"step_index":2,"status":"DONE","created_at":"2026-12-04T18:00:05Z","tool_calls":[{"name":"run_command","arguments":{"CommandLine":"go test ./...","IsDaemon":false,"WaitMsBeforeAsync":5000,"toolSummary":"Sync unit tests"}}]}`,
+		`{"step_index":3,"status":"RUNNING","created_at":"2026-12-04T18:00:10Z","tool_calls":[{"name":"run_command","arguments":{"CommandLine":"./scripts/long-build.sh","IsDaemon":"false","WaitMsBeforeAsync":"500","toolSummary":"Async build"}}]}`,
+		`{"step_index":4,"status":"RUNNING","created_at":"2026-12-04T18:00:15Z","tool_calls":[{"name":"invoke_subagent","arguments":{"Role":"Debugger","TypeName":"self","Prompt":"Debug build"}}]}`,
+		`{"step_index":5,"status":"DONE","created_at":"2026-12-04T18:00:20Z","tool_calls":[{"name":"manage_task","arguments":{"Action":"kill","TaskId":"step-1-task-0"}}]}`,
+		`{"step_index":6,"status":"DONE","created_at":"2026-12-04T18:00:25Z","tool_calls":[{"name":"manage_subagents","arguments":{"Action":"kill_all"}}]}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(ad.transcriptPath(convID), []byte(transcript), 0o644)
+
+	items, err := ad.ListSubagents(convID)
+	if err != nil {
+		t.Fatalf("ListSubagents failed: %v", err)
+	}
+	// Expect 2 tasks (step 1 daemon + step 3 async 500ms) + 1 subagent (step 4); step 2 sync 5000ms must be excluded.
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items, got %d: %+v", len(items), items)
+	}
+	// Step 3 async build is still running, so it must sort first.
+	if items[0].Kind != "task" || items[0].Status != "running" || items[0].Title != "Async build" {
+		t.Errorf("expected running async task sorted first, got %+v", items[0])
+	}
+	byID := map[string]SubagentRun{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	if byID["step-1-task-0"].Status != "stopped" {
+		t.Errorf("expected daemon task to be stopped via manage_task, got %+v", byID["step-1-task-0"])
+	}
+	if byID["step-4-sub-0"].Status != "stopped" {
+		t.Errorf("expected subagent to be stopped via manage_subagents, got %+v", byID["step-4-sub-0"])
+	}
+}
+
+func TestAntigravityLifecycleCorrelationAndMessages(t *testing.T) {
+	ad, _ := newTestAntigravity(t)
+	convID := "conv-parent"
+	childID := "conv-child-1"
+	for _, cid := range []string{convID, childID} {
+		if err := os.MkdirAll(filepath.Join(ad.brainDir(cid), ".system_generated", "logs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	parentTranscript := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T02:57:09Z","tool_calls":[{"name":"invoke_subagent","arguments":{"Role":"Mod Inspector","TypeName":"research","Model":"flash_lite","Prompt":"List mods"}},{"name":"run_command","arguments":{"CommandLine":"sleep 120","IsDaemon":true,"WaitMsBeforeAsync":500,"toolSummary":"Demo daemon"}}]}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2026-12-05T02:57:10Z","content":"Created the following subagent:\n{\n  \"conversationId\": \"conv-child-1\"\n}"}`,
+		`{"step_index":3,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-05T02:57:10Z","content":"Tool is running as a background task with task id: conv-parent/task-3\n"}`,
+		`{"step_index":4,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-05T02:57:15Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T02:57:15Z sender=conv-child-1 priority=MESSAGE_PRIORITY_HIGH content=Found 20 mods.\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":5,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-05T02:59:10Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-05T02:59:10Z sender=conv-parent/task-3 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-parent/task-3\" finished with result:\nDuration: 2m0s\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(ad.transcriptPath(convID), []byte(parentTranscript), 0o644)
+
+	childTranscript := strings.Join([]string{
+		`{"step_index":0,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-05T02:57:10Z","content":"<SYSTEM_MESSAGE>\n[Message] sender=conv-parent content=List mods\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T02:57:11Z","model":"gemini-3.5-flash-lite","tool_calls":[{"name":"run_command","arguments":{"CommandLine":"ls mods","toolSummary":"List mods"}}]}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2026-12-05T02:57:12Z","content":"Created At: 2026-12-05\nCompleted At: 2026-12-05\nCommand exited with code 0.\nactivity-bar\njames-tasks"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T02:57:13Z","model":"gemini-3.5-flash-lite","input_tokens":100,"output_tokens":20,"tool_calls":[{"name":"send_message","arguments":{"Message":"Found 20 mods.","Recipient":"conv-parent"}}]}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(ad.transcriptPath(childID), []byte(childTranscript), 0o644)
+
+	items, err := ad.ListSubagents(convID)
+	if err != nil {
+		t.Fatalf("ListSubagents failed: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 correlated items, got %d: %+v", len(items), items)
+	}
+	byID := map[string]SubagentRun{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	sub := byID[childID]
+	if sub.Title != "Mod Inspector" || sub.Output != "Found 20 mods." || !sub.HasMessages || sub.Model != "gemini-3.5-flash-lite" {
+		t.Errorf("unexpected correlated subagent: %+v", sub)
+	}
+	task := byID["conv-parent/task-3"]
+	if task.Status != "done" || task.Duration != "2m0s" || task.ExitCode == nil || *task.ExitCode != 0 {
+		t.Errorf("unexpected correlated finished task: %+v", task)
+	}
+
+	msgs, err := ad.ReadSubagentMessages(convID, childID)
+	if err != nil {
+		t.Fatalf("ReadSubagentMessages failed: %v", err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (prompt, tool, message), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Kind != "prompt" || msgs[1].Kind != "tool" || !strings.Contains(msgs[1].Text, "james-tasks") || msgs[2].Kind != "message" || msgs[2].Text != "Found 20 mods." {
+		t.Errorf("unexpected subagent messages: %+v", msgs)
 	}
 }
 

@@ -153,6 +153,52 @@ func (a *AntigravityAdapter) SetPolicy(key, value string) (*PolicyConfig, error)
 		if err := writeConfig(c); err != nil {
 			return nil, err
 		}
+	case "allowAdd", "allowRemove", "denyAdd", "denyRemove":
+		if v == "" {
+			return nil, fmt.Errorf("empty rule value for %s", k)
+		}
+		c := a.readConfigJSON()
+		us, _ := c["userSettings"].(map[string]any)
+		if us == nil {
+			us = map[string]any{}
+		}
+		grants, _ := us["globalPermissionGrants"].(map[string]any)
+		if grants == nil {
+			grants = map[string]any{}
+		}
+		listKey := "allow"
+		if strings.HasPrefix(k, "deny") {
+			listKey = "deny"
+		}
+		cur := toStringSlice(grants[listKey])
+		var next []string
+		if strings.HasSuffix(k, "Add") {
+			exists := false
+			for _, item := range cur {
+				if item == v {
+					exists = true
+				}
+				next = append(next, item)
+			}
+			if !exists {
+				next = append(next, v)
+			}
+		} else {
+			for _, item := range cur {
+				if item != v {
+					next = append(next, item)
+				}
+			}
+		}
+		if next == nil {
+			next = []string{}
+		}
+		grants[listKey] = next
+		us["globalPermissionGrants"] = grants
+		c["userSettings"] = us
+		if err := writeConfig(c); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("unknown policy key: %s", k)
 	}
