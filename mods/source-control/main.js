@@ -1540,7 +1540,7 @@ fi
 
     cx.spawn(async (cx) => {
       try {
-        const [statusRes, statRes, diffRes] = await Promise.all([
+        const [statusRes, statRes, diffRes, logRes] = await Promise.all([
           exec(
             "git",
             useStaged
@@ -1562,6 +1562,7 @@ fi
                   ...READ,
                   "diff",
                   "--cached",
+                  "-U1",
                   "--no-color",
                   "--no-ext-diff",
                   ...excludeSpec,
@@ -1570,15 +1571,27 @@ fi
                   ...READ,
                   "diff",
                   "HEAD",
+                  "-U1",
                   "--no-color",
                   "--no-ext-diff",
                   ...excludeSpec,
                 ],
             { cwd: root, on }
           ),
+          exec("git", [...READ, "log", "-n5", "--format=%s"], { cwd: root, on }).catch(() => null),
         ]);
 
-        let diffText = (diffRes.stdout || "").trim();
+        let diffText = (diffRes.stdout || "")
+          .split("\n")
+          .filter(
+            (l) =>
+              !l.startsWith("index ") &&
+              !l.startsWith("similarity index ") &&
+              !l.startsWith("old mode ") &&
+              !l.startsWith("new mode ")
+          )
+          .join("\n")
+          .trim();
         if (!useStaged && !diffText && freshSnapshot.length > 0) {
           const previews = [];
           for (const f of freshSnapshot) {
@@ -1603,27 +1616,36 @@ fi
         }
 
         const MAX_DIFF = 16000;
+        const cutAtLine = (s, max) => {
+          if (s.length <= max) return s;
+          const idx = s.lastIndexOf("\n", max);
+          return s.slice(0, idx > 0 ? idx : max);
+        };
         let balancedDiff = diffText;
         if (diffText.length > MAX_DIFF) {
           const chunks = diffText.split(/(?=^diff --git )/m).filter(Boolean);
           if (chunks.length > 1) {
             const perFile = Math.max(600, Math.floor(MAX_DIFF / chunks.length));
-            balancedDiff = chunks
-              .map((c) =>
-                c.length > perFile
-                  ? c.slice(0, perFile) + "\n… (file diff truncated)"
-                  : c
-              )
-              .join("\n")
-              .slice(0, MAX_DIFF);
+            balancedDiff = cutAtLine(
+              chunks
+                .map((c) =>
+                  c.length > perFile
+                    ? cutAtLine(c, perFile) + "\n… (file diff truncated)"
+                    : c
+                )
+                .join("\n"),
+              MAX_DIFF
+            );
           } else {
-            balancedDiff = diffText.slice(0, MAX_DIFF);
+            balancedDiff = cutAtLine(diffText, MAX_DIFF);
           }
         }
 
+        const recentSubjects = (logRes?.stdout || "").trim();
         const fullPrompt =
           `${promptText}\n\n` +
           `${FIXED_RULES}\n\n` +
+          (recentSubjects ? `Recent commits (match style/conventions):\n${recentSubjects}\n\n` : "") +
           `Git status (${useStaged ? "staged only" : "working tree"}):\n${statusOut}\n\n` +
           (statOut ? `Diff stat:\n${statOut}\n\n` : "") +
           `Git diff:\n${balancedDiff}` +

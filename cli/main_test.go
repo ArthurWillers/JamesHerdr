@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -316,5 +317,75 @@ func TestAgentLaunchProjectResolution(t *testing.T) {
 	})
 	if code == 0 || !strings.Contains(out, `"not_found"`) {
 		t.Fatalf("expected not_found for closed space, got (%d): %s", code, out)
+	}
+}
+
+func TestGitCompactCommands(t *testing.T) {
+	tmp := setupTestEnv(t)
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runG := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runG("init")
+	runG("config", "user.email", "test@example.com")
+	runG("config", "user.name", "Test")
+	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte("{\"v\":1}\n"), 0o644)
+	runG("add", "-A")
+	runG("commit", "-m", "chore: init")
+
+	// Modify both app.go and package-lock.json, plus untracked note.txt
+	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package main\nfunc main() { println(1) }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte("{\"v\":2}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "note.txt"), []byte("hi\n"), 0o644)
+
+	agentMode = true
+
+	// 1. jh git status
+	code, out := captureStdout(t, func() int {
+		return runGit([]string{"status", repo})
+	})
+	if code != 0 || !strings.Contains(out, `"clean":false`) || !strings.Contains(out, "note.txt") {
+		t.Fatalf("unexpected git status output (%d): %s", code, out)
+	}
+
+	// 2. jh git diff should exclude package-lock.json by default and strip index lines
+	code, out = captureStdout(t, func() int {
+		return runGit([]string{"diff", repo})
+	})
+	if code != 0 {
+		t.Fatalf("git diff failed (%d): %s", code, out)
+	}
+	if !strings.Contains(out, "app.go") || strings.Contains(out, `"diff":"diff --git a/package-lock.json`) {
+		t.Fatalf("unexpected git diff output: %s", out)
+	}
+	if !strings.Contains(out, `"skipped":[{"path":"package-lock.json"`) {
+		t.Fatalf("expected package-lock.json in skipped, got: %s", out)
+	}
+	if strings.Contains(out, `\nindex `) {
+		t.Fatalf("expected index headers stripped from compact diff, got: %s", out)
+	}
+
+	// 3. jh git commit --all
+	code, out = captureStdout(t, func() int {
+		return runGit([]string{"commit", "-C", repo, "--all", "-m", "feat: add print"})
+	})
+	if code != 0 || !strings.Contains(out, `"subject":"feat: add print"`) {
+		t.Fatalf("git commit failed (%d): %s", code, out)
+	}
+
+	// 4. jh git log
+	code, out = captureStdout(t, func() int {
+		return runGit([]string{"log", repo, "-n", "2"})
+	})
+	if code != 0 || !strings.Contains(out, "feat: add print") || !strings.Contains(out, "chore: init") {
+		t.Fatalf("unexpected git log output (%d): %s", code, out)
 	}
 }

@@ -94,6 +94,13 @@ When you need a recurring utility, parser, automation, or helper that does not e
 - `jh tool add <name> --lang python|go [--project <p>|--general] [--desc "..."] [--file <path>]` — register (or scaffold) a reusable tool (`bash`/`sh`/`bin` also supported)
 - `jh tool run <name> [--project <p>|--general] [-- args...]` — run a tool (with `--agent`, returns structured JSON including `stdout`, `stderr`, `exitCode`, `durationMs`, and parsed `json` when stdout is JSON)
 - `jh tool rm <name> [--project <p>|--general]` — remove a tool and its files
+
+## 8. Token-Efficient Git (`jh git`)
+Prefer `jh --agent git <status|diff|log|commit>` over raw `git` commands for routine inspection and commits — it strips verbose headers, lockfiles/generated files, and redundant diff context:
+- `jh --agent git status [dir]` — compact JSON (`branch`, `ahead`, `behind`, `clean`, `staged`, `unstaged`, `untracked`, `conflicts`)
+- `jh --agent git diff [dir] [--staged] [--stat] [--max-lines N] [--context U] [--include-generated]` — compact diff (`-U1`, lockfiles/generated excluded by default with `skipped[]` summary, line-bounded)
+- `jh --agent git log [dir] [-n N]` — compact commit list (`hash`, `subject`, `author`, `age`)
+- `jh --agent git commit [dir] -m "<msg>" [--all | --files f1,f2]` — stage & commit returning `{hash, subject, filesChanged, insertions, deletions}`
 EOF
 
 ln -sf "$DATA_DIR/HERDR_AGENT.md" "$DATA_DIR/AGENTS.md"

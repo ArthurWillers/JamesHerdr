@@ -2874,6 +2874,7 @@ Usage:
   james-herdr [--agent] memory <status|run|search|...>   (optional akitaonrails/ai-memory integration)
   james-herdr [--agent] config <get [key] | set <key> <value>>
   james-herdr [--agent] todo <list|add|done|reopen|note|rm>
+  james-herdr [--agent] git <status|diff|log|commit> [args...]
   james-herdr [--agent] harness <list|models|launch-cmd|conversations|artifacts|subagents|files|status|customizations|plugins|skills|rules|mcp|policy>
   james-herdr git-scan [--auto-scan] [--primary DIR] [DIRS...]
   james-herdr guide`)
@@ -2927,6 +2928,8 @@ func main() {
 		os.Exit(runTodo(rest))
 	case "tool", "tools":
 		os.Exit(runTool(rest))
+	case "git":
+		os.Exit(runGit(rest))
 	case "harness":
 		os.Exit(runHarness(rest))
 	case "git-scan":
