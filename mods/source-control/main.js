@@ -298,10 +298,6 @@ export default class JamesChanges extends View {
     this.unstaged = [];
     this.stashes = [];
     this.commits = [];
-    this.sessionFiles = [];
-    this.sessionConvId = "";
-    this.sessionTitle = "";
-    this.sessionFilesLoading = false;
     this.lanes = 1;
     this.commitFiles = {}; // fullHash -> [{ path, status, add, del }]
     this.expandedCommit = null;
@@ -386,7 +382,6 @@ export default class JamesChanges extends View {
     followFileIcons(this, cx);
     this.discoverProjectRepos(cx, true);
     this.refresh(cx);
-    this.loadSessionTimeline(cx);
     cx.timer.every(10000, (timerCx) => {
       if (!isWindowAwake()) {
         this.wasWindowAwake = false;
@@ -396,189 +391,7 @@ export default class JamesChanges extends View {
       this.dirtyWhileHidden = false;
       this.discoverProjectRepos(timerCx);
       this.refresh(timerCx);
-      this.loadSessionTimeline(timerCx);
     });
-  }
-
-  loadSessionTimeline(cx) {
-    if (checking() || this.sessionFilesLoading || this.on) return;
-    const st = shared("james.harness.status");
-    const convId = st?.conversationId || "";
-    if (!convId || st?.status === "none") {
-      if (this.sessionFiles.length > 0) {
-        this.sessionFiles = [];
-        this.sessionConvId = "";
-        this.sessionTitle = "";
-        cx.notify();
-      }
-      return;
-    }
-    this.sessionFilesLoading = true;
-    const args = ["--agent", "harness", "files", convId];
-    if (st?.harness) args.push("--harness", st.harness);
-    const jhBin = `${home()}/.local/bin/james-herdr`;
-    cx.spawn(async (spawnCx) => {
-      try {
-        const res = await exec(jhBin, args).catch(() => null);
-        if (res?.code === 0 && res.stdout) {
-          const parsed = JSON.parse(res.stdout);
-          const raw = Array.isArray(parsed?.data?.files) ? parsed.data.files : [];
-          const rootNorm = (this.root || "").replace(/\/+$/, "");
-          const byPath = new Map();
-          for (const f of raw) {
-            if (!f?.path) continue;
-            const norm = String(f.path).replace(/\/+$/, "");
-            const inRepo = Boolean(rootNorm && (norm === rootNorm || norm.startsWith(rootNorm + "/")));
-            const relPath = inRepo ? norm.slice(rootNorm.length + 1) : norm;
-            const prev = byPath.get(norm);
-            if (!prev) {
-              byPath.set(norm, {
-                path: norm,
-                relPath,
-                inRepo,
-                action: f.action || "edit",
-                touches: 1,
-                lastStep: f.stepIndex ?? 0,
-                timestamp: f.timestamp || "",
-              });
-            } else {
-              prev.touches += 1;
-              if (f.action === "create" && prev.action !== "create") {
-                // keep create if originally created in this session
-              } else if (f.action) {
-                prev.action = f.action;
-              }
-              if ((f.stepIndex ?? 0) >= prev.lastStep) {
-                prev.lastStep = f.stepIndex ?? prev.lastStep;
-                prev.timestamp = f.timestamp || prev.timestamp;
-              }
-            }
-          }
-          const list = Array.from(byPath.values()).sort((a, b) => b.lastStep - a.lastStep);
-          this.sessionFiles = list;
-          this.sessionConvId = convId;
-          this.sessionTitle = st?.title || "";
-          spawnCx.notify();
-        }
-      } catch {
-        // ignore transient CLI errors
-      } finally {
-        this.sessionFilesLoading = false;
-      }
-    });
-  }
-
-  renderSessionTimelineRows(t) {
-    const stagedSet = new Set((this.staged ?? []).map((f) => f.path));
-    return this.sessionFiles.map((item, idx) => {
-          const parts = item.relPath.split("/");
-          const base = parts.pop() || item.relPath;
-          const dir = parts.join("/");
-          const actCode = item.action === "create" ? "A" : item.action === "delete" ? "D" : "M";
-          const actColor =
-            actCode === "A"
-              ? (t.done ?? t.accent)
-              : actCode === "D"
-                ? t.blocked
-                : (t.working ?? t.accent);
-          const isStaged = item.inRepo && stagedSet.has(item.relPath);
-          const isOpen = this.open?.path === item.relPath;
-          const ic = fileIcon(this.fileIcons, item.relPath || base, { light: isLight(t.background) });
-          return h_flex()
-            .id(`sc-session-file-${idx}`)
-            .h(24)
-            .px(8)
-            .gap(6)
-            .items_center()
-            .cursor_pointer()
-            .when(isOpen, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
-            .tooltip(
-              `${item.path}\nStep #${item.lastStep} · ${item.touches} ${item.touches === 1 ? "edit" : "edits"}\nClick for quick diff`
-            )
-            .on_mouse_down("left", (_ev, cx) => {
-              cx.stop_propagation();
-              if (item.inRepo && this.root) {
-                this.pickFile(item.relPath, isStaged, cx);
-              } else {
-                const slash = item.path.lastIndexOf("/");
-                const folder = slash > 0 ? item.path.slice(0, slash) : "/";
-                const rel = slash > 0 ? item.path.slice(slash + 1) : item.path;
-                openInBetterFiles({ root: folder, relative: rel, on: this.on, keep: false });
-              }
-            })
-            .child(
-              ic
-                ? image(ic).w(13).h(13).flex_none()
-                : svg(ICON.fileFallback).size(13).flex_none().text_color(t.muted)
-            )
-            .child(
-              h_flex()
-                .flex_1()
-                .min_w(0)
-                .gap(5)
-                .items_center()
-                .child(
-                  div()
-                    .truncate()
-                    .text_size(11.8)
-                    .text_color(t.foreground)
-                    .child(base)
-                )
-                .when(Boolean(dir), (el) =>
-                  el.child(
-                    div()
-                      .flex_1()
-                      .min_w(0)
-                      .truncate()
-                      .text_size(10.5)
-                      .text_color(t.dim)
-                      .child(dir)
-                  )
-                )
-            )
-            .when(item.touches > 1, (el) =>
-              el.child(
-                div()
-                  .flex_none()
-                  .text_size(10)
-                  .text_color(t.dim)
-                  .child(`×${item.touches}`)
-              )
-            )
-            .child(
-              div()
-                .id(`sc-session-open-file-${idx}`)
-                .flex_none()
-                .px(3)
-                .py(1)
-                .rounded(3)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.raised))
-                .tooltip("Open in Files")
-                .on_mouse_down("left", (_ev, cx) => {
-                  cx.stop_propagation();
-                  if (item.inRepo && this.root) {
-                    this.openFile({ path: item.relPath, staged: isStaged }, cx, false);
-                  } else {
-                    const slash = item.path.lastIndexOf("/");
-                    const folder = slash > 0 ? item.path.slice(0, slash) : "/";
-                    const rel = slash > 0 ? item.path.slice(slash + 1) : item.path;
-                    openInBetterFiles({ root: folder, relative: rel, on: this.on, keep: false });
-                  }
-                })
-                .child(svg(ICON.file).size(11).text_color(t.muted))
-            )
-            .child(
-              div()
-                .w(12)
-                .flex_none()
-                .text_size(10.5)
-                .font_weight(600)
-                .text_color(actColor)
-                .child(actCode)
-            );
-        });
   }
 
   discoverProjectRepos(cx, force = false) {
@@ -3832,26 +3645,6 @@ fi
                 ),
           ]
         : [
-            ...(this.sessionFiles.length
-              ? this.renderSection(
-                  "session-timeline",
-                  "Agent Session",
-                  this.sessionFiles.length,
-                  null,
-                  [
-                    this.iconBtn(
-                      "sc-session-refresh",
-                      ICON.refresh,
-                      "Refresh agent session file timeline",
-                      (cx) => this.loadSessionTimeline(cx),
-                      t
-                    ),
-                  ],
-                  () => this.renderSessionTimelineRows(t),
-                  t,
-                  { cap: 150 }
-                )
-              : []),
             ...(this.conflicts.length
               ? this.renderSection(
                   "conflicts",
