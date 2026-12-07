@@ -30,6 +30,7 @@ const ICON = {
   refresh: "mods/source-control/icons/refresh.svg",
   search: "mods/james-chrome/search.svg",
   file: "mods/james-chrome/file-text.svg",
+  tasks: "mods/activity-bar/icons/tasks.svg",
   check: "mods/james-chrome/check.svg",
 };
 
@@ -709,6 +710,34 @@ export class Conversations {
                           .font_weight(600)
                           .text_color(t.done ?? t.accent)
                           .child("Open"),
+                      ),
+                    )
+                    .when(Boolean(c.subagentCount > 0), (el) =>
+                      el.child(
+                        h_flex()
+                          .px(4)
+                          .py(1)
+                          .gap(3)
+                          .rounded(4)
+                          .bg(t.selected)
+                          .items_center()
+                          .flex_none()
+                          .cursor_pointer()
+                          .tooltip(`${c.subagentCount} subagent${c.subagentCount === 1 ? "" : "s"} — click to open Subagents & Tasks`)
+                          .on_mouse_down("left", (_e, icx) => {
+                            icx.stop_propagation();
+                            setShared("james.tasks.target", {
+                              conversationId: c.id,
+                              harness: c.harness || "antigravity",
+                              title: c.title || "",
+                              at: Date.now(),
+                            });
+                            run("layout.select", { stack: "center-stage", child: "work" });
+                            run("layout.select", { stack: "panel-body", child: "tasks" });
+                            run("layout.show", { id: "panel" });
+                          })
+                          .child(svg(ICON.tasks).size(9).text_color(t.accent))
+                          .child(div().text_size(9.5).text_color(t.accent).child(String(c.subagentCount))),
                       ),
                     )
                     .when(Boolean(c.hasArtifacts), (el) =>

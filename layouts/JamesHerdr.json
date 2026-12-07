@@ -207,6 +207,13 @@
                           "content": {
                             "mod": "james-artifacts"
                           }
+                        },
+                        {
+                          "id": "tasks",
+                          "type": "block",
+                          "content": {
+                            "mod": "james-tasks"
+                          }
                         }
                       ],
                       "active": "files"

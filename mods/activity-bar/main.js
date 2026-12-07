@@ -34,6 +34,11 @@ const ITEMS = [
     labelKey: "act.artifacts",
     icon: "mods/james-chrome/layers.svg",
   },
+  {
+    id: "tasks",
+    labelKey: "act.tasks",
+    icon: "mods/activity-bar/icons/tasks.svg",
+  },
 ];
 
 function find(node, id) {
