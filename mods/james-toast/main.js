@@ -74,7 +74,12 @@ export default class JamesToast extends View {
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click(() => {
-        if (p.action?.name) run(p.action.name, p.action.args ?? {});
+        if (p.action?.name) {
+          run(p.action.name, p.action.args ?? {});
+          if (p.action.name === "layout.select" && p.action.args?.stack === "panel-body") {
+            run("layout.show", { id: "panel" });
+          }
+        }
         closeOverlay(p.overlay);
       })
       .child(

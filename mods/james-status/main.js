@@ -1,19 +1,228 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, shared, home, notify as appNotify, setShared } from "herdr";
+import {
+  spaces,
+  agents,
+  theme,
+  run,
+  window,
+  keys,
+  shared,
+  home,
+  exec,
+  checking,
+  notify as appNotify,
+  setShared,
+} from "herdr";
 import { tr } from "./i18n.js";
+
+const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
+const POLL_MS = 3000;
+
+const HARNESS_NAMES = {
+  antigravity: "Antigravity",
+  claude: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+  gemini: "Gemini",
+  cursor: "Cursor",
+  pi: "Pi",
+  kimi: "Kimi",
+  qwen: "Qwen",
+};
 
 function formatKey(b) {
   if (!b?.keys) return "";
   const mac = window()?.platform === "macos";
-  const mod = { cmd: mac ? "⌘" : "Ctrl+", ctrl: mac ? "⌃" : "Ctrl+", shift: mac ? "⇧" : "Shift+", alt: mac ? "⌥" : "Alt+", option: mac ? "⌥" : "Alt+" };
+  const mod = {
+    cmd: mac ? "⌘" : "Ctrl+",
+    ctrl: mac ? "⌃" : "Ctrl+",
+    shift: mac ? "⇧" : "Shift+",
+    alt: mac ? "⌥" : "Alt+",
+    option: mac ? "⌥" : "Alt+",
+  };
   const parts = b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b.keys.split("-");
   return parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
 }
 
+function formatHarnessName(id) {
+  if (!id) return "";
+  const k = String(id).toLowerCase();
+  return HARNESS_NAMES[k] ?? (k.charAt(0).toUpperCase() + k.slice(1));
+}
+
+function formatModelBadge(model) {
+  if (!model) return "";
+  const raw = String(model).trim();
+  const effortMap = { low: "Low", medium: "Med", high: "High", xhigh: "XHigh", max: "Max" };
+  const parts = raw.split("-").filter(Boolean);
+  let effort = "";
+  if (parts.length > 2 && effortMap[parts[parts.length - 1].toLowerCase()]) {
+    effort = effortMap[parts.pop().toLowerCase()];
+  }
+  const nice = parts
+    .map((p) => {
+      const low = p.toLowerCase();
+      if (low === "gpt") return "GPT";
+      if (low === "o1" || low === "o3" || low === "o4") return low;
+      if (/^\d+(\.\d+)?$/.test(p)) return p;
+      return p.charAt(0).toUpperCase() + p.slice(1);
+    })
+    .join(" ");
+  const out = effort ? `${nice} · ${effort}` : nice;
+  return out.length > 28 ? `${out.slice(0, 27)}…` : out;
+}
+
+function formatTokens(n) {
+  const num = Number(n) || 0;
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+  return String(num);
+}
+
+function turnStateMeta(st, t) {
+  if (st.needsApproval) {
+    return {
+      label: tr("status.state_approval"),
+      dot: t.blocked,
+      text: t.blocked,
+      active: true,
+    };
+  }
+  switch (st.status) {
+    case "running":
+      return {
+        label: tr("status.state_running"),
+        dot: t.working ?? t.accent,
+        text: t.foreground,
+        active: true,
+      };
+    case "cancelling":
+      return {
+        label: tr("status.state_cancelling"),
+        dot: t.working ?? t.accent,
+        text: t.muted,
+        active: true,
+      };
+    case "error":
+      return {
+        label: tr("status.state_error"),
+        dot: t.blocked,
+        text: t.blocked,
+        active: false,
+      };
+    default:
+      return {
+        label: tr("status.state_idle"),
+        dot: t.done ?? t.dim,
+        text: t.muted,
+        active: false,
+      };
+  }
+}
+
+function buildWorkSummary(st) {
+  const activeParts = [];
+  if (st.activeSubagents > 0) {
+    activeParts.push(`${st.activeSubagents} ${st.activeSubagents === 1 ? "subagent" : "subagents"}`);
+  }
+  if (st.activeWorkflows > 0) {
+    activeParts.push(`${st.activeWorkflows} ${st.activeWorkflows === 1 ? "workflow" : "workflows"}`);
+  }
+  if (st.activeTasks > 0) {
+    activeParts.push(`${st.activeTasks} ${st.activeTasks === 1 ? "task" : "tasks"}`);
+  }
+  if (activeParts.length > 0) {
+    return { text: activeParts.join(" · "), active: true };
+  }
+  const passiveParts = [];
+  if (st.totalSubagents > 0) {
+    passiveParts.push(`${st.totalSubagents} ${st.totalSubagents === 1 ? "sub" : "subs"}`);
+  }
+  if (st.totalWorkflows > 0) {
+    passiveParts.push(`${st.totalWorkflows} wf`);
+  }
+  if (st.totalTasks > 0) {
+    passiveParts.push(`${st.totalTasks} ${st.totalTasks === 1 ? "task" : "tasks"}`);
+  }
+  if (st.activeSchedules > 0) {
+    passiveParts.push(`${st.activeSchedules} ${st.activeSchedules === 1 ? "cron" : "crons"}`);
+  }
+  if (passiveParts.length > 0) {
+    return { text: passiveParts.join(" · "), active: false };
+  }
+  return null;
+}
+
 export default class WorkspaceStatus extends View {
-  init() {
+  init(_props, cx) {
     this.copied = false;
+    this.harnessStatus = shared("james.harness.status") ?? null;
+    this.inFlight = false;
+    this.lastSpaceKey = "";
+    if (checking()) return;
+    this.refreshHarnessStatus(cx);
+    cx.timer.every(POLL_MS, (timerCx) => {
+      this.refreshHarnessStatus(timerCx);
+    });
+  }
+
+  activeProjectForSpace(space) {
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    if (!space?.id) return null;
+    return projects.find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null;
+  }
+
+  refreshHarnessStatus(cx) {
+    if (this.inFlight) return;
+    const space = spaces().find((s) => s.active);
+    if (space?.machine) {
+      if (this.harnessStatus !== null) {
+        this.harnessStatus = null;
+        setShared("james.harness.status", null);
+        cx.notify();
+      }
+      return;
+    }
+    const proj = this.activeProjectForSpace(space);
+    const args = ["--agent", "harness", "status"];
+    if (proj?.id) {
+      args.push("--project", proj.id);
+    } else if (space?.folder) {
+      args.push("--cwd", space.folder);
+    }
+    this.inFlight = true;
+    this.lastSpaceKey = `${space?.id ?? ""}:${space?.folder ?? ""}`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(JH_BIN(), args);
+        if (res && res.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            const snap = {
+              ...parsed.data,
+              spaceId: space?.id ?? "",
+              spaceName: space?.name ?? "",
+              folder: space?.folder ?? "",
+              projectName: proj?.name ?? "",
+              fetchedAt: Date.now(),
+            };
+            this.harnessStatus = snap;
+            setShared("james.harness.status", snap);
+            spawnCx.notify();
+          }
+        }
+      } catch {
+        // Ignore transient CLI errors
+      } finally {
+        this.inFlight = false;
+      }
+    });
+  }
+
+  openTasksPanel() {
+    run("layout.select", { stack: "panel-body", child: "tasks" });
+    run("layout.show", { id: "panel" });
   }
 
   // The palette key as actually bound, not a hardcoded one; without a
@@ -33,10 +242,7 @@ export default class WorkspaceStatus extends View {
   copyInitialPrompt(cx) {
     const dir = `${home()}/.local/share/james-herdr`;
     const space = spaces().find((s) => s.active);
-    const projects = shared("james.projects.v2")?.projects ?? [];
-    const proj = space?.id
-      ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
-      : null;
+    const proj = this.activeProjectForSpace(space);
     const parts = [
       `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
       `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md`,
@@ -69,18 +275,153 @@ export default class WorkspaceStatus extends View {
     });
   }
 
-  render() {
+  render(_cx) {
     const t = theme();
-    const space = spaces().find(s => s.active);
+    const space = spaces().find((s) => s.active);
     const list = agents();
-    const needs = list.filter(a => a.status === "blocked").length;
-    const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
-    return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+    const needs = list.filter((a) => a.status === "blocked").length;
+    const st = this.harnessStatus;
+    const hasHarness = Boolean(st && st.status && st.status !== "none");
+    const stateMeta = hasHarness ? turnStateMeta(st, t) : null;
+    const work = hasHarness ? buildWorkSummary(st) : null;
+    const hasTokens = hasHarness && ((st.inputTokens ?? 0) > 0 || (st.outputTokens ?? 0) > 0);
+
+    const statusTooltip = hasHarness
+      ? [
+          `${formatHarnessName(st.harness)} · ${stateMeta.label}`,
+          st.title ? `Session: ${st.title}` : "",
+          st.approvalReason ? `Action: ${st.approvalReason}` : "",
+          "Click to open Subagents & Tasks",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : "";
+
+    const modelTooltip = hasHarness && st.model
+      ? [
+          `Model: ${st.model}`,
+          st.title ? `Session: ${st.title}` : "",
+          hasTokens
+            ? `Tokens: ${st.inputTokens ?? 0} in · ${st.outputTokens ?? 0} out` +
+              (st.cacheReadTokens ? ` · ${st.cacheReadTokens} cache` : "")
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : "";
+
+    const tokenTooltip = hasTokens
+      ? `Input: ${(st.inputTokens ?? 0).toLocaleString()} · Output: ${(st.outputTokens ?? 0).toLocaleString()}` +
+        (st.cacheReadTokens ? ` · Cache read: ${st.cacheReadTokens.toLocaleString()}` : "")
+      : "";
+
+    const label = (icon, text) =>
+      h_flex()
+        .gap(6)
+        .items_center()
+        .child(svg(`mods/workspace-chrome/${icon}.svg`).size(13))
+        .child(text);
+
+    return h_flex()
+      .size_full()
+      .px(14)
+      .gap(12)
+      .items_center()
+      .bg(t.chrome)
+      .border_t(1)
+      .border_color(t.border)
+      .text_size(11.8)
+      .text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? tr("sb.this_computer")))
-      .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
-      .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(tr(list.length === 1 ? "status.agent" : "status.agents", { count: list.length }))
-        .when(needs > 0, el => el.child(div().text_color(t.blocked).child(tr("status.needs_you", { count: needs })))))
-      .child(div().flex_1())
+      .when(Boolean(space?.branch), (el) => el.child(label("branch", space.branch)))
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(div().size(6).rounded(3).bg(needs > 0 ? t.blocked : t.dim))
+          .child(tr(list.length === 1 ? "status.agent" : "status.agents", { count: list.length }))
+          .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(tr("status.needs_you", { count: needs }))))
+      )
+      .when(hasHarness, (el) =>
+        el
+          .child(div().w(1).h(12).bg(t.border))
+          .child(
+            h_flex()
+              .id("status-harness-state")
+              .gap(6)
+              .px(7)
+              .py(2)
+              .rounded(4)
+              .items_center()
+              .cursor_pointer()
+              .when(stateMeta.active, (d) => d.bg(t.raised))
+              .hover((s) => s.bg(t.hover))
+              .tooltip(statusTooltip)
+              .on_click(() => this.openTasksPanel())
+              .child(div().size(6).rounded(3).bg(stateMeta.dot))
+              .child(
+                div()
+                  .text_size(11.2)
+                  .font_weight(stateMeta.active ? 600 : 400)
+                  .text_color(stateMeta.text)
+                  .child(`${formatHarnessName(st.harness)} · ${stateMeta.label}`)
+              )
+          )
+          .when(Boolean(st.model), (inner) =>
+            inner.child(
+              div()
+                .id("status-model-badge")
+                .px(7)
+                .py(2)
+                .rounded(4)
+                .bg(t.raised)
+                .border_1()
+                .border_color(t.border)
+                .text_size(11)
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .tooltip(modelTooltip)
+                .on_click(() => this.openTasksPanel())
+                .child(formatModelBadge(st.model))
+            )
+          )
+          .when(Boolean(work), (inner) =>
+            inner.child(
+              h_flex()
+                .id("status-work-count")
+                .gap(5)
+                .px(7)
+                .py(2)
+                .rounded(4)
+                .items_center()
+                .cursor_pointer()
+                .when(work.active, (d) => d.bg(t.raised))
+                .hover((s) => s.bg(t.hover))
+                .tooltip("Open Subagents & Tasks panel")
+                .on_click(() => this.openTasksPanel())
+                .child(div().size(5).rounded(3).bg(work.active ? (t.working ?? t.accent) : t.dim))
+                .child(
+                  div()
+                    .text_size(11)
+                    .font_weight(work.active ? 600 : 400)
+                    .text_color(work.active ? (t.working ?? t.accent) : t.muted)
+                    .child(work.text)
+                )
+            )
+          )
+          .when(hasTokens, (inner) =>
+            inner.child(
+              div()
+                .id("status-tokens")
+                .text_size(10.8)
+                .text_color(t.dim)
+                .tooltip(tokenTooltip)
+                .child(`${formatTokens(st.inputTokens)}↑ ${formatTokens(st.outputTokens)}↓`)
+            )
+          )
+      )
+      .child(div().flex_1().min_w(8))
       .child(
         div()
           .id("status-copy-prompt")
@@ -91,6 +432,14 @@ export default class WorkspaceStatus extends View {
           .on_click((_e, cx) => this.copyInitialPrompt(cx))
           .child(this.copied ? "Copied prompt!" : this.copyPromptHint())
       )
-      .child(div().id("palette").cursor_pointer().text_color(t.dim).hover((s) => s.text_color(t.foreground)).on_click(() => run("app.palette")).child(this.hint()));
+      .child(
+        div()
+          .id("palette")
+          .cursor_pointer()
+          .text_color(t.dim)
+          .hover((s) => s.text_color(t.foreground))
+          .on_click(() => run("app.palette"))
+          .child(this.hint())
+      );
   }
 }

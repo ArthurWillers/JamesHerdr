@@ -4,15 +4,41 @@
 // HerdrAlerts.app, or osascript until that's built. It draws nothing, so a layout runs it as an
 // empty floating block, and it never runs a program from render.
 import { View, div } from "gpui-kit";
-import { agents, appHome, checking, exec, focused, hc, setBadge, setShared, shared, terminals, window } from "herdr";
+import { agents, appHome, checking, exec, focused, hc, notify as appNotify, setBadge, setShared, shared, terminals, window } from "herdr";
 import { loadSettings } from "./settings.js";
 import { alert, escapeMarkup } from "./words.js";
 
 // Preferences a person may change in the installed mod.json under `settings`.
-const DEFAULT_SETTINGS = { alerts: { blocked: true, done: true } };
+const DEFAULT_SETTINGS = { alerts: { blocked: true, done: true, harness: true } };
 
 const BUSY = new Set(["working", "blocked"]);
 const CHECK_MS = 500;
+const LONG_TURN_MS = 15000;
+const HARNESS_NAMES = {
+  antigravity: "Antigravity",
+  claude: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+  gemini: "Gemini",
+  cursor: "Cursor",
+  pi: "Pi",
+  kimi: "Kimi",
+  qwen: "Qwen",
+};
+
+function formatHarnessLabel(id) {
+  if (!id) return "Agent";
+  const k = String(id).toLowerCase();
+  return HARNESS_NAMES[k] ?? (k.charAt(0).toUpperCase() + k.slice(1));
+}
+
+function formatDuration(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem ? `${m}m ${rem}s` : `${m}m`;
+}
 // How much of an agent's screen and history is read for its question or reply.
 const SCREEN_LINES = 80;
 
@@ -71,6 +97,7 @@ class BetterAlerts extends View {
     if (this.platform !== "linux" && this.platform !== "macos") return;
     const current = agents();
     this.seen = new Map(current.map((a) => [a.address, a.status]));
+    this.harnessByConv = new Map();
     this.updateBadge(current, new Set(terminals().filter((t) => t?.parent).map((t) => t.address)));
     this.helper = `${appHome()}/mods/better-alerts/bin/HerdrAlerts.app`;
     cx.spawn(async (cx) => {
@@ -103,7 +130,111 @@ class BetterAlerts extends View {
       this.post({ ...a, status: effectiveStatus }, effectiveStatus === "done");
     }
     for (const address of this.seen.keys()) if (!live.has(address)) this.seen.delete(address);
+    this.checkHarnessStatus();
     this.checkQueue();
+  }
+
+  checkHarnessStatus() {
+    if (!this.settings?.alerts?.harness) return;
+    const st = shared("james.harness.status");
+    if (!st || !st.conversationId || st.status === "none") return;
+
+    const cid = String(st.conversationId);
+    const now = Date.now();
+    const cur = {
+      status: st.status ?? "idle",
+      needsApproval: Boolean(st.needsApproval),
+      activeSubagents: Number(st.activeSubagents) || 0,
+      activeWorkflows: Number(st.activeWorkflows) || 0,
+      activeTasks: Number(st.activeTasks) || 0,
+      runningSince: st.status === "running" ? now : 0,
+    };
+
+    const prev = this.harnessByConv.get(cid);
+    if (!prev) {
+      this.harnessByConv.set(cid, cur);
+      return;
+    }
+
+    if (cur.status === "running") {
+      cur.runningSince = prev.runningSince > 0 ? prev.runningSince : now;
+    } else {
+      cur.runningSince = 0;
+    }
+    this.harnessByConv.set(cid, cur);
+
+    const hLabel = formatHarnessLabel(st.harness);
+    const sessionTitle = st.title || st.projectName || st.spaceName || "";
+
+    // 1. Approval / feedback needed
+    if (!prev.needsApproval && cur.needsApproval) {
+      this.postHarnessAlert({
+        title: `${hLabel} · Approval needed`,
+        body: st.approvalReason || sessionTitle || "Session is waiting for your input.",
+        level: "warning",
+        openTasks: true,
+      });
+      return;
+    }
+
+    // 2. Session error
+    if (prev.status !== "error" && cur.status === "error") {
+      this.postHarnessAlert({
+        title: `${hLabel} · Session error`,
+        body: sessionTitle || "An error occurred in the active session.",
+        level: "error",
+        openTasks: true,
+      });
+      return;
+    }
+
+    // 3. Subagents / workflows / background tasks finished
+    const finishedKinds = [];
+    if (prev.activeSubagents > 0 && cur.activeSubagents === 0) {
+      finishedKinds.push(prev.activeSubagents === 1 ? "Subagent" : "Subagents");
+    }
+    if (prev.activeWorkflows > 0 && cur.activeWorkflows === 0) {
+      finishedKinds.push(prev.activeWorkflows === 1 ? "Workflow" : "Workflows");
+    }
+    if (prev.activeTasks > 0 && cur.activeTasks === 0) {
+      finishedKinds.push(prev.activeTasks === 1 ? "Background task" : "Background tasks");
+    }
+    if (finishedKinds.length > 0) {
+      this.postHarnessAlert({
+        title: `${hLabel} · ${finishedKinds.join(" & ")} finished`,
+        body: sessionTitle || "Open Subagents & Tasks to review output.",
+        level: "success",
+        openTasks: true,
+      });
+    }
+
+    // 4. Long turn completed
+    if (prev.status === "running" && (cur.status === "idle" || cur.status === "done") && prev.runningSince > 0) {
+      const elapsed = now - prev.runningSince;
+      if (elapsed >= LONG_TURN_MS) {
+        const dur = formatDuration(elapsed);
+        this.postHarnessAlert({
+          title: `${hLabel} · Turn finished (${dur})`,
+          body: sessionTitle || "Agent is ready for your next instruction.",
+          level: "success",
+          openTasks: true,
+        });
+      }
+    }
+  }
+
+  async postHarnessAlert({ title, body, level = "info", openTasks = false }) {
+    const activeHere = this.platform === "linux" ? await this.isHerdrFocusedOnLinux() : Boolean(window()?.active);
+    if (activeHere) {
+      appNotify({
+        title,
+        body,
+        level,
+        action: openTasks ? { name: "layout.select", args: { stack: "panel-body", child: "tasks" } } : undefined,
+      });
+      return;
+    }
+    await this.postCustom({ title, body, level });
   }
 
   checkQueue() {
