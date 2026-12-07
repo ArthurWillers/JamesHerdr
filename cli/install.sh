@@ -31,7 +31,7 @@ Pass `--agent` to any command (or set `JAMES_AGENT=1`) for compact machine-reada
 
 ## 1. Projects (Collapsible Groups Above Spaces)
 Projects group multiple folders/repositories and Spaces together with shared instructions.
-- `james-herdr project list [--json]` — list all projects, linked folders, and attached spaces
+- `james-herdr project list [--json]` — list all projects, linked folders, and attached spaces (note: `spaceIds` can contain historical/closed IDs; verify currently open spaces with `jh space list` before launching with `--space`)
 - `james-herdr project status [id-or-name]` — parallel git status (branch, dirty, ahead/behind) across all linked folders (defaults to current project)
 - `james-herdr project create "<name>" [--folder <path>] [--role "<role>"] [--instructions "..."]` — create a new project
 - `james-herdr project rename <id-or-name> "<new-name>"` — rename a project
@@ -51,10 +51,12 @@ Spaces can belong to a Project or live standalone (e.g. scratch `~` space withou
 - `james-herdr space current` — show the active space and its project
 - `james-herdr space new [folder] [--name "<name>"] [--project "<proj>"] [--machine "<m>"]` — open a new space in Herdr
 - `james-herdr space select <id-or-name>` — focus a space in Herdr
+- `james-herdr space close <id-or-name>` — close a specific space in Herdr
+- `james-herdr space prune [--dry-run]` — close orphan/stale spaces whose local folders no longer exist, and clean closed/stale `spaceIds` from `projects.json`
 
 ## 3. Agents, Notes, Routines & Settings
 - `james-herdr agent list` — list running agents in Herdr (address, status, name, cwd)
-- `james-herdr agent launch [--space <id>] [--cli <bin>] [--model <m>] [--prompt "..."] [--memory|--no-memory] [--central]` — launch an agent in Herdr
+- `james-herdr agent launch [--project <p> | --space <id>] [--cli <bin>] [--model <m>] [--prompt "..."] [--memory|--no-memory] [--central]` — launch an agent in Herdr (`--project <p>` automatically reuses an open space for that project or creates one if none is open; when using `--space <id>`, verify it is open via `jh space list` first)
 - `james-herdr agent send <address-or-space> "<message>"` — send a message to a running agent
 - `james-herdr agent focus <address-or-space>` — focus a running agent pane
 - `james-herdr note <list|get|set|append> [--general] [--project <p>] [--space <id>] [text]` — read/write Herdr Notes (scoped by Project by default)
@@ -84,6 +86,14 @@ Normalized, harness-agnostic inspection & control (Antigravity `agy` first, exte
 - `jh --agent harness subagents <conv-id>` / `files <conv-id>` / `status` — live subagents, workflows, schedules, edited files, and session status
 - `jh --agent harness customizations [--cwd DIR]` — unified plugins, skills, rules, and MCP servers snapshot
 - `jh --agent harness policy <get|set <key> <value>>` — security, sandbox, permission preset, and default model settings
+
+## 7. Reusable Agent Tools (`jh tool`)
+When you need a recurring utility, parser, automation, or helper that does not exist yet, **create a reusable tool in Python or Go** (preferred over bash for reliability and structured output) and register it with `jh tool`.
+**IMPORTANT**: Never store generated agent tools inside the JamesHerdr repository; `jh tool` stores all tools and their JSON catalog outside the repo in `~/.local/share/james-herdr/tools/` (global or per-project):
+- `jh tool list [--project <p>|--general|--all]` — list registered tools
+- `jh tool add <name> --lang python|go [--project <p>|--general] [--desc "..."] [--file <path>]` — register (or scaffold) a reusable tool (`bash`/`sh`/`bin` also supported)
+- `jh tool run <name> [--project <p>|--general] [-- args...]` — run a tool (with `--agent`, returns structured JSON including `stdout`, `stderr`, `exitCode`, `durationMs`, and parsed `json` when stdout is JSON)
+- `jh tool rm <name> [--project <p>|--general]` — remove a tool and its files
 EOF
 
 ln -sf "$DATA_DIR/HERDR_AGENT.md" "$DATA_DIR/AGENTS.md"

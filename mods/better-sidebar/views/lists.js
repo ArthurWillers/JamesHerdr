@@ -629,6 +629,8 @@ export class Lists {
               } else if (cmd.action === "space.select" && cmd.spaceId) {
                 run("layout.select", { stack: "center-stage", child: "work" });
                 run("space.select", { id: cmd.spaceId });
+              } else if (cmd.action === "space.close" && cmd.spaceId) {
+                run("space.close", { id: cmd.spaceId });
               } else if (cmd.action === "agent.launch") {
                 if (cmd.central) {
                   this.launchCentralAgent(cmd.prompt || "", spawnCx);
@@ -648,12 +650,41 @@ export class Lists {
                         : shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
                     const finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
                     run("layout.select", { stack: "center-stage", child: "work" });
-                    run("tab.new", {
-                      name: cmd.cli || def?.name || "Agent",
-                      ...(cmd.spaceId ? { space: cmd.spaceId } : {}),
-                      argv: finalArgv,
-                      ...(launch.task ? { task: launch.task } : {}),
-                    });
+                    let targetSpaceId = cmd.spaceId || "";
+                    const openSpaces = spaces();
+                    if (targetSpaceId && !openSpaces.some((s) => s.id === targetSpaceId)) {
+                      targetSpaceId = "";
+                    }
+                    if (!targetSpaceId && cmd.projectId) {
+                      const p = this.projects.find((pr) => pr.id === cmd.projectId);
+                      const openById = p ? openSpaces.find((s) => (p.spaceIds || []).includes(s.id)) : null;
+                      const openByFolder = !openById && p
+                        ? openSpaces.find((s) =>
+                            (p.folders || []).some((f) => f.path && (s.folder === f.path || s.folder?.startsWith(f.path + "/"))),
+                          )
+                        : null;
+                      targetSpaceId = openById?.id || openByFolder?.id || "";
+                    }
+                    if (!targetSpaceId && (cmd.createSpace || cmd.projectId)) {
+                      if (cmd.projectId) {
+                        this.pendingAttachProjId = cmd.projectId;
+                        this.pendingSpaceIdsBefore = new Set(openSpaces.map((s) => s.id));
+                      }
+                      run("space.new", {
+                        ...(cmd.projectName ? { name: cmd.projectName } : {}),
+                        folder: cmd.folder || home(),
+                        tab: cmd.cli || def?.name || "Agent",
+                        argv: finalArgv,
+                        ...(launch.task ? { task: launch.task } : {}),
+                      });
+                    } else {
+                      run("tab.new", {
+                        name: cmd.cli || def?.name || "Agent",
+                        ...(targetSpaceId ? { space: targetSpaceId } : {}),
+                        argv: finalArgv,
+                        ...(launch.task ? { task: launch.task } : {}),
+                      });
+                    }
                   }
                 }
               } else if (cmd.action === "agent.send" && cmd.address && cmd.message) {

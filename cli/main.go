@@ -789,7 +789,7 @@ func runProject(args []string) int {
 
 func runSpace(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("Usage: james-herdr space <list|new|select>")
+		fmt.Println("Usage: james-herdr space <list|current|new|select|close|prune>")
 		return 1
 	}
 	sub := args[0]
@@ -891,6 +891,115 @@ func runSpace(args []string) int {
 		sid := resolveSpaceID(rest[0])
 		enqueueCmd(map[string]any{"action": "space.select", "spaceId": sid})
 		return outOK(map[string]any{"spaceId": sid, "queued": true}, fmt.Sprintf("Queued focus on space %s.", sid))
+
+	case "close":
+		if len(rest) < 1 {
+			return outErr("usage", "Usage: james-herdr space close <id-or-name>")
+		}
+		st := loadState()
+		sid := resolveSpaceID(rest[0])
+		var target *SpaceInfo
+		for i := range st.Spaces {
+			if st.Spaces[i].ID == sid {
+				target = &st.Spaces[i]
+				break
+			}
+		}
+		if target == nil {
+			return outErr("not_found", fmt.Sprintf("Space not found: %s", rest[0]))
+		}
+		enqueueCmd(map[string]any{"action": "space.close", "spaceId": target.ID})
+		return outOK(map[string]any{"spaceId": target.ID, "name": target.Name, "queued": true}, fmt.Sprintf("Queued close for space %s (%s).", target.Name, target.ID))
+
+	case "prune":
+		dryRun := false
+		for _, a := range rest {
+			if a == "--dry-run" || a == "-n" {
+				dryRun = true
+			}
+		}
+		st := loadState()
+		var pruned []SpaceInfo
+		prunedIDs := map[string]bool{}
+		for _, s := range st.Spaces {
+			if s.Machine != nil && strings.TrimSpace(*s.Machine) != "" {
+				continue
+			}
+			if strings.TrimSpace(s.Folder) == "" {
+				continue
+			}
+			fp := expandHome(s.Folder)
+			if _, err := os.Stat(fp); os.IsNotExist(err) {
+				pruned = append(pruned, s)
+				prunedIDs[s.ID] = true
+				if !dryRun {
+					enqueueCmd(map[string]any{"action": "space.close", "spaceId": s.ID})
+				}
+			}
+		}
+		if pruned == nil {
+			pruned = []SpaceInfo{}
+		}
+		activeSpaceIDs := map[string]bool{}
+		for _, s := range st.Spaces {
+			if !prunedIDs[s.ID] {
+				activeSpaceIDs[s.ID] = true
+			}
+		}
+		var staleProjectSpaceIDs []string
+		hasState := st.UpdatedAt > 0 || len(st.Spaces) > 0
+		if hasState {
+			doc := loadProjects()
+			projChanged := false
+			for i := range doc.Projects {
+				var kept []string
+				for _, sid := range doc.Projects[i].SpaceIDs {
+					if !activeSpaceIDs[sid] {
+						staleProjectSpaceIDs = append(staleProjectSpaceIDs, sid)
+						projChanged = true
+						continue
+					}
+					kept = append(kept, sid)
+				}
+				if kept == nil {
+					kept = []string{}
+				}
+				doc.Projects[i].SpaceIDs = kept
+			}
+			if !dryRun && projChanged {
+				saveProjects(doc, true)
+			}
+		}
+		if staleProjectSpaceIDs == nil {
+			staleProjectSpaceIDs = []string{}
+		}
+		if agentMode {
+			return outOK(map[string]any{
+				"pruned":               pruned,
+				"count":                len(pruned),
+				"staleProjectSpaceIds": staleProjectSpaceIDs,
+				"staleCount":           len(staleProjectSpaceIDs),
+				"dryRun":               dryRun,
+			}, "")
+		}
+		if len(pruned) == 0 && len(staleProjectSpaceIDs) == 0 {
+			fmt.Println("No orphan spaces or stale project spaceIds found.")
+			return 0
+		}
+		verb := "Pruned"
+		if dryRun {
+			verb = "Would prune"
+		}
+		for _, s := range pruned {
+			fmt.Printf("%s %s  %s  %s\n", verb, s.ID, s.Name, s.Folder)
+		}
+		if len(pruned) > 0 {
+			fmt.Printf("%s %d orphan space(s).\n", verb, len(pruned))
+		}
+		if len(staleProjectSpaceIDs) > 0 {
+			fmt.Printf("%s %d stale project spaceId(s) from projects.json.\n", verb, len(staleProjectSpaceIDs))
+		}
+		return 0
 	}
 	return outErr("unknown_command", fmt.Sprintf("Unknown space command: %s", sub))
 }
@@ -915,6 +1024,47 @@ func resolveAgentAddr(needle string) string {
 		}
 	}
 	return needle
+}
+
+func findOpenSpaceForProject(proj Project, st StateDoc) *SpaceInfo {
+	byID := map[string]SpaceInfo{}
+	for _, s := range st.Spaces {
+		byID[s.ID] = s
+	}
+	var fallback *SpaceInfo
+	for _, sid := range proj.SpaceIDs {
+		if s, ok := byID[sid]; ok {
+			sc := s
+			if sc.Active {
+				return &sc
+			}
+			if fallback == nil {
+				fallback = &sc
+			}
+		}
+	}
+	if fallback != nil {
+		return fallback
+	}
+	for _, s := range st.Spaces {
+		if s.Folder == "" {
+			continue
+		}
+		nf := normPath(s.Folder)
+		for _, f := range proj.Folders {
+			fp := normPath(f.Path)
+			if fp != "" && (nf == fp || strings.HasPrefix(nf, fp+"/")) {
+				sc := s
+				if sc.Active {
+					return &sc
+				}
+				if fallback == nil {
+					fallback = &sc
+				}
+			}
+		}
+	}
+	return fallback
 }
 
 func runAgent(args []string) int {
@@ -945,6 +1095,7 @@ func runAgent(args []string) int {
 
 	case "launch":
 		payload := map[string]any{"action": "agent.launch", "central": false}
+		var spaceArg, projArg string
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
 			case "--central":
@@ -956,7 +1107,12 @@ func runAgent(args []string) int {
 			case "--space":
 				if i+1 < len(rest) {
 					i++
-					payload["spaceId"] = resolveSpaceID(rest[i])
+					spaceArg = rest[i]
+				}
+			case "--project", "-p":
+				if i+1 < len(rest) {
+					i++
+					projArg = rest[i]
 				}
 			case "--cli":
 				if i+1 < len(rest) {
@@ -972,6 +1128,43 @@ func runAgent(args []string) int {
 				if i+1 < len(rest) {
 					i++
 					payload["prompt"] = rest[i]
+				}
+			}
+		}
+		central, _ := payload["central"].(bool)
+		if !central {
+			st := loadState()
+			if spaceArg != "" {
+				sid := resolveSpaceID(spaceArg)
+				found := false
+				for _, s := range st.Spaces {
+					if s.ID == sid {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return outErr("not_found", fmt.Sprintf("Space %q is not open (verify with `jh space list` or use `--project <name>`).", spaceArg))
+				}
+				payload["spaceId"] = sid
+			} else if projArg != "" {
+				doc := loadProjects()
+				idx := findProjectIdx(doc, projArg)
+				if idx < 0 {
+					return outErr("not_found", fmt.Sprintf("Project not found: %s", projArg))
+				}
+				proj := doc.Projects[idx]
+				payload["projectId"] = proj.ID
+				payload["projectName"] = proj.Name
+				if open := findOpenSpaceForProject(proj, st); open != nil {
+					payload["spaceId"] = open.ID
+				} else {
+					folder := homeDir()
+					if len(proj.Folders) > 0 && strings.TrimSpace(proj.Folders[0].Path) != "" {
+						folder = expandHome(proj.Folders[0].Path)
+					}
+					payload["createSpace"] = true
+					payload["folder"] = folder
 				}
 			}
 		}
@@ -2672,8 +2865,9 @@ Usage:
   james-herdr [--agent] context [--project P] [--space S]
   james-herdr [--agent] prompt [--project P] [--space S]
   james-herdr [--agent] project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status>
-  james-herdr [--agent] space <list|current|new|select>
+  james-herdr [--agent] space <list|current|new|select|close|prune>
   james-herdr [--agent] agent <list|launch|send|focus>
+  james-herdr [--agent] tool <list|add|run|rm> [args...]
   james-herdr [--agent] note <list|get|set|append> [--general] [--project P] [--space S] [text]
   james-herdr [--agent] runbook <list|add|rm> [--general] [--project P] [--space S]
   james-herdr [--agent] routine <list|add|run|toggle|rm|logs> [args...]
@@ -2731,6 +2925,8 @@ func main() {
 		os.Exit(runConfig(rest))
 	case "todo":
 		os.Exit(runTodo(rest))
+	case "tool", "tools":
+		os.Exit(runTool(rest))
 	case "harness":
 		os.Exit(runHarness(rest))
 	case "git-scan":
