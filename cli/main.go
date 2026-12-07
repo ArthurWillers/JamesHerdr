@@ -2875,6 +2875,11 @@ Usage:
   james-herdr [--agent] config <get [key] | set <key> <value>>
   james-herdr [--agent] todo <list|add|done|reopen|note|rm>
   james-herdr [--agent] git <status|diff|log|commit> [args...]
+  james-herdr [--agent] run [--cwd DIR] [--max-lines N] [--no-rtk] [--] <cmd...>
+  james-herdr [--agent] map [dir] [--depth N] [--max-files N] [--ext go,js,py]
+  james-herdr [--agent] search <pattern> [dir] [--glob G] [--fixed] [-i]
+  james-herdr [--agent] to-md <file-or-url> [--max-chars N] [--out <file>]
+  james-herdr [--agent] tokens [status]
   james-herdr [--agent] harness <list|models|launch-cmd|conversations|artifacts|subagents|files|status|customizations|plugins|skills|rules|mcp|policy>
   james-herdr git-scan [--auto-scan] [--primary DIR] [DIRS...]
   james-herdr guide`)
@@ -2930,6 +2935,16 @@ func main() {
 		os.Exit(runTool(rest))
 	case "git":
 		os.Exit(runGit(rest))
+	case "run":
+		os.Exit(runCompressedCmd(rest))
+	case "map":
+		os.Exit(runMap(rest))
+	case "search":
+		os.Exit(runSearch(rest))
+	case "to-md", "tomd", "md":
+		os.Exit(runToMD(rest))
+	case "tokens":
+		os.Exit(runTokens(rest))
 	case "harness":
 		os.Exit(runHarness(rest))
 	case "git-scan":

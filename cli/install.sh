@@ -63,7 +63,7 @@ Spaces can belong to a Project or live standalone (e.g. scratch `~` space withou
 - `james-herdr runbook <list|add|rm> [--general] [--project <p>] [--space <id>]` — list, add, or remove custom Runbook commands (scoped by Project by default)
 - `james-herdr routine <list|run|toggle> [id-or-name]` — list, run, or toggle Herdr Routines
 - `james-herdr config get [key]` — inspect JamesHerdr settings
-- `james-herdr config set autoPrompt|useAiMemory true|false` — configure automatic prompt injection or optional `ai-memory` wrapping
+- `james-herdr config set autoPrompt|useAiMemory|useRtk true|false` — configure automatic prompt injection, optional `ai-memory` wrapping, or RTK compression in `jh run`
 
 ## 4. Optional Long-Term Memory (`ai-memory`)
 If [akitaonrails/ai-memory](https://aimemory.sh/install/) is installed:
@@ -95,12 +95,17 @@ When you need a recurring utility, parser, automation, or helper that does not e
 - `jh tool run <name> [--project <p>|--general] [-- args...]` — run a tool (with `--agent`, returns structured JSON including `stdout`, `stderr`, `exitCode`, `durationMs`, and parsed `json` when stdout is JSON)
 - `jh tool rm <name> [--project <p>|--general]` — remove a tool and its files
 
-## 8. Token-Efficient Git (`jh git`)
-Prefer `jh --agent git <status|diff|log|commit>` over raw `git` commands for routine inspection and commits — it strips verbose headers, lockfiles/generated files, and redundant diff context:
+## 8. Token-Efficient Workflows (`jh git`, `jh run`, `jh map`, `jh search`, `jh to-md`)
+Prefer these `jh --agent` commands over raw shell/git/file dumps to save 60%–90% of context tokens without losing accuracy:
 - `jh --agent git status [dir]` — compact JSON (`branch`, `ahead`, `behind`, `clean`, `staged`, `unstaged`, `untracked`, `conflicts`)
-- `jh --agent git diff [dir] [--staged] [--stat] [--max-lines N] [--context U] [--include-generated]` — compact diff (`-U1`, lockfiles/generated excluded by default with `skipped[]` summary, line-bounded)
+- `jh --agent git diff [dir] [--staged] [--stat] [--max-lines N] [--context U] [--include-generated]` — compact diff (`-U1`, lockfiles/generated excluded by default with `skipped[]` summary)
 - `jh --agent git log [dir] [-n N]` — compact commit list (`hash`, `subject`, `author`, `age`)
 - `jh --agent git commit [dir] -m "<msg>" [--all | --files f1,f2]` — stage & commit returning `{hash, subject, filesChanged, insertions, deletions}`
+- `jh --agent run [--cwd DIR] [--max-lines N] [--no-rtk] [--] <cmd...>` — run noisy tests/builds (`go test`, `pytest`, `npm`, `cargo`, `docker`, etc.) with RTK + ANSI/dedup compression; saves full raw log to `/tmp/jh-run-*.log` whenever truncated
+- `jh --agent map [dir] [--depth N] [--max-files N] [--ext go,js,ts,py,php]` — structural code map (AST for Go + fast symbol extraction for JS/TS/Py/PHP/Rust) so you locate symbols before reading full files
+- `jh --agent search <pattern> [dir] [--glob G] [--fixed] [-i]` — ripgrep wrapper that skips lockfiles/generated/minified files and caps matches per file
+- `jh --agent to-md <file-or-url> [--max-chars N] [--out <file>]` — converts PDF/DOCX/XLSX/PPTX/HTML/URLs via Microsoft `markitdown` (or `defuddle`), summarizes large JSON schemas, and formats CSVs as compact Markdown tables
+- `jh --agent tokens status` — check installed token-saving tools (`rtk`, `markitdown`, `rg`, `fd`, `jq`, `tree-sitter`) and `useRtk` setting
 EOF
 
 ln -sf "$DATA_DIR/HERDR_AGENT.md" "$DATA_DIR/AGENTS.md"

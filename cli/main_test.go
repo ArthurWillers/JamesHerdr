@@ -389,3 +389,64 @@ func TestGitCompactCommands(t *testing.T) {
 		t.Fatalf("unexpected git log output (%d): %s", code, out)
 	}
 }
+
+func TestTokenSavingCommands(t *testing.T) {
+	tmp := setupTestEnv(t)
+	proj := filepath.Join(tmp, "sample")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(proj, "main.go"), []byte("package main\ntype Widget struct{}\nfunc BuildWidget() {}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(proj, "helper.py"), []byte("class Runner:\n    def run_all(self):\n        pass\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(proj, "data.csv"), []byte("name,score\nalice,10\nbob,20\n"), 0o644)
+	bigJSON := `{"meta":{"v":1},"items":[` + strings.Repeat(`{"id":1,"name":"x"},`, 120) + `{"id":2,"name":"y"}]}`
+	_ = os.WriteFile(filepath.Join(proj, "big.json"), []byte(bigJSON), 0o644)
+
+	agentMode = true
+
+	// 1. jh map
+	code, out := captureStdout(t, func() int {
+		return runMap([]string{proj})
+	})
+	if code != 0 || !strings.Contains(out, "BuildWidget") || !strings.Contains(out, "Runner") || !strings.Contains(out, "run_all") {
+		t.Fatalf("unexpected map output (%d): %s", code, out)
+	}
+
+	// 2. jh search
+	code, out = captureStdout(t, func() int {
+		return runSearch([]string{"BuildWidget", proj})
+	})
+	if code != 0 || !strings.Contains(out, `"totalMatches":1`) {
+		t.Fatalf("unexpected search output (%d): %s", code, out)
+	}
+
+	// 3. jh to-md (CSV and large JSON schema)
+	code, out = captureStdout(t, func() int {
+		return runToMD([]string{filepath.Join(proj, "data.csv")})
+	})
+	if code != 0 || !strings.Contains(out, `"converter":"builtin-csv"`) || !strings.Contains(out, "| alice | 10 |") {
+		t.Fatalf("unexpected to-md csv output (%d): %s", code, out)
+	}
+	code, out = captureStdout(t, func() int {
+		return runToMD([]string{filepath.Join(proj, "big.json")})
+	})
+	if code != 0 || !strings.Contains(out, `"converter":"builtin-json-schema"`) || !strings.Contains(out, "Top-Level Keys") {
+		t.Fatalf("unexpected to-md json output (%d): %s", code, out)
+	}
+
+	// 4. jh run (dedup + compression)
+	code, out = captureStdout(t, func() int {
+		return runCompressedCmd([]string{"--no-rtk", "--", "sh", "-c", "for i in 1 2 3 4 5; do echo 'PASS test'; done; echo 'DONE'"})
+	})
+	if code != 0 || !strings.Contains(out, "repeated 4 more times") || !strings.Contains(out, "DONE") {
+		t.Fatalf("unexpected run output (%d): %s", code, out)
+	}
+
+	// 5. jh tokens status
+	code, out = captureStdout(t, func() int {
+		return runTokens([]string{"status"})
+	})
+	if code != 0 || !strings.Contains(out, `"useRtk":true`) {
+		t.Fatalf("unexpected tokens status (%d): %s", code, out)
+	}
+}

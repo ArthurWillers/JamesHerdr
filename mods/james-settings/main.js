@@ -339,6 +339,8 @@ export default class JamesSettings extends View {
     this.autoPrompt = shared("james.autoPrompt") !== false;
     this.useAiMemory = shared("james.useAiMemory") === true;
     this.aiMemoryAvailable = shared("james.aiMemoryAvailable") === true;
+    this.useRtk = shared("james.useRtk") !== false;
+    this.tokenTools = null;
     const savedV2 = shared(PROJECTS_KEY);
     this.projectsList = Array.isArray(savedV2?.projects) ? [...savedV2.projects] : [];
     const reqProjId = props()?.projectId;
@@ -389,13 +391,33 @@ export default class JamesSettings extends View {
     this.discoverAgents(cx);
     if (this.provider) this.discoverModels(this.provider, cx);
     this.checkOmarchyStatus(cx);
+    this.loadTokenToolsStatus(cx);
     this.loadExternalModConfigs(cx);
     this.hydrateProjectsFromDisk(cx);
   }
 
+  loadTokenToolsStatus(cx) {
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(`${home()}/.local/bin/james-herdr`, ["--agent", "tokens", "status"]).catch(() => null);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.tokenTools = parsed.data;
+            if (typeof parsed.data.useRtk === "boolean") {
+              this.useRtk = parsed.data.useRtk;
+              setShared("james.useRtk", this.useRtk);
+            }
+            spawnCx.notify();
+          }
+        }
+      } catch {}
+    });
+  }
+
   saveWorkspaceConfig(cx) {
     const payload = JSON.stringify(
-      { autoPrompt: this.autoPrompt, useAiMemory: this.useAiMemory },
+      { autoPrompt: this.autoPrompt, useAiMemory: this.useAiMemory, useRtk: this.useRtk },
       null,
       2,
     );
@@ -422,6 +444,13 @@ export default class JamesSettings extends View {
   toggleAiMemory(cx) {
     this.useAiMemory = !this.useAiMemory;
     setShared("james.useAiMemory", this.useAiMemory);
+    this.saveWorkspaceConfig(cx);
+    cx.notify();
+  }
+
+  toggleUseRtk(cx) {
+    this.useRtk = !this.useRtk;
+    setShared("james.useRtk", this.useRtk);
     this.saveWorkspaceConfig(cx);
     cx.notify();
   }
@@ -2779,8 +2808,11 @@ export default class JamesSettings extends View {
           .when(this.section === "default-agent", (panel) =>
             panel.child(
               v_flex()
+                .id("settings-default-agent-panel")
                 .flex_1()
+                .w_full()
                 .h_full()
+                .min_w(0)
                 .min_h(0)
                 .justify_start()
                 .p(16)
@@ -3054,6 +3086,94 @@ export default class JamesSettings extends View {
                           )
                         )
                     )
+                )
+                .child(
+                  v_flex()
+                    .w_full()
+                    .min_w(0)
+                    .p(12)
+                    .gap(8)
+                    .rounded(8)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .min_w(0)
+                        .items_center()
+                        .justify_between()
+                        .gap(10)
+                        .child(
+                          v_flex()
+                            .flex_1()
+                            .min_w(0)
+                            .gap(2)
+                            .child(
+                              div()
+                                .text_size(12)
+                                .font_weight(600)
+                                .text_color(t.foreground)
+                                .child("Token Optimization (RTK · MarkItDown · jh CLI)")
+                            )
+                            .child(
+                              div()
+                                .text_size(11)
+                                .text_color(t.muted)
+                                .child(
+                                  "Compresses shell/test outputs via `jh run` (with RTK when enabled), maps codebases via `jh map`, searches via `jh search`, and converts PDF/Office/HTML/JSON via `jh to-md`."
+                                )
+                            )
+                        )
+                        .child(
+                          h_flex()
+                            .id("def-rtk-toggle")
+                            .flex_none()
+                            .px(10)
+                            .py(4)
+                            .rounded(6)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(this.useRtk ? t.accent : t.border)
+                            .when(this.useRtk, (e) => e.bg(t.accent + "22"))
+                            .hover((s) => s.bg(t.hover))
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.toggleUseRtk(cx);
+                            })
+                            .child(
+                              div()
+                                .text_size(11)
+                                .font_weight(600)
+                                .text_color(this.useRtk ? t.accent : t.muted)
+                                .child(this.useRtk ? "RTK: On" : "RTK: Off")
+                            )
+                        )
+                    )
+                    .when(Boolean(this.tokenTools), (el) => {
+                      const inst = Object.keys(this.tokenTools?.installed ?? {}).sort();
+                      return el.child(
+                        h_flex()
+                          .w_full()
+                          .flex_wrap()
+                          .gap(6)
+                          .children(
+                            inst.map((name) =>
+                              div()
+                                .px(6)
+                                .py(2)
+                                .rounded(4)
+                                .bg(t.background)
+                                .border_1()
+                                .border_color(t.border)
+                                .text_size(10)
+                                .text_color(t.accent)
+                                .child(`✓ ${name}`)
+                            )
+                          )
+                      );
+                    })
                 )
             )
           )
