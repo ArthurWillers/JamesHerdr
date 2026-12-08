@@ -656,11 +656,21 @@ export class Lists {
                       targetSpaceId = "";
                     }
                     if (!targetSpaceId && cmd.projectId) {
-                      const p = this.projects.find((pr) => pr.id === cmd.projectId);
+                      const projectsList = shared("james.projects.v2")?.projects ?? [];
+                      const p = projectsList.find((pr) => pr.id === cmd.projectId);
                       const openById = p ? openSpaces.find((s) => (p.spaceIds || []).includes(s.id)) : null;
+                      const expandFolder = (raw) => {
+                        if (!raw) return "";
+                        if (raw === "~") return home();
+                        if (raw.startsWith("~/")) return `${home()}/${raw.slice(2)}`;
+                        return raw;
+                      };
                       const openByFolder = !openById && p
                         ? openSpaces.find((s) =>
-                            (p.folders || []).some((f) => f.path && (s.folder === f.path || s.folder?.startsWith(f.path + "/"))),
+                            (p.folders || []).some((f) => {
+                              const fp = expandFolder(f.path);
+                              return fp && (s.folder === fp || s.folder?.startsWith(fp + "/"));
+                            }),
                           )
                         : null;
                       targetSpaceId = openById?.id || openByFolder?.id || "";
@@ -673,6 +683,7 @@ export class Lists {
                       run("space.new", {
                         ...(cmd.projectName ? { name: cmd.projectName } : {}),
                         folder: cmd.folder || home(),
+                        ...(cmd.machine ? { machine: cmd.machine } : {}),
                         tab: cmd.cli || def?.name || "Agent",
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
@@ -739,6 +750,9 @@ export class Lists {
                 changed = true;
               } else if (cmd.action === "config.set" && cmd.key === "useAiMemory") {
                 setShared("james.useAiMemory", Boolean(cmd.value));
+                changed = true;
+              } else if (cmd.action === "config.set" && cmd.key === "useRtk") {
+                setShared("james.useRtk", Boolean(cmd.value));
                 changed = true;
               }
             } catch {}

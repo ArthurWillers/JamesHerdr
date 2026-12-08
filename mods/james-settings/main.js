@@ -341,6 +341,8 @@ export default class JamesSettings extends View {
     this.aiMemoryAvailable = shared("james.aiMemoryAvailable") === true;
     this.useRtk = shared("james.useRtk") !== false;
     this.tokenTools = null;
+    this.tokenGain = null;
+    this.tokenGainLoading = false;
     const savedV2 = shared(PROJECTS_KEY);
     this.projectsList = Array.isArray(savedV2?.projects) ? [...savedV2.projects] : [];
     const reqProjId = props()?.projectId;
@@ -392,6 +394,7 @@ export default class JamesSettings extends View {
     if (this.provider) this.discoverModels(this.provider, cx);
     this.checkOmarchyStatus(cx);
     this.loadTokenToolsStatus(cx);
+    this.loadTokenGain(cx);
     this.loadExternalModConfigs(cx);
     this.hydrateProjectsFromDisk(cx);
   }
@@ -412,6 +415,25 @@ export default class JamesSettings extends View {
           }
         }
       } catch {}
+    });
+  }
+
+  loadTokenGain(cx) {
+    if (this.tokenGainLoading) return;
+    this.tokenGainLoading = true;
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(`${home()}/.local/bin/james-herdr`, ["--agent", "tokens", "gain"]).catch(() => null);
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed?.ok && parsed.data) {
+            this.tokenGain = parsed.data;
+          }
+        }
+      } catch {}
+      this.tokenGainLoading = false;
+      spawnCx.notify();
     });
   }
 
@@ -451,7 +473,16 @@ export default class JamesSettings extends View {
   toggleUseRtk(cx) {
     this.useRtk = !this.useRtk;
     setShared("james.useRtk", this.useRtk);
-    this.saveWorkspaceConfig(cx);
+    cx.spawn(async () => {
+      try {
+        await exec(`${home()}/.local/bin/james-herdr`, [
+          "config",
+          "set",
+          "useRtk",
+          this.useRtk ? "true" : "false",
+        ]);
+      } catch {}
+    });
     cx.notify();
   }
 
@@ -1897,6 +1928,8 @@ export default class JamesSettings extends View {
             this.loadHarnessPolicies(cx, this.policyHarnessId);
           } else if (id === "customizations" && !this.customData && !this.customLoading) {
             this.loadCustomizations(cx, this.customHarnessId);
+          } else if (id === "tokens" && !this.tokenGain && !this.tokenGainLoading) {
+            this.loadTokenGain(cx);
           }
           cx.notify();
         })
@@ -1989,6 +2022,7 @@ export default class JamesSettings extends View {
                   .child(tr("set.modules"))
               )
               .child(navItem("default-agent", ICON.sparkles, "Default Agent"))
+              .child(navItem("tokens", ICON.sliders, "Token Savings"))
               .child(navItem("policies", ICON.sliders, "Harness Policies"))
               .child(navItem("customizations", ICON.layers, "Customizations"))
               .child(navItem("projects", ICON.folder, "Projects"))
@@ -3177,6 +3211,428 @@ export default class JamesSettings extends View {
                 )
             )
           )
+          .when(this.section === "tokens", (panel) => {
+            const gain = this.tokenGain;
+            const inst = this.tokenTools?.installed ?? {};
+            const expectedTools = ["rtk", "rg", "fd", "jq", "markitdown", "tree-sitter"];
+            const extraTools = Object.keys(inst).filter((k) => !expectedTools.includes(k)).sort();
+            const allTools = [...expectedTools, ...extraTools];
+
+            const fmtTok = (n) => {
+              const v = Number(n ?? 0);
+              if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+              if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+              return `${Math.round(v)}`;
+            };
+
+            const pct = Math.max(0, Math.min(100, Number(gain?.savedPct ?? 0)));
+            const pctRounded = Math.round(pct);
+            const topCmds = (gain?.topCommands ?? []).slice(0, 10);
+
+            const statCard = (label, value, subValue, accentValue = false) =>
+              v_flex()
+                .flex_1()
+                .min_w(0)
+                .p(8)
+                .gap(2)
+                .rounded(8)
+                .border_1()
+                .border_color(t.border)
+                .bg(t.raised)
+                .child(div().text_size(10).text_color(t.muted).truncate().child(label))
+                .child(
+                  div()
+                    .text_size(15)
+                    .font_weight(600)
+                    .text_color(accentValue ? t.accent : t.foreground)
+                    .truncate()
+                    .child(value)
+                )
+                .when(Boolean(subValue), (c) =>
+                  c.child(div().text_size(9.5).text_color(t.dim).truncate().child(subValue))
+                );
+
+            return panel.child(
+              v_flex()
+                .flex_1()
+                .min_w(0)
+                .h_full()
+                .min_h(0)
+                .justify_start()
+                .p(14)
+                .gap(12)
+                .overflow_y_scroll()
+                // Header + Refresh
+                .child(
+                  h_flex()
+                    .w_full()
+                    .min_w(0)
+                    .gap(10)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                      v_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(2)
+                        .child(
+                          div()
+                            .text_size(13)
+                            .font_weight(600)
+                            .text_color(t.foreground)
+                            .child("Token Compression & Savings")
+                        )
+                        .child(
+                          div()
+                            .text_size(11)
+                            .text_color(t.muted)
+                            .child("Monitor RTK shell compression, token-saving CLI tools, and cumulative savings across agents.")
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .id("tokens-refresh-btn")
+                        .flex_none()
+                        .px(10)
+                        .py(5)
+                        .gap(6)
+                        .rounded(6)
+                        .items_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.raised)
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.loadTokenToolsStatus(cx);
+                          this.loadTokenGain(cx);
+                        })
+                        .child(
+                          this.tokenGainLoading
+                            ? svg(ICON.spinner).size(12).text_color(t.accent).spin(900)
+                            : svg(ICON.refresh).size(12).text_color(t.muted)
+                        )
+                        .child(
+                          div()
+                            .text_size(11)
+                            .font_weight(500)
+                            .text_color(t.foreground)
+                            .child("Refresh")
+                        )
+                    )
+                )
+                // 1. RTK Toggle Card
+                .child(
+                  h_flex()
+                    .w_full()
+                    .min_w(0)
+                    .p(12)
+                    .gap(10)
+                    .items_center()
+                    .justify_between()
+                    .rounded(8)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .child(
+                      v_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(2)
+                        .child(
+                          div()
+                            .text_size(12)
+                            .font_weight(600)
+                            .text_color(t.foreground)
+                            .child("RTK Command Compression (useRtk)")
+                        )
+                        .child(
+                          div()
+                            .text_size(11)
+                            .text_color(t.muted)
+                            .child("Automatically wrap supported CLI commands in `jh run` with RTK to reduce context token usage.")
+                        )
+                    )
+                    .child(
+                      h_flex()
+                        .id("tokens-rtk-toggle")
+                        .flex_none()
+                        .px(12)
+                        .py(5)
+                        .rounded(6)
+                        .items_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(this.useRtk ? t.accent : t.border)
+                        .when(this.useRtk, (e) => e.bg(t.accent + "22"))
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.toggleUseRtk(cx);
+                        })
+                        .child(
+                          div()
+                            .text_size(11)
+                            .font_weight(600)
+                            .text_color(this.useRtk ? t.accent : t.muted)
+                            .child(this.useRtk ? "Enabled" : "Disabled")
+                        )
+                    )
+                )
+                // 2. Installed Token-Saving Tools
+                .child(
+                  v_flex()
+                    .w_full()
+                    .p(12)
+                    .gap(8)
+                    .rounded(8)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .child(
+                      div()
+                        .text_size(12)
+                        .font_weight(600)
+                        .text_color(t.foreground)
+                        .child("Token-Saving Tools")
+                    )
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(6)
+                        .children(
+                          allTools.map((name) => {
+                            const ok = Boolean(inst[name]);
+                            return h_flex()
+                              .px(8)
+                              .py(4)
+                              .gap(5)
+                              .items_center()
+                              .rounded(5)
+                              .bg(t.background)
+                              .border_1()
+                              .border_color(ok ? t.accent + "55" : t.border)
+                              .child(
+                                div()
+                                  .text_size(10.5)
+                                  .font_weight(600)
+                                  .text_color(ok ? t.accent : t.dim)
+                                  .child(ok ? "✓" : "—")
+                              )
+                              .child(
+                                div()
+                                  .text_size(11)
+                                  .text_color(ok ? t.foreground : t.muted)
+                                  .child(name)
+                              );
+                          })
+                        )
+                    )
+                )
+                // 3. RTK Savings Visualizer
+                .when(this.tokenGainLoading && !gain, (el) =>
+                  el.child(
+                    h_flex()
+                      .w_full()
+                      .p(16)
+                      .gap(8)
+                      .items_center()
+                      .rounded(8)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.raised)
+                      .child(svg(ICON.spinner).size(14).text_color(t.accent).spin(900))
+                      .child(div().text_size(11.5).text_color(t.muted).child("Loading RTK savings..."))
+                  )
+                )
+                .when(Boolean(gain) && !gain.available, (el) =>
+                  el.child(
+                    div()
+                      .w_full()
+                      .p(14)
+                      .rounded(8)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.raised)
+                      .text_size(11.5)
+                      .text_color(t.muted)
+                      .child("RTK is not installed on PATH. Install `rtk` to track command compression savings.")
+                  )
+                )
+                .when(Boolean(gain) && gain.available, (el) =>
+                  el
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .gap(8)
+                        .child(statCard("Total Commands", String(gain.totalCommands ?? 0), gain.avgTimeMs ? `avg ${gain.avgTimeMs}ms` : null))
+                        .child(statCard("Input Tokens", fmtTok(gain.inputTokens), "raw output"))
+                        .child(statCard("Output Tokens", fmtTok(gain.outputTokens), "sent to agent"))
+                        .child(statCard("Tokens Saved", fmtTok(gain.savedTokens), `${pct.toFixed(1)}% reduction`, true))
+                    )
+                    // Percentage Bar
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .p(12)
+                        .gap(8)
+                        .rounded(8)
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.raised)
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                              div()
+                                .text_size(11.5)
+                                .font_weight(600)
+                                .text_color(t.foreground)
+                                .child("Compression Efficiency")
+                            )
+                            .child(
+                              div()
+                                .text_size(11.5)
+                                .font_weight(600)
+                                .text_color(t.accent)
+                                .child(`${pct.toFixed(1)}% saved`)
+                            )
+                        )
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .h(8)
+                            .rounded(4)
+                            .bg(t.background)
+                            .border_1()
+                            .border_color(t.border)
+                            .overflow_hidden()
+                            .when(pctRounded > 0, (b) => b.child(div().h_full().flex_grow(pctRounded).bg(t.accent)))
+                            .when(pctRounded < 100, (b) => b.child(div().h_full().flex_grow(100 - pctRounded)))
+                        )
+                    )
+                    // Top Commands Breakdown
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .p(12)
+                        .gap(6)
+                        .rounded(8)
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.raised)
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .pb(4)
+                            .border_b(1)
+                            .border_color(t.border)
+                            .child(
+                              div()
+                                .text_size(11.5)
+                                .font_weight(600)
+                                .text_color(t.foreground)
+                                .child("Top Compressed Commands")
+                            )
+                            .child(
+                              div()
+                                .text_size(10.5)
+                                .text_color(t.dim)
+                                .child("Runs · Saved · Efficiency")
+                            )
+                        )
+                        .when(topCmds.length === 0, (c) =>
+                          c.child(
+                            div()
+                              .py(8)
+                              .text_size(11)
+                              .text_color(t.muted)
+                              .child("No compressed command history recorded yet.")
+                          )
+                        )
+                        .children(
+                          topCmds.map((cmd, idx) =>
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .py(4)
+                              .gap(8)
+                              .items_center()
+                              .justify_between()
+                              .when(idx > 0, (r) => r.border_t(1).border_color(t.border))
+                              .child(
+                                h_flex()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .gap(6)
+                                  .items_center()
+                                  .child(
+                                    div()
+                                      .w(18)
+                                      .flex_none()
+                                      .text_size(10.5)
+                                      .text_color(t.dim)
+                                      .child(`${idx + 1}.`)
+                                  )
+                                  .child(
+                                    div()
+                                      .flex_1()
+                                      .min_w(0)
+                                      .truncate()
+                                      .text_size(11.5)
+                                      .text_color(t.foreground)
+                                      .child(cmd.command)
+                                  )
+                              )
+                              .child(
+                                h_flex()
+                                  .flex_none()
+                                  .gap(8)
+                                  .items_center()
+                                  .child(
+                                    div()
+                                      .w(32)
+                                      .text_size(10.5)
+                                      .text_color(t.muted)
+                                      .child(`${cmd.count}x`)
+                                  )
+                                  .child(
+                                    div()
+                                      .w(44)
+                                      .text_size(10.5)
+                                      .font_weight(600)
+                                      .text_color(t.accent)
+                                      .child(cmd.savedDisplay || fmtTok(cmd.savedTokens))
+                                  )
+                                  .child(
+                                    div()
+                                      .w(40)
+                                      .text_size(10.5)
+                                      .text_color(t.foreground)
+                                      .child(`${Number(cmd.savedPct ?? 0).toFixed(1)}%`)
+                                  )
+                                  .when(Boolean(cmd.avgTime), (r) =>
+                                    r.child(
+                                      div()
+                                        .w(38)
+                                        .text_size(10)
+                                        .text_color(t.dim)
+                                        .child(cmd.avgTime)
+                                    )
+                                  )
+                              )
+                          )
+                        )
+                    )
+                )
+            );
+          })
           .when(this.section === "ai-commit", (panel) =>
             panel.child(
               v_flex()

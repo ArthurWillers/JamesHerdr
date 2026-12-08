@@ -105,9 +105,173 @@ func runTokens(args []string) int {
 			fmt.Printf("  [--] %-12s (not installed)\n", k)
 		}
 		return 0
+	case "gain":
+		res := collectRtkGain()
+		if agentMode {
+			return outOK(res, "")
+		}
+		if !res.Available {
+			fmt.Println("RTK is not installed.")
+			return 0
+		}
+		fmt.Printf("RTK Token Savings:\n")
+		fmt.Printf("  Total commands: %d\n", res.TotalCommands)
+		fmt.Printf("  Input tokens:   %d\n", res.InputTokens)
+		fmt.Printf("  Output tokens:  %d\n", res.OutputTokens)
+		fmt.Printf("  Tokens saved:   %d (%.1f%%)\n", res.SavedTokens, res.SavedPct)
+		if len(res.TopCommands) > 0 {
+			fmt.Println("\nTop Commands:")
+			for i, c := range res.TopCommands {
+				fmt.Printf("  %2d. %-28s %5d  %8s  %5.1f%%  %s\n", i+1, c.Command, c.Count, c.SavedDisplay, c.SavedPct, c.AvgTime)
+			}
+		}
+		return 0
 	default:
-		return outErr("unknown_command", fmt.Sprintf("Unknown tokens command: %s (use: status)", sub))
+		return outErr("unknown_command", fmt.Sprintf("Unknown tokens command: %s (use: status, gain)", sub))
 	}
+}
+
+type rtkTopCommand struct {
+	Command      string  `json:"command"`
+	Count        int64   `json:"count"`
+	SavedTokens  int64   `json:"savedTokens"`
+	SavedDisplay string  `json:"savedDisplay"`
+	SavedPct     float64 `json:"savedPct"`
+	AvgTime      string  `json:"avgTime,omitempty"`
+}
+
+type rtkGainResult struct {
+	Available     bool            `json:"available"`
+	TotalCommands int64           `json:"totalCommands"`
+	InputTokens   int64           `json:"inputTokens"`
+	OutputTokens  int64           `json:"outputTokens"`
+	SavedTokens   int64           `json:"savedTokens"`
+	SavedPct      float64         `json:"savedPct"`
+	TotalTimeMs   int64           `json:"totalTimeMs,omitempty"`
+	AvgTimeMs     int64           `json:"avgTimeMs,omitempty"`
+	TopCommands   []rtkTopCommand `json:"topCommands"`
+}
+
+var rtkByCmdRowRe = regexp.MustCompile(`^\s*\d+\.\s+(.+?)\s+(\d+)\s+([0-9.,]+[KMBkmb]?)\s+([0-9.]+)%\s+(\S+)(?:\s+(\S+))?\s*$`)
+
+func parseHumanTokenCount(s string) int64 {
+	s = strings.TrimSpace(strings.ReplaceAll(s, ",", ""))
+	if s == "" {
+		return 0
+	}
+	mult := 1.0
+	last := s[len(s)-1]
+	switch last {
+	case 'K', 'k':
+		mult = 1000
+		s = s[:len(s)-1]
+	case 'M', 'm':
+		mult = 1000000
+		s = s[:len(s)-1]
+	case 'B', 'b':
+		mult = 1000000000
+		s = s[:len(s)-1]
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0
+	}
+	return int64(v * mult)
+}
+
+func parseRtkGainText(text string, out *rtkGainResult) {
+	clean := ansiRe.ReplaceAllString(text, "")
+	inByCmd := false
+	for _, rawLine := range strings.Split(clean, "\n") {
+		line := strings.TrimRight(rawLine, "\r\t ")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "By Command") {
+			inByCmd = true
+			continue
+		}
+		if inByCmd {
+			if m := rtkByCmdRowRe.FindStringSubmatch(line); len(m) >= 6 {
+				cnt, _ := strconv.ParseInt(m[2], 10, 64)
+				pct, _ := strconv.ParseFloat(m[4], 64)
+				out.TopCommands = append(out.TopCommands, rtkTopCommand{
+					Command:      strings.TrimSpace(m[1]),
+					Count:        cnt,
+					SavedTokens:  parseHumanTokenCount(m[3]),
+					SavedDisplay: m[3],
+					SavedPct:     pct,
+					AvgTime:      m[5],
+				})
+			}
+			continue
+		}
+		// Fallback summary parsing if --format json was unavailable
+		if out.TotalCommands == 0 && strings.HasPrefix(trimmed, "Total commands:") {
+			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "Total commands:"))
+			out.TotalCommands = parseHumanTokenCount(val)
+		} else if out.InputTokens == 0 && strings.HasPrefix(trimmed, "Input tokens:") {
+			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "Input tokens:"))
+			out.InputTokens = parseHumanTokenCount(val)
+		} else if out.OutputTokens == 0 && strings.HasPrefix(trimmed, "Output tokens:") {
+			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "Output tokens:"))
+			out.OutputTokens = parseHumanTokenCount(val)
+		} else if out.SavedTokens == 0 && strings.HasPrefix(trimmed, "Tokens saved:") {
+			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "Tokens saved:"))
+			fields := strings.Fields(val)
+			if len(fields) > 0 {
+				out.SavedTokens = parseHumanTokenCount(fields[0])
+			}
+			if len(fields) > 1 {
+				pctStr := strings.Trim(fields[1], "()%")
+				if p, err := strconv.ParseFloat(pctStr, 64); err == nil {
+					out.SavedPct = p
+				}
+			}
+		}
+	}
+}
+
+func collectRtkGain() rtkGainResult {
+	res := rtkGainResult{
+		TopCommands: []rtkTopCommand{},
+	}
+	rtkBin := findBinPath("rtk")
+	if rtkBin == "" {
+		return res
+	}
+	res.Available = true
+
+	// 1. Exact summary metrics via --format json
+	if out, err := exec.Command(rtkBin, "gain", "--format", "json").Output(); err == nil {
+		var payload struct {
+			Summary struct {
+				TotalCommands int64   `json:"total_commands"`
+				TotalInput    int64   `json:"total_input"`
+				TotalOutput   int64   `json:"total_output"`
+				TotalSaved    int64   `json:"total_saved"`
+				AvgSavingsPct float64 `json:"avg_savings_pct"`
+				TotalTimeMs   int64   `json:"total_time_ms"`
+				AvgTimeMs     int64   `json:"avg_time_ms"`
+			} `json:"summary"`
+		}
+		if json.Unmarshal(out, &payload) == nil {
+			res.TotalCommands = payload.Summary.TotalCommands
+			res.InputTokens = payload.Summary.TotalInput
+			res.OutputTokens = payload.Summary.TotalOutput
+			res.SavedTokens = payload.Summary.TotalSaved
+			res.SavedPct = payload.Summary.AvgSavingsPct
+			res.TotalTimeMs = payload.Summary.TotalTimeMs
+			res.AvgTimeMs = payload.Summary.AvgTimeMs
+		}
+	}
+
+	// 2. Top commands breakdown via --text (static view, safe even if llm-proxy is running)
+	if out, err := exec.Command(rtkBin, "gain", "--text").Output(); err == nil {
+		parseRtkGainText(string(out), &res)
+	}
+	return res
 }
 
 func cleanAndCompressOutput(raw string, exitCode int, maxLines int) (string, bool, int) {

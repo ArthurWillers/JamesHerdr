@@ -307,8 +307,8 @@ func TestAgentLaunchProjectResolution(t *testing.T) {
 	code, out = captureStdout(t, func() int {
 		return runAgent([]string{"launch", "--project", "ProjTwo", "--prompt", "hi"})
 	})
-	if code != 0 || !strings.Contains(out, `"createSpace":true`) || !strings.Contains(out, proj2Dir) {
-		t.Fatalf("expected createSpace=true and folder for ProjTwo, got (%d): %s", code, out)
+	if code != 0 || !strings.Contains(out, `"createSpace":true`) || !strings.Contains(out, proj2Dir) || !strings.Contains(out, `"projectName":"ProjTwo"`) {
+		t.Fatalf("expected createSpace=true, projectName, and folder for ProjTwo, got (%d): %s", code, out)
 	}
 
 	// 3. --space sp-closed-2 should fail with not_found
@@ -448,5 +448,29 @@ func TestTokenSavingCommands(t *testing.T) {
 	})
 	if code != 0 || !strings.Contains(out, `"useRtk":true`) {
 		t.Fatalf("unexpected tokens status (%d): %s", code, out)
+	}
+
+	// 6. parseRtkGainText + jh tokens gain
+	sampleGain := `RTK Token Savings (Global Scope)
+Total commands:    120
+Input tokens:      50.0K
+Output tokens:     10.0K
+Tokens saved:      40.0K (80.0%)
+
+By Command (unfiltered)
+───────────────────────────────────────────────────────────────────────
+  #  Command                   Count  Saved  Total%    Time  Impact    
+───────────────────────────────────────────────────────────────────────
+ 1.  rtk grep                     52  29.6M   99.9%    64ms  ██████████
+ 2.  rtk go test ./...            23  57.6K   99.6%   748ms  ░░░░░░░░░░
+`
+	var parsed rtkGainResult
+	parsed.TopCommands = []rtkTopCommand{}
+	parseRtkGainText(sampleGain, &parsed)
+	if parsed.TotalCommands != 120 || parsed.InputTokens != 50000 || parsed.OutputTokens != 10000 || parsed.SavedTokens != 40000 || parsed.SavedPct != 80.0 {
+		t.Fatalf("unexpected parsed summary: %+v", parsed)
+	}
+	if len(parsed.TopCommands) != 2 || parsed.TopCommands[0].Command != "rtk grep" || parsed.TopCommands[0].Count != 52 || parsed.TopCommands[0].SavedTokens != 29600000 {
+		t.Fatalf("unexpected parsed topCommands: %+v", parsed.TopCommands)
 	}
 }

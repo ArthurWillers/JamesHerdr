@@ -1165,6 +1165,9 @@ func runAgent(args []string) int {
 					}
 					payload["createSpace"] = true
 					payload["folder"] = folder
+					if proj.Machine != nil && *proj.Machine != "" {
+						payload["machine"] = *proj.Machine
+					}
 				}
 			}
 		}
@@ -2879,7 +2882,7 @@ Usage:
   james-herdr [--agent] map [dir] [--depth N] [--max-files N] [--ext go,js,py]
   james-herdr [--agent] search <pattern> [dir] [--glob G] [--fixed] [-i]
   james-herdr [--agent] to-md <file-or-url> [--max-chars N] [--out <file>]
-  james-herdr [--agent] tokens [status]
+  james-herdr [--agent] tokens [status|gain]
   james-herdr [--agent] harness <list|models|launch-cmd|conversations|artifacts|subagents|files|status|customizations|plugins|skills|rules|mcp|policy>
   james-herdr git-scan [--auto-scan] [--primary DIR] [DIRS...]
   james-herdr guide`)
