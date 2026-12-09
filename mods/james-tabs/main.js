@@ -426,7 +426,7 @@ export default class Tabs extends View {
         const ratio = e.local_position.x / w;
         return ratio < 0.22 ? "left" : ratio > 0.78 ? "right" : "merge";
       };
-      return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
+      return h_flex().id(`tab-${c.id}`).h(29).pl(10).pr(7).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         .when(this.dragging, el => el.cursor_grabbing())
         .when(!this.dragging, el => el.cursor_pointer())
         // A rename or status dot on this or an earlier tab can push the active one out.
@@ -506,7 +506,7 @@ export default class Tabs extends View {
         )
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active && !this.dragging, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+        .when(!this.dragging, el => el.child(div().id(`close-${c.id}`).size(16).flex_none().flex().items_center().justify_center().rounded(4).on_hover((hovered, cx) => { this.hoveredClose = hovered ? c.id : (this.hoveredClose === c.id ? null : this.hoveredClose); cx.notify(); }).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12).text_color(this.hoveredClose === c.id ? t.foreground : t.dim))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
