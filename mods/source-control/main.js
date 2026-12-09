@@ -1298,7 +1298,15 @@ fi
   }
 
   generateAiCommit(cx) {
-    if (!this.root || !this.repoKey || this.isGenerating()) return;
+    if (!this.root || !this.repoKey) return;
+    if (this.isGenerating()) {
+      this._genSeq = (this._genSeq || 0) + 1;
+      setRepoGenerating(this.repoKey, false);
+      this.aiGenHovered = false;
+      this.note = null;
+      cx.notify();
+      return;
+    }
     const aiCfg = shared("james-changes.ai") ?? {};
     const provider = (aiCfg.provider || "").trim();
     if (!provider) {
@@ -1347,6 +1355,7 @@ fi
       ? ["--", ".", ...ignorePatterns.map((p) => `:(glob,exclude)${p}`)]
       : [];
 
+    const genSeq = (this._genSeq = (this._genSeq || 0) + 1);
     setRepoGenerating(targetRepoKey, true);
     this.note = null;
     cx.notify();
@@ -1537,6 +1546,7 @@ fi
         const generated = cleanAiOutput(r.stdout);
         if (!generated) throw new Error("LLM returned an empty response.");
 
+        if (this._genSeq !== genSeq || !isRepoGenerating(targetRepoKey)) return;
         setDraft(targetRepoKey, generated);
         if (this.repoKey === targetRepoKey) {
           this.message = generated;
@@ -1548,6 +1558,7 @@ fi
           });
         }
       } catch (e) {
+        if (this._genSeq !== genSeq || !isRepoGenerating(targetRepoKey)) return;
         if (this.repoKey === targetRepoKey) {
           this.note = `AI generation error: ${e}`;
         } else {
@@ -1558,7 +1569,9 @@ fi
           });
         }
       } finally {
-        setRepoGenerating(targetRepoKey, false);
+        if (this._genSeq === genSeq) {
+          setRepoGenerating(targetRepoKey, false);
+        }
         cx.notify();
       }
     });
@@ -1990,24 +2003,30 @@ fi
                   .rounded(5)
                   .items_center()
                   .border_1()
-                  .border_color(t.border)
+                  .border_color(generating && this.aiGenHovered ? (t.error ?? t.border) : t.border)
                   .bg(t.raised)
                   .text_size(11)
-                  .text_color(generating ? t.accent : t.muted)
+                  .text_color(generating ? (this.aiGenHovered ? (t.error ?? t.foreground) : t.accent) : t.muted)
                   .cursor_pointer()
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .on_hover((hovered, cx) => {
+                    this.aiGenHovered = hovered;
+                    cx.notify();
+                  })
                   .on_mouse_down("left", (_ev, cx) => {
                     cx.stop_propagation();
                     this.generateAiCommit(cx);
                   })
                   .child(
                     generating
-                      ? svg(ICON.spinner).size(11).text_color(t.accent).spin(900)
+                      ? svg(ICON.spinner).size(11).text_color(this.aiGenHovered ? (t.error ?? t.accent) : t.accent).spin(900)
                       : svg(ICON.sparkles).size(11).text_color(t.accent)
                   )
                   .child(
                     div().child(
-                      generating ? tr("sc.generating") : tr("sc.generate")
+                      generating
+                        ? (this.aiGenHovered ? "Cancel" : tr("sc.generating"))
+                        : tr("sc.generate")
                     )
                   )
               )
