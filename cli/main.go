@@ -143,17 +143,17 @@ func homeDir() string {
 	return h
 }
 
-func dataDir() string         { return filepath.Join(homeDir(), ".local", "share", "james-herdr") }
-func projectsFile() string    { return filepath.Join(dataDir(), "projects.json") }
-func projectsMDDir() string   { return filepath.Join(dataDir(), "projects") }
-func configFile() string      { return filepath.Join(dataDir(), "config.json") }
-func stateFile() string       { return filepath.Join(dataDir(), "state.json") }
-func cmdQueueFile() string    { return filepath.Join(dataDir(), "cmd-queue.jsonl") }
-func guideFile() string       { return filepath.Join(dataDir(), "HERDR_AGENT.md") }
-func todosFile() string       { return filepath.Join(dataDir(), "todos.json") }
-func notesFile() string       { return filepath.Join(dataDir(), "notes.json") }
-func runbookFile() string     { return filepath.Join(dataDir(), "runbook.json") }
-func routinesFile() string    { return filepath.Join(dataDir(), "routines.json") }
+func dataDir() string       { return filepath.Join(homeDir(), ".local", "share", "james-herdr") }
+func projectsFile() string  { return filepath.Join(dataDir(), "projects.json") }
+func projectsMDDir() string { return filepath.Join(dataDir(), "projects") }
+func configFile() string    { return filepath.Join(dataDir(), "config.json") }
+func stateFile() string     { return filepath.Join(dataDir(), "state.json") }
+func cmdQueueFile() string  { return filepath.Join(dataDir(), "cmd-queue.jsonl") }
+func guideFile() string     { return filepath.Join(dataDir(), "HERDR_AGENT.md") }
+func todosFile() string     { return filepath.Join(dataDir(), "todos.json") }
+func notesFile() string     { return filepath.Join(dataDir(), "notes.json") }
+func runbookFile() string   { return filepath.Join(dataDir(), "runbook.json") }
+func routinesFile() string  { return filepath.Join(dataDir(), "routines.json") }
 
 func ensureDirs() {
 	_ = os.MkdirAll(projectsMDDir(), 0o755)

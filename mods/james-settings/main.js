@@ -86,7 +86,7 @@ export const DEFAULT_PROMPT =
   "3. Body: concise bullet points (- ...) explaining the key changes and why they were made.";
 
 const PATH_EXPORT =
-  'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
+  'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:$PATH"; ';
 
 const tipState = { id: null };
 
@@ -1374,7 +1374,7 @@ export default class JamesSettings extends View {
           "check_one() { " +
           '  key="$1"; bin="$2"; mdir="$3"; ' +
           '  if [ -e "$HOME/.local/share/mise/installs/$mdir/latest" ]; then printf "%s\\n" "$key"; return; fi; ' +
-          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin" command -v "$bin" 2>/dev/null || true); ' +
+          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin" command -v "$bin" 2>/dev/null || true); ' +
           '  if [ -n "$p" ] && ! { head -c 2 "$p" 2>/dev/null | grep -q "^#!" && grep -q "mise" "$p" 2>/dev/null; }; then ' +
           '    printf "%s\\n" "$key"; ' +
           "  fi; " +
@@ -1384,7 +1384,6 @@ export default class JamesSettings extends View {
           "check_one codex codex codex; " +
           "check_one opencode opencode opencode; " +
           "check_one ollama ollama ollama; " +
-          "check_one gemini gemini gemini-cli; " +
           "check_one pi pi pi; " +
           "check_one cursor-agent cursor-agent cursor-agent; " +
           "check_one kimi kimi-code kimi-code; " +
@@ -1470,7 +1469,7 @@ export default class JamesSettings extends View {
             'jq -r ".models[]?.slug // empty" "$HOME/.codex/models_cache.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
         } else if (prov === "opencode") {
           cmd +=
-            'if [ -e "$HOME/.local/share/mise/installs/opencode/latest" ]; then opencode models 2>/dev/null | head -n 40; fi';
+            'if command -v opencode >/dev/null 2>&1; then opencode models 2>/dev/null | head -n 40; fi';
         } else if (prov === "claude") {
           cmd +=
             '{ jq -r ".model // empty" "$HOME/.claude/settings.json" 2>/dev/null; printf "sonnet\\nhaiku\\nopus\\n"; } | awk "NF && !seen[\\$0]++"';
@@ -1913,14 +1912,14 @@ export default class JamesSettings extends View {
       const active = this.section === id;
       return h_flex()
         .id(`nav-${id}`)
-        .h(32)
+        .h(34)
         .px(10)
-        .gap(8)
-        .rounded(7)
+        .gap(9)
+        .rounded(8)
         .items_center()
         .cursor_pointer()
-        .when(active, (e) => e.bg(t.selected).text_color(t.foreground))
-        .when(!active, (e) => e.text_color(t.muted).hover((s) => s.bg(t.hover)))
+        .when(active, (e) => e.bg(t.selected))
+        .when(!active, (e) => e.hover((s) => s.bg(t.hover)))
         .on_mouse_down("left", (_ev, cx) => {
           cx.stop_propagation();
           this.section = id;
@@ -1933,14 +1932,30 @@ export default class JamesSettings extends View {
           }
           cx.notify();
         })
-        .child(svg(iconPath).size(14).text_color(active ? t.accent : t.muted))
+        .child(svg(iconPath).size(14).flex_none().text_color(active ? t.accent : t.muted))
         .child(
           div()
+            .flex_1()
+            .min_w(0)
             .text_size(12.5)
             .font_weight(active ? 500 : 400)
+            .text_color(active ? t.foreground : t.muted)
             .child(label)
+        )
+        .when(active, (el) =>
+          el.child(div().w(2).h(14).flex_none().rounded(2).bg(t.accent))
         );
     };
+
+    const navGroup = (label, first = false) =>
+      div()
+        .px(10)
+        .pt(first ? 2 : 12)
+        .pb(4)
+        .text_size(10)
+        .font_weight(600)
+        .text_color(t.dim)
+        .child(label);
 
     const closeBtn = h_flex()
       .id("close-james-settings")
@@ -1974,23 +1989,45 @@ export default class JamesSettings extends View {
       .child(
         // Modal Header
         h_flex()
-          .h(44)
+          .h(56)
           .flex_none()
-          .px(16)
+          .px(20)
           .items_center()
           .justify_between()
           .border_b(1)
           .border_color(t.border)
           .child(
             h_flex()
-              .gap(8)
+              .gap(10)
               .items_center()
-              .child(svg(ICON.sliders).size(15).text_color(t.accent))
               .child(
-                div()
-                  .text_size(13.5)
-                  .font_weight(600)
-                  .child(tr("set.title"))
+                h_flex()
+                  .w(28)
+                  .h(28)
+                  .flex_none()
+                  .rounded(7)
+                  .items_center()
+                  .justify_center()
+                  .bg(t.accent + "22")
+                  .child(svg(ICON.sliders).size(15).text_color(t.accent))
+              )
+              .child(
+                v_flex()
+                  .gap(1)
+                  .min_w(0)
+                  .child(
+                    div()
+                      .text_size(13.5)
+                      .font_weight(600)
+                      .text_color(t.foreground)
+                      .child(tr("set.title"))
+                  )
+                  .child(
+                    div()
+                      .text_size(10.5)
+                      .text_color(t.dim)
+                      .child("Agents, modules and workspace defaults")
+                  )
               )
           )
           .child(closeBtn.tooltip("Esc"))
@@ -2003,35 +2040,29 @@ export default class JamesSettings extends View {
           .items_stretch()
           .child(
             v_flex()
-              .w(170)
+              .w(214)
               .h_full()
               .flex_none()
               .justify_start()
-              .p(10)
-              .gap(4)
+              .p(12)
+              .gap(2)
               .border_r(1)
               .border_color(t.border)
               .bg(t.chrome ?? t.raised)
-              .child(
-                div()
-                  .px(8)
-                  .py(4)
-                  .text_size(10.5)
-                  .font_weight(600)
-                  .text_color(t.dim)
-                  .child(tr("set.modules"))
-              )
+              .child(navGroup("AGENT", true))
               .child(navItem("default-agent", ICON.sparkles, "Default Agent"))
-              .child(navItem("tokens", ICON.sliders, "Token Savings"))
-              .child(navItem("policies", ICON.sliders, "Harness Policies"))
-              .child(navItem("customizations", ICON.layers, "Customizations"))
-              .child(navItem("projects", ICON.folder, "Projects"))
               .child(navItem("ai-commit", ICON.sliders, "AI Commit"))
+              .child(navItem("policies", ICON.sliders, "Harness Policies"))
+              .child(navGroup("WORKSPACE"))
+              .child(navItem("projects", ICON.folder, "Projects"))
+              .child(navItem("tokens", ICON.sliders, "Token Savings"))
+              .child(navItem("customizations", ICON.layers, "Customizations"))
+              .child(navGroup("MODULES"))
               .child(navItem("sidebar", ICON.sliders, "Sidebar"))
               .child(navItem("files", ICON.sliders, "Files"))
               .child(navItem("alerts", ICON.sparkles, "Alerts"))
               .when(this.omarchyInfo.supported, (sb) =>
-                sb.child(navItem("omarchy", ICON.refresh, "Omarchy"))
+                sb.child(navGroup("SYSTEM")).child(navItem("omarchy", ICON.refresh, "Omarchy"))
               )
           )
           .when(this.section === "customizations", (panel) => {
@@ -2089,24 +2120,28 @@ export default class JamesSettings extends View {
               v_flex()
                 .id("settings-customizations-panel")
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
+                .min_h(0)
                 .overflow_y_scroll()
-                .p(18)
-                .gap(14)
+                .p(20)
+                .gap(16)
                 .child(
                   h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(12)
                     .child(
                       v_flex()
+                        .flex_1()
+                        .min_w(0)
                         .gap(4)
-                        .child(div().text_size(12.5).font_weight(600).text_color(t.foreground).child("Harness Customizations"))
-                        .child(div().text_size(11.5).text_color(t.muted).child("Manage installed plugins, skills, workspace/global rules, and MCP servers."))
+                        .child(div().flex_1().min_w(0).text_size(12.5).font_weight(600).text_color(t.foreground).child("Harness Customizations"))
+                        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("Manage installed plugins, skills, workspace/global rules, and MCP servers."))
                     )
                     .child(
                       h_flex()
+                        .flex_none()
                         .id("custom-refresh")
                         .px(8)
                         .py(4)
@@ -2282,9 +2317,11 @@ export default class JamesSettings extends View {
                                     .gap(8)
                                     .child(
                                       h_flex()
+                                        .flex_1()
+                                        .min_w(0)
                                         .gap(6)
                                         .items_center()
-                                        .child(div().text_size(12.5).font_weight(600).text_color(t.foreground).child(p.name))
+                                        .child(div().min_w(0).text_size(12.5).font_weight(600).text_color(t.foreground).child(p.name))
                                         .when(Boolean(p.version), (r) => r.child(badge(`v${p.version}`)))
                                         .when(Boolean(p.source), (r) => r.child(badge(p.source)))
                                     )
@@ -2372,10 +2409,12 @@ export default class JamesSettings extends View {
                                     .gap(8)
                                     .child(
                                       h_flex()
+                                        .flex_1()
+                                        .min_w(0)
                                         .gap(6)
                                         .items_center()
                                         .flex_wrap()
-                                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(sk.name))
+                                        .child(div().min_w(0).text_size(12).font_weight(600).text_color(t.foreground).child(sk.name))
                                         .child(
                                           div()
                                             .px(6)
@@ -2452,9 +2491,11 @@ export default class JamesSettings extends View {
                                     .gap(8)
                                     .child(
                                       h_flex()
+                                        .flex_1()
+                                        .min_w(0)
                                         .gap(6)
                                         .items_center()
-                                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(rl.name))
+                                        .child(div().min_w(0).text_size(12).font_weight(600).text_color(t.foreground).child(rl.name))
                                         .child(
                                           div()
                                             .px(6)
@@ -2522,9 +2563,11 @@ export default class JamesSettings extends View {
                                     .gap(8)
                                     .child(
                                       h_flex()
+                                        .flex_1()
+                                        .min_w(0)
                                         .gap(6)
                                         .items_center()
-                                        .child(div().text_size(12).font_weight(600).text_color(t.foreground).child(m.name))
+                                        .child(div().min_w(0).text_size(12).font_weight(600).text_color(t.foreground).child(m.name))
                                         .when(Boolean(m.type), (r) => r.child(badge(m.type)))
                                         .when(Boolean(m.source), (r) => r.child(badge(m.source)))
                                     )
@@ -2691,24 +2734,28 @@ export default class JamesSettings extends View {
               v_flex()
                 .id("settings-policies-panel")
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
+                .min_h(0)
                 .overflow_y_scroll()
-                .p(18)
+                .p(20)
                 .gap(16)
                 .child(
                   h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(12)
                     .child(
                       v_flex()
+                        .flex_1()
+                        .min_w(0)
                         .gap(4)
-                        .child(div().text_size(12.5).font_weight(600).text_color(t.foreground).child("Harness Security & Execution Policies"))
-                        .child(div().text_size(11.5).text_color(t.muted).child("Configure tool permissions, sandboxing, non-workspace access, and allowlist/denylist rules for your installed agent harness."))
+                        .child(div().flex_1().min_w(0).text_size(12.5).font_weight(600).text_color(t.foreground).child("Harness Security & Execution Policies"))
+                        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("Configure tool permissions, sandboxing, non-workspace access, and allowlist/denylist rules for your installed agent harness."))
                     )
                     .child(
                       h_flex()
+                        .flex_none()
                         .id("pol-refresh")
                         .px(8)
                         .py(4)
@@ -2844,12 +2891,11 @@ export default class JamesSettings extends View {
               v_flex()
                 .id("settings-default-agent-panel")
                 .flex_1()
-                .w_full()
                 .h_full()
                 .min_w(0)
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
@@ -3259,8 +3305,8 @@ export default class JamesSettings extends View {
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(14)
-                .gap(12)
+                .p(16)
+                .gap(14)
                 .overflow_y_scroll()
                 // Header + Refresh
                 .child(
@@ -3640,7 +3686,7 @@ export default class JamesSettings extends View {
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
               .child(
@@ -4020,12 +4066,11 @@ export default class JamesSettings extends View {
             return panel.child(
               v_flex()
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
@@ -4132,12 +4177,11 @@ export default class JamesSettings extends View {
             return panel.child(
               v_flex()
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
@@ -4239,12 +4283,11 @@ export default class JamesSettings extends View {
             return panel.child(
               v_flex()
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
@@ -4331,12 +4374,11 @@ export default class JamesSettings extends View {
             return panel.child(
               v_flex()
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
@@ -4381,12 +4423,11 @@ export default class JamesSettings extends View {
             return panel.child(
               v_flex()
                 .flex_1()
-                .w_full()
                 .min_w(0)
                 .h_full()
                 .min_h(0)
                 .justify_start()
-                .p(16)
+                .p(20)
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
@@ -4555,8 +4596,8 @@ export default class JamesSettings extends View {
                 .min_w(0)
                 .min_h(0)
                 .justify_start()
-                .p(16)
-                .gap(12)
+                .p(20)
+                .gap(14)
                 .overflow_y_scroll()
                 .child(
                   v_flex()

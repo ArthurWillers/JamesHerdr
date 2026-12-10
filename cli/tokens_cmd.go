@@ -24,8 +24,8 @@ var (
 	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07`)
 	multiBlankRe = regexp.MustCompile(`\n{3,}`)
 
-	jsSymRe = regexp.MustCompile(`^\s*(?:export\s+(?:default\s+)?)?(?:(async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]{0,80})\)|class\s+([A-Za-z_$][\w$]*)|const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]{0,60})\)\s*=>|([A-Za-z_$][\w$]*)\s*\(([^)]{0,60})\)\s*\{)`)
-	pySymRe = regexp.MustCompile(`^(\s*)(?:(async\s+)?def\s+([A-Za-z_][\w]*)\s*\(([^)]{0,80})\)|class\s+([A-Za-z_][\w]*)(?:\(([^)]{0,60})\))?:)`)
+	jsSymRe  = regexp.MustCompile(`^\s*(?:export\s+(?:default\s+)?)?(?:(async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]{0,80})\)|class\s+([A-Za-z_$][\w$]*)|const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]{0,60})\)\s*=>|([A-Za-z_$][\w$]*)\s*\(([^)]{0,60})\)\s*\{)`)
+	pySymRe  = regexp.MustCompile(`^(\s*)(?:(async\s+)?def\s+([A-Za-z_][\w]*)\s*\(([^)]{0,80})\)|class\s+([A-Za-z_][\w]*)(?:\(([^)]{0,60})\))?:)`)
 	phpSymRe = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|abstract|final)\s+)*(?:(class|interface|trait|enum)\s+([A-Za-z_][\w]*)|function\s+([A-Za-z_][\w]*)\s*\(([^)]{0,80})\))`)
 	rsSymRe  = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(async\s+)?fn\s+([A-Za-z_][\w]*)|(struct|enum|trait|impl)\s+([A-Za-z_][\w<>]*))`)
 )

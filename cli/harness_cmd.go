@@ -1036,7 +1036,7 @@ func runHarnessPolicy(reg *harness.Registry, args []string) int {
 }
 
 func printHarnessHelp() {
-	fmt.Println(`jh harness — Harness-agnostic agent adapter layer (Antigravity first)
+	fmt.Println(`jh harness — Harness-agnostic agent adapter layer (full adapters: Antigravity, Claude, Codex, OpenCode; detection stubs: Pi, Cursor Agent, Kimi Code, Qwen Code)
 
 Usage:
   jh [--agent] harness list [--all]

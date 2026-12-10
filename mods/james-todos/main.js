@@ -609,11 +609,12 @@ export default class JamesTodos extends View {
     const prompt = this.buildPrompt(todo);
     const bin = (def.run?.[0] ?? "").split("/").pop();
     const isAgy = bin === "agy";
+    const isOpencode = bin === "opencode";
     run("tab.new", {
       name: todo.text.slice(0, 28),
       space: targetSpace?.id,
-      argv: isAgy ? [...def.run, "-i", prompt] : def.run,
-      ...(isAgy ? {} : { task: prompt }),
+      argv: isAgy ? [...def.run, "-i", prompt] : isOpencode ? [...def.run, "-p", prompt] : def.run,
+      ...(isAgy || isOpencode ? {} : { task: prompt }),
     });
     cx.notify();
   }

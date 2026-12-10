@@ -146,6 +146,15 @@ JamesHerdr includes built-in optional support for [akitaonrails/ai-memory](https
 - Use `jh memory status` to inspect installation/service status, or `jh memory <subcommand...>` (e.g. `jh memory resume`) directly from any terminal.
 - If `ai-memory` is not installed, the extra menu pill stays hidden and everything works normally without it (see [aimemory.sh/install](https://aimemory.sh/install/) to install it using your preferred method).
 
+## OpenCode Support
+
+OpenCode (v2) is a first-class harness, detected like every other agent (real binary on a mise-free `PATH`, never a bare shim):
+
+- **`jh harness … --harness opencode`**: model listing (`opencode models`, cached), conversations (`opencode session list/export/delete` plus local title/pin/archive/tag annotations), MCP servers parsed from global/project `opencode.json(c)` (`mcp.servers.*` and legacy `mcp.*`), skill/rule discovery (`.opencode/skills`, `AGENTS.md`), and normalized policy get/set for the default model.
+- **Launch/resume**: interactive panes use `opencode [-s <session>] [-p "<initial prompt>"]` — the v2 TUI rejects a top-level `-m/--model` (that flag only exists on `opencode run`), and a positional argument is a directory, never a prompt. Headless routines and AI Commit use `opencode run [-m provider/model] "<prompt>"`.
+
+The same `jh harness` layer also ships full adapters for **Claude Code** (settings/permissions, `~/.claude.json` MCP, `~/.claude/projects` transcripts) and **Codex** (`config.toml` model/approval/sandbox/MCP, `models_cache.json`, rollout sessions), plus detection/launch stubs for **Pi**, **Cursor Agent**, **Kimi Code** and **Qwen Code**. Nothing extra is installed — uninstalled harnesses are simply never listed.
+
 ## Omarchy Theme Sync
 
 JamesHerdr includes native Omarchy theme synchronization **without external plugins**:

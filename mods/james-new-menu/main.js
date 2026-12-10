@@ -5,9 +5,9 @@ import { tr } from "./i18n.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
-const MODEL_BINS = new Set(["agy", "claude", "codex", "opencode", "gemini"]);
+const MODEL_BINS = new Set(["agy", "claude", "codex", "opencode"]);
 const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
-const BIN_TO_HARNESS = { agy: "antigravity", claude: "claude", codex: "codex", opencode: "opencode", gemini: "gemini" };
+const BIN_TO_HARNESS = { agy: "antigravity", claude: "claude", codex: "codex", opencode: "opencode" };
 const PRESETS = [
   { id: "default", label: "Default", tip: "Use harness default policy" },
   { id: "auto", label: "Auto", tip: "Auto-proceed / autonomous mode" },
@@ -20,13 +20,16 @@ function agentBin(agent) {
 }
 
 function supportsModelFlag(agent) {
-  return MODEL_BINS.has(agentBin(agent));
+  // OpenCode v2's interactive TUI has no -m/--model flag (it errors out);
+  // models only apply to headless `opencode run`. Hide the picker for it.
+  return MODEL_BINS.has(agentBin(agent)) && agentBin(agent) !== "opencode";
 }
 
 function withModelArg(argv, model) {
   if (!model || !argv?.length) return argv;
   const bin = (argv[0] ?? "").split("/").pop();
-  const flag = bin === "codex" || bin === "opencode" || bin === "gemini" ? "-m" : "--model";
+  if (bin === "opencode") return argv; // v2 TUI rejects -m at the top level
+  const flag = bin === "codex" ? "-m" : "--model";
   return [...argv, flag, model];
 }
 
@@ -43,9 +46,6 @@ function withPresetArgs(argv, preset) {
   } else if (bin === "codex") {
     if (preset === "auto") return [...argv, "--full-auto"];
     if (preset === "plan" || preset === "sandbox") return [...argv, "--sandbox", "read-only"];
-  } else if (bin === "gemini") {
-    if (preset === "sandbox") return [...argv, "--sandbox"];
-    if (preset === "auto") return [...argv, "--yolo"];
   }
   return argv;
 }
@@ -130,7 +130,7 @@ export default class NewMenu extends View {
           "check_one() { " +
           '  bin="$1"; mdir="$2"; ' +
           '  if [ -e "$HOME/.local/share/mise/installs/$mdir/latest" ]; then printf "%s\\n" "$bin"; return; fi; ' +
-          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin" command -v "$bin" 2>/dev/null || true); ' +
+          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin" command -v "$bin" 2>/dev/null || true); ' +
           '  if [ -n "$p" ] && ! { head -c 2 "$p" 2>/dev/null | grep -q "^#!" && grep -q "mise" "$p" 2>/dev/null; }; then ' +
           '    printf "%s\\n" "$bin"; ' +
           "  fi; " +
@@ -139,7 +139,6 @@ export default class NewMenu extends View {
           "check_one claude claude; " +
           "check_one codex codex; " +
           "check_one opencode opencode; " +
-          "check_one gemini gemini-cli; " +
           "check_one pi pi; " +
           "check_one cursor-agent cursor-agent; " +
           "check_one kimi kimi-code; " +
@@ -248,10 +247,12 @@ export default class NewMenu extends View {
     const task = this.buildAgentTask(space, central);
     const bin = agentBin(agent);
     const isAgy = bin === "agy";
+    const isOpencode = bin === "opencode";
     const baseArgv = withPresetArgs(withModelArg(agent.run, this.selectedModels[agent.key] || ""), this.launchPreset);
-    const withTaskArgv = task && isAgy ? [...baseArgv, "-i", task] : baseArgv;
+    // agy takes the initial prompt via -i; OpenCode v2 requires -p (its positional is a directory).
+    const withTaskArgv = task && isAgy ? [...baseArgv, "-i", task] : task && isOpencode ? [...baseArgv, "-p", task] : baseArgv;
     const finalArgv = !central && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
-    const finalTask = task && !isAgy ? task : undefined;
+    const finalTask = task && !isAgy && !isOpencode ? task : undefined;
     if (central) {
       const centralDir = `${home()}/.local/share/james-herdr`;
       const existing = spaces().find(
@@ -319,7 +320,7 @@ export default class NewMenu extends View {
               }
             }
           }
-          const pathPrefix = 'PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
+          const pathPrefix = 'PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:$PATH"; ';
           let cmd = "";
           if (bin === "agy") {
             cmd = pathPrefix + '{ agy models 2>/dev/null | awk -F"\\t" "NF>=2 {print \\$2}"; jq -r ".model // empty" "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
@@ -329,8 +330,6 @@ export default class NewMenu extends View {
             cmd = pathPrefix + '{ sed -n \'s/^model *= *"\\([^"]*\\)".*/\\1/p\' "$HOME/.codex/config.toml" 2>/dev/null; jq -r ".models[]?.slug // empty" "$HOME/.codex/models_cache.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
           } else if (bin === "opencode") {
             cmd = pathPrefix + 'opencode models 2>/dev/null | head -n 40';
-          } else if (bin === "gemini") {
-            cmd = pathPrefix + '{ jq -r ".model.name // .model // empty" "$HOME/.gemini/settings.json" 2>/dev/null; printf "gemini-2.5-pro\\ngemini-2.5-flash\\n"; } | awk "NF && !seen[\\$0]++"';
           }
           if (cmd) {
             const opts = this.machine ? { on: this.machine } : undefined;

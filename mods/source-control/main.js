@@ -1474,7 +1474,7 @@ fi
           (extraPrompt ? `\n\nExtra instruction from user (follow this with highest priority):\n${extraPrompt}` : "");
 
         const pathPrefix =
-          'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
+          'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:$PATH"; ';
 
         let cmd;
         if (provider === "agy") {
@@ -1520,8 +1520,9 @@ fi
         } else {
           cmd =
             pathPrefix +
-            `opencode run "$AI_PROMPT"` +
-            (model ? ` -m "$AI_MODEL"` : "");
+            `opencode run` +
+            (model ? ` -m "$AI_MODEL"` : "") +
+            ` "$AI_PROMPT"`;
         }
 
         const r = await exec(

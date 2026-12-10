@@ -159,7 +159,7 @@ export default class JamesRunbook extends View {
           "check_one() { " +
           '  bin="$1"; mdir="$2"; ' +
           '  if [ -e "$HOME/.local/share/mise/installs/$mdir/latest" ]; then printf "%s\\n" "$bin"; return; fi; ' +
-          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin" command -v "$bin" 2>/dev/null || true); ' +
+          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin" command -v "$bin" 2>/dev/null || true); ' +
           '  if [ -n "$p" ] && ! { head -c 2 "$p" 2>/dev/null | grep -q "^#!" && grep -q "mise" "$p" 2>/dev/null; }; then ' +
           '    printf "%s\\n" "$bin"; ' +
           "  fi; " +
@@ -168,7 +168,6 @@ export default class JamesRunbook extends View {
           "check_one claude claude; " +
           "check_one codex codex; " +
           "check_one opencode opencode; " +
-          "check_one gemini gemini-cli; " +
           "check_one pi pi; " +
           "check_one cursor-agent cursor-agent; " +
           "check_one kimi kimi-code; " +
@@ -500,7 +499,8 @@ export default class JamesRunbook extends View {
     }
     const bin = (baseArgv[0] ?? "").split("/").pop();
     const isAgy = bin === "agy";
-    const agentArgv = isAgy && item.cmd ? [...baseArgv, "-i", item.cmd] : baseArgv;
+    const isOpencode = bin === "opencode";
+    const agentArgv = isAgy && item.cmd ? [...baseArgv, "-i", item.cmd] : isOpencode && item.cmd ? [...baseArgv, "-p", item.cmd] : baseArgv;
     const finalArgv = targetFolder
       ? ["sh", "-c", 'cd "$1" 2>/dev/null || true; shift; exec "$@"', "_", targetFolder, ...agentArgv]
       : agentArgv;
@@ -509,7 +509,7 @@ export default class JamesRunbook extends View {
       space: space?.id,
       ...(targetFolder ? { folder: targetFolder } : {}),
       argv: finalArgv,
-      ...(!isAgy && item.cmd ? { task: item.cmd } : {}),
+      ...(!isAgy && !isOpencode && item.cmd ? { task: item.cmd } : {}),
     });
   }
 

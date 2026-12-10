@@ -180,7 +180,10 @@ function withModelArgv(argv, model) {
   const m = (model || "").trim();
   if (!m) return argv;
   const bin = (argv[0] ?? "").split("/").pop();
-  const flag = bin === "codex" || bin === "opencode" || bin === "gemini" ? "-m" : "--model";
+  // OpenCode v2 TUI rejects -m at the top level; its model is passed after
+  // `run` in headless commands (see buildOsCommand), never interactively.
+  if (bin === "opencode") return argv;
+  const flag = bin === "codex" ? "-m" : "--model";
   return [...argv, flag, m];
 }
 
@@ -193,8 +196,10 @@ function buildOsCommand(routine) {
   const prompt = shQuote(routine.cmd);
   if (bin === "claude") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
   if (bin === "codex") return `${argv.map(shQuote).join(" ")} exec ${prompt}`;
-  if (bin === "gemini") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
-  if (bin === "opencode") return `${argv.map(shQuote).join(" ")} run ${prompt}`;
+  if (bin === "opencode") {
+    const m = (routine.agentModel || "").trim();
+    return `${base.map(shQuote).join(" ")} run${m ? ` -m ${shQuote(m)}` : ""} ${prompt}`;
+  }
   if (bin === "agy" || bin === "antigravity") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
   return `${argv.map(shQuote).join(" ")} ${prompt}`;
 }
@@ -430,7 +435,7 @@ export default class JamesRoutines extends View {
           "check_one() { " +
           '  bin="$1"; mdir="$2"; ' +
           '  if [ -e "$HOME/.local/share/mise/installs/$mdir/latest" ]; then printf "%s\\n" "$bin"; return; fi; ' +
-          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin" command -v "$bin" 2>/dev/null || true); ' +
+          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin" command -v "$bin" 2>/dev/null || true); ' +
           '  if [ -n "$p" ] && ! { head -c 2 "$p" 2>/dev/null | grep -q "^#!" && grep -q "mise" "$p" 2>/dev/null; }; then ' +
           '    printf "%s\\n" "$bin"; ' +
           "  fi; " +
@@ -439,7 +444,6 @@ export default class JamesRoutines extends View {
           "check_one claude claude; " +
           "check_one codex codex; " +
           "check_one opencode opencode; " +
-          "check_one gemini gemini-cli; " +
           "check_one pi pi; " +
           "check_one cursor-agent cursor-agent; " +
           "check_one kimi kimi-code; " +
@@ -758,13 +762,15 @@ export default class JamesRoutines extends View {
       const baseArgv = r.agentRun ?? def?.run;
       const argv = baseArgv ? withModelArgv(baseArgv, r.agentModel) : null;
       if (argv) {
+        const bin0 = (argv[0] ?? "").split("/").pop();
+        const isOpencode = bin0 === "opencode";
         run("layout.select", { stack: "center-stage", child: "work" });
         run("tab.new", {
           name: r.name.slice(0, 28),
           space: sp?.id,
           folder,
-          argv,
-          task: r.cmd,
+          argv: isOpencode ? [...argv, "-p", r.cmd] : argv,
+          ...(isOpencode ? {} : { task: r.cmd }),
         });
         this.patchRoutine(r.id, {
           lastRunAt: now,

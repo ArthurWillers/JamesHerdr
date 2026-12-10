@@ -129,16 +129,17 @@ rm -f "$HOME/.local/share/james-routines/${sid}.sh"
   const baseArgv = routine.agentRun ?? def?.run ?? ["claude"];
   const m = (routine.agentModel || "").trim();
   const bin0 = (baseArgv[0] || "claude").split("/").pop();
-  const argv = m ? [...baseArgv, bin0 === "codex" || bin0 === "opencode" || bin0 === "gemini" ? "-m" : "--model", m] : baseArgv;
+  const argv = m ? [...baseArgv, bin0 === "codex" ? "-m" : "--model", m] : baseArgv;
   const prompt = shQuote(routine.cmd);
   let execLine = routine.cmd;
   if (routine.mode === "agent") {
-    if (bin0 === "claude" || bin0 === "gemini" || bin0 === "agy" || bin0 === "antigravity") {
+    if (bin0 === "claude" || bin0 === "agy" || bin0 === "antigravity") {
       execLine = `${argv.map(shQuote).join(" ")} -p ${prompt}`;
     } else if (bin0 === "codex") {
       execLine = `${argv.map(shQuote).join(" ")} exec ${prompt}`;
     } else if (bin0 === "opencode") {
-      execLine = `${argv.map(shQuote).join(" ")} run ${prompt}`;
+      // Headless: `opencode run [-m provider/model] <message>` (-m only valid after `run`).
+      execLine = `${baseArgv.map(shQuote).join(" ")} run${m ? ` -m ${shQuote(m)}` : ""} ${prompt}`;
     } else {
       execLine = `${argv.map(shQuote).join(" ")} ${prompt}`;
     }
@@ -253,6 +254,11 @@ export class Lists {
     const bin = (argv?.[0] ?? "").split("/").pop();
     if (bin === "agy") {
       return { argv: [...argv, "-i", task], task: undefined };
+    }
+    if (bin === "opencode") {
+      // OpenCode v2: first positional is a directory, never a prompt.
+      // The initial prompt must go through -p/--prompt.
+      return { argv: [...argv, "-p", task], task: undefined };
     }
     return { argv, task };
   }
@@ -640,8 +646,11 @@ export class Lists {
                   if (baseArgv?.length) {
                     if (cmd.model) {
                       const b = (baseArgv[0] ?? "").split("/").pop();
-                      const flag = b === "codex" || b === "opencode" || b === "gemini" ? "-m" : "--model";
-                      baseArgv = [...baseArgv, flag, cmd.model];
+                      // OpenCode v2 TUI rejects -m/--model at the top level; interactive launches use the configured default model.
+                      if (b !== "opencode") {
+                        const flag = b === "codex" ? "-m" : "--model";
+                        baseArgv = [...baseArgv, flag, cmd.model];
+                      }
                     }
                     const launch = this.agentLaunchArgs(baseArgv, cmd.prompt || "");
                     const useMem =
@@ -816,16 +825,17 @@ export class Lists {
         const baseArgv = r.agentRun ?? def?.run;
         const m = (r.agentModel || "").trim();
         const bin0 = (baseArgv?.[0] ?? "").split("/").pop();
-        const argv = baseArgv && m
-          ? [...baseArgv, bin0 === "codex" || bin0 === "opencode" || bin0 === "gemini" ? "-m" : "--model", m]
+        const argv = baseArgv && m && bin0 !== "opencode"
+          ? [...baseArgv, bin0 === "codex" ? "-m" : "--model", m]
           : baseArgv;
         if (argv) {
+          const launch = this.agentLaunchArgs(argv, r.cmd);
           run("tab.new", {
             name: r.name.slice(0, 28),
             space: sp?.id,
             folder,
-            argv,
-            task: r.cmd,
+            argv: launch.argv,
+            ...(launch.task ? { task: launch.task } : {}),
           });
           patchRoutine(r.id, { lastRunAt: now, lastStatus: "ok", runCount: (r.runCount || 0) + 1 });
         }

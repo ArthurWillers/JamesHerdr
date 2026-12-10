@@ -57,9 +57,13 @@ func NewDefaultRegistry(defaultHarness string) *Registry {
 		defaultHarness: strings.ToLower(strings.TrimSpace(defaultHarness)),
 	}
 	r.Register(NewAntigravityAdapter())
-	r.Register(NewClaudeStubAdapter())
-	r.Register(NewCodexStubAdapter())
-	r.Register(NewOpenCodeStubAdapter())
+	r.Register(NewClaudeAdapter())
+	r.Register(NewCodexAdapter())
+	r.Register(NewOpenCodeAdapter())
+	r.Register(NewPiStubAdapter())
+	r.Register(NewCursorStubAdapter())
+	r.Register(NewKimiStubAdapter())
+	r.Register(NewQwenStubAdapter())
 	return r
 }
 

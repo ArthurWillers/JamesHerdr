@@ -202,14 +202,14 @@ export default class Tabs extends View {
       cx.spawn(async () => {
         try {
           const prov = aiCfgCheck.provider.toLowerCase();
-          const pathExport = 'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"; ';
+          const pathExport = 'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:$PATH"; ';
           let cmd = pathExport;
           if (prov === "agy") {
             cmd += '{ jq -r ".model // empty" "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null; BIN="$(command -v agy 2>/dev/null || echo "$HOME/.local/share/mise/installs/antigravity-cli/latest/agy")"; if [ -f "$BIN" ]; then rg -a -o "Gemini [34] (Argon|Carbon|Hydrogen|Neon|Pro|Flash)( \\((Low|Medium|High|XHigh)\\))?" "$BIN" 2>/dev/null; fi; } | awk "NF && !seen[\\$0]++"';
           } else if (prov === "codex") {
             cmd += '{ sed -n \'s/^model *= *"\\([^"]*\\)".*/\\1/p\' "$HOME/.codex/config.toml" 2>/dev/null; jq -r ".models[]?.slug // empty" "$HOME/.codex/models_cache.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
           } else if (prov === "opencode") {
-            cmd += 'if [ -e "$HOME/.local/share/mise/installs/opencode/latest" ]; then opencode models 2>/dev/null | head -n 40; fi';
+            cmd += 'if command -v opencode >/dev/null 2>&1; then opencode models 2>/dev/null | head -n 40; fi';
           } else if (prov === "claude") {
             cmd += '{ jq -r ".model // empty" "$HOME/.claude/settings.json" 2>/dev/null; printf "sonnet\\nhaiku\\nopus\\n"; } | awk "NF && !seen[\\$0]++"';
           } else {
@@ -267,10 +267,11 @@ export default class Tabs extends View {
             const task = usePrompt ? buildPromptForSpace(space).text : null;
             const bin = (def.run?.[0] ?? "").split("/").pop();
             const isAgy = bin === "agy";
-            const withTaskArgv = task && isAgy ? [...def.run, "-i", task] : def.run;
+            const isOpencode = bin === "opencode";
+            const withTaskArgv = task && isAgy ? [...def.run, "-i", task] : task && isOpencode ? [...def.run, "-p", task] : def.run;
             const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
             const finalArgv = useMem ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
-            const finalTask = task && !isAgy ? task : undefined;
+            const finalTask = task && !isAgy && !isOpencode ? task : undefined;
             run("tab.new", {
               name: def.name,
               space: space?.id,

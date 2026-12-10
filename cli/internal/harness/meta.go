@@ -89,6 +89,8 @@ func DetectRealBinary(binName, miseDir string) (bool, string) {
 		filepath.Join(home, ".local", "bin"),
 		"/usr/local/bin",
 		"/usr/bin",
+		"/usr/sbin",
+		"/sbin",
 	)
 
 	seen := map[string]bool{}
@@ -134,8 +136,8 @@ type LocalMetaEntry struct {
 
 // LocalMetaDoc is the on-disk schema for harness-meta.json.
 type LocalMetaDoc struct {
-	Version int                                   `json:"version"`
-	Items   map[string]map[string]LocalMetaEntry  `json:"items"` // harnessID -> convID -> entry
+	Version int                                  `json:"version"`
+	Items   map[string]map[string]LocalMetaEntry `json:"items"` // harnessID -> convID -> entry
 }
 
 // MetaStore provides atomic read/write access to harness-meta.json.

@@ -104,6 +104,9 @@ export const agentMethods = {
   // What `hc` is asked to do. No shell sees the message, which can hold anything typed.
   hcArgs(agent, message, target) {
     if (!agent.spawn) return ["send", agent.address, message];
+    const bin = (agent.run?.[0] ?? "").split("/").pop();
+    // OpenCode v2: a positional argument is a directory, never the prompt — use -p.
+    const tail = bin === "opencode" ? ["-p", message] : [message.startsWith("-") ? ` ${message}` : message];
     return [
       "run",
       "--bg",
@@ -114,7 +117,7 @@ export const agentMethods = {
       "--cwd",
       target.root,
       ...agent.run,
-      message.startsWith("-") ? ` ${message}` : message,
+      ...tail,
     ];
   },
 
@@ -125,7 +128,13 @@ export const agentMethods = {
     if (!agent || !prompt || this.sending) return;
     const message = `${prompt}\n\n${target.dir ? "Folder" : "File"}: ${target.path}`;
     if (agent.isNew) {
-      run("tab.new", { folder: target.root, argv: agent.run, task: message });
+      const bin = (agent.run?.[0] ?? "").split("/").pop();
+      run(
+        "tab.new",
+        bin === "opencode"
+          ? { folder: target.root, argv: [...agent.run, "-p", message] }
+          : { folder: target.root, argv: agent.run, task: message },
+      );
       this.say(`Started ${agentName(agent)} in a new tab.`, cx);
       this.closeComposer(cx);
       return;
