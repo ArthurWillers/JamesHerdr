@@ -62,7 +62,7 @@ func (a *ClaudeAdapter) Info() HarnessInfo {
 		Installed: installed, Version: ver,
 		Capabilities: Capabilities{
 			Conversations: true, ConversationSearch: true,
-			Skills: true, Rules: true, MCP: true, Policies: true, Models: true,
+			Skills: true, Rules: true, MCP: true, Policies: true, Models: true, Usage: true,
 		},
 	}
 }
@@ -157,7 +157,11 @@ func claudeContentText(v any) string {
 func (a *ClaudeAdapter) projectsDir() string { return filepath.Join(a.ClaudeDir, "projects") }
 
 func (a *ClaudeAdapter) sessionFiles() []string {
-	var files []string
+	type sessionFile struct {
+		path string
+		mod  time.Time
+	}
+	var found []sessionFile
 	entries, err := os.ReadDir(a.projectsDir())
 	if err != nil {
 		return nil
@@ -171,21 +175,32 @@ func (a *ClaudeAdapter) sessionFiles() []string {
 			continue
 		}
 		for _, f := range sub {
-			if !f.IsDir() && strings.HasSuffix(f.Name(), ".jsonl") {
-				files = append(files, filepath.Join(a.projectsDir(), e.Name(), f.Name()))
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
+				continue
 			}
+			var mod time.Time
+			if info, ierr := f.Info(); ierr == nil {
+				mod = info.ModTime()
+			}
+			found = append(found, sessionFile{
+				path: filepath.Join(a.projectsDir(), e.Name(), f.Name()),
+				mod:  mod,
+			})
 		}
 	}
-	sort.Slice(files, func(i, j int) bool {
-		si, _ := os.Stat(files[i])
-		sj, _ := os.Stat(files[j])
-		if si == nil || sj == nil {
-			return files[i] < files[j]
+	// One stat per file (from the directory entry) instead of one per sort comparison.
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].mod.Equal(found[j].mod) {
+			return found[i].path < found[j].path
 		}
-		return si.ModTime().After(sj.ModTime())
+		return found[i].mod.After(found[j].mod)
 	})
-	if len(files) > 300 {
-		files = files[:300]
+	if len(found) > 300 {
+		found = found[:300]
+	}
+	files := make([]string, len(found))
+	for i, f := range found {
+		files[i] = f.path
 	}
 	return files
 }
@@ -206,6 +221,9 @@ func parseClaudeTranscript(path string) *Conversation {
 	lines := 0
 	for sc.Scan() {
 		lines++
+		if lines > 1500 {
+			break
+		}
 		if lines > 400 && conv.Preview != "" {
 			break
 		}
@@ -270,11 +288,12 @@ func (a *ClaudeAdapter) metaStore() *MetaStore {
 
 func (a *ClaudeAdapter) filterConvs(convs []Conversation, filter ConvFilter) []Conversation {
 	store := a.metaStore()
+	entries := store.All(a.ID())
 	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	var out []Conversation
 	for i := range convs {
 		c := convs[i]
-		if e, ok := store.Get(a.ID(), c.ID); ok {
+		if e, ok := entries[c.ID]; ok {
 			applyLocalMeta(&c, e)
 			if !filter.IncludeArchived && e.Archived != nil && *e.Archived {
 				continue
@@ -325,7 +344,16 @@ func (a *ClaudeAdapter) ListConversations(filter ConvFilter) ([]Conversation, er
 		return []Conversation{}, nil
 	}
 	var convs []Conversation
-	for _, path := range a.sessionFiles() {
+	files := a.sessionFiles()
+	// See CodexAdapter.ListConversations: a plain list only needs the newest
+	// window, but pinned sessions (and search) require the full scan.
+	maxParse := len(files)
+	if filter.Limit > 0 && strings.TrimSpace(filter.Query) == "" && !a.metaStore().HasPinned(a.ID()) {
+		if n := filter.Limit*3 + 20; n < maxParse {
+			maxParse = n
+		}
+	}
+	for _, path := range files[:maxParse] {
 		if c := parseClaudeTranscript(path); c != nil && c.ID != "" {
 			convs = append(convs, *c)
 		}
@@ -685,6 +713,5 @@ func (a *ClaudeAdapter) ReadSubagentMessages(string, string) ([]SubagentMessage,
 	return nil, ErrNotSupported
 }
 func (a *ClaudeAdapter) ListFileTouches(string) ([]FileTouch, error)    { return nil, ErrNotSupported }
-func (a *ClaudeAdapter) GetStatus(StatusFilter) (*SessionStatus, error) { return nil, ErrNotSupported }
 func (a *ClaudeAdapter) ListPlugins() ([]Plugin, error)                 { return nil, ErrNotSupported }
 func (a *ClaudeAdapter) SetPluginEnabled(string, bool) error            { return ErrNotSupported }

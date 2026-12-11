@@ -279,7 +279,7 @@ export default class Tabs extends View {
               ...(finalTask ? { task: finalTask } : {}),
             });
           } else {
-            openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580, props: { section: "default-agent" } });
+            openOverlay({ mod: "james-settings", kind: "dialog", width: 940, height: 660, props: { section: "default-agent" } });
           }
         } else if (cmd === "copy_prompt") {
           const space = spaces().find(s => s.active);

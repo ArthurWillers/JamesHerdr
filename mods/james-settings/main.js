@@ -57,6 +57,19 @@ function liveSpaceFolder(space) {
   return pane?.cwd || space.folder || "";
 }
 
+const SETTINGS_SECTIONS = [
+  "default-agent",
+  "ai-commit",
+  "policies",
+  "projects",
+  "tokens",
+  "customizations",
+  "sidebar",
+  "files",
+  "alerts",
+  "omarchy",
+];
+
 const PROJECTS_KEY = "james.projects.v2";
 const PROJECTS_DIR = () => `${home()}/.local/share/james-herdr`;
 const PROJECTS_FILE = () => `${PROJECTS_DIR()}/projects.json`;
@@ -147,7 +160,10 @@ const FALLBACK_AGENTS = [
 
 export default class JamesSettings extends View {
   init(_props, cx) {
-    this.section = props()?.section ?? "default-agent";
+    const savedSection = shared("james-settings.lastSection");
+    this.section =
+      props()?.section ??
+      (SETTINGS_SECTIONS.includes(savedSection) ? savedSection : "default-agent");
     this.handle = cx.focus_handle();
     this.handle.focus();
 
@@ -390,16 +406,46 @@ export default class JamesSettings extends View {
     });
 
     if (checking()) return;
-    this.discoverAgents(cx);
-    if (this.provider) this.discoverModels(this.provider, cx);
+    const agentsAt = Number(shared("james-settings.agentsAt") ?? 0);
+    if (!this.installedAgents.length || Date.now() - agentsAt > 120_000) {
+      this.discoverAgents(cx);
+    }
+    if (this.provider && this.discoveredModels.length === 0) {
+      this.discoverModels(this.provider, cx);
+    }
     this.checkOmarchyStatus(cx);
-    this.loadTokenToolsStatus(cx);
-    this.loadTokenGain(cx);
-    this.loadExternalModConfigs(cx);
-    this.hydrateProjectsFromDisk(cx);
+    this.ensureSectionData(this.section, cx);
   }
 
-  loadTokenToolsStatus(cx) {
+  // Load the data a section needs only when it is opened, instead of shelling
+  // out on every modal open. Sections cache their data for the session.
+  ensureSectionData(id, cx) {
+    if (id === "policies" && !this.policyData && !this.policyLoading) {
+      this.loadHarnessPolicies(cx, this.policyHarnessId);
+    } else if (id === "customizations" && !this.customData && !this.customLoading) {
+      this.loadCustomizations(cx, this.customHarnessId);
+    } else if (id === "tokens") {
+      if (!this.tokenTools) this.loadTokenToolsStatus(cx);
+      if (!this.tokenGain && !this.tokenGainLoading) this.loadTokenGain(cx);
+    } else if ((id === "default-agent" || id === "ai-commit") && this.allInstalledAgents.length === 0) {
+      this.discoverAgents(cx);
+    }
+    if (id === "projects" && !this.projectsHydrated) {
+      this.projectsHydrated = true;
+      this.hydrateProjectsFromDisk(cx);
+    }
+    if (
+      (id === "sidebar" || id === "files" || id === "alerts") &&
+      !this.externalModsLoaded
+    ) {
+      this.externalModsLoaded = true;
+      this.loadExternalModConfigs(cx);
+    }
+  }
+
+  loadTokenToolsStatus(cx, force = false) {
+    const cachedAt = Number(shared("james-settings.tokenToolsAt") ?? 0);
+    if (!force && this.tokenTools && Date.now() - cachedAt < 120_000) return;
     cx.spawn(async (spawnCx) => {
       try {
         const res = await exec(`${home()}/.local/bin/james-herdr`, ["--agent", "tokens", "status"]).catch(() => null);
@@ -407,6 +453,7 @@ export default class JamesSettings extends View {
           const parsed = JSON.parse(res.stdout);
           if (parsed?.ok && parsed.data) {
             this.tokenTools = parsed.data;
+            setShared("james-settings.tokenToolsAt", Date.now());
             if (typeof parsed.data.useRtk === "boolean") {
               this.useRtk = parsed.data.useRtk;
               setShared("james.useRtk", this.useRtk);
@@ -758,219 +805,6 @@ export default class JamesSettings extends View {
       } catch {
         // ignore
       }
-    });
-    this.loadHarnessPolicies(cx);
-    this.loadCustomizations(cx);
-  }
-
-  loadCustomizations(cx, targetHarness = "") {
-    if (checking()) return;
-    this.customLoading = true;
-    this.customError = "";
-    cx.notify();
-    const jhBin = `${home()}/.local/bin/james-herdr`;
-    const activeSpace = spaces().find((s) => s.active);
-    const cwd = liveSpaceFolder(activeSpace) || "";
-    cx.spawn(async (spawnCx) => {
-      try {
-        if (!targetHarness && this.policyHarnesses.length === 0) {
-          const listRes = await exec(jhBin, ["--agent", "harness", "list"]).catch(() => null);
-          if (listRes?.code === 0 && listRes.stdout) {
-            const parsed = JSON.parse(listRes.stdout);
-            const items = Array.isArray(parsed?.data?.harnesses) ? parsed.data.harnesses : [];
-            this.policyHarnesses = items.filter((h) => h.installed);
-          }
-        }
-        const hid = targetHarness || this.customHarnessId || this.policyHarnessId || this.policyHarnesses[0]?.id || "";
-        if (hid) this.customHarnessId = hid;
-        const args = ["--agent", "harness", "customizations"];
-        if (hid) args.push("--harness", hid);
-        if (cwd) args.push("--cwd", cwd);
-        const res = await exec(jhBin, args).catch(() => null);
-        if (res?.code === 0 && res.stdout) {
-          const parsed = JSON.parse(res.stdout);
-          if (parsed?.ok && parsed.data) {
-            this.customData = parsed.data;
-            if (!this.customHarnessId && parsed.data.harness) {
-              this.customHarnessId = parsed.data.harness;
-            }
-            this.customError = "";
-          } else {
-            this.customData = null;
-            this.customError = parsed?.error?.message || "Customizations not supported by this harness.";
-          }
-        } else {
-          let errMsg = "Customizations not supported by this harness.";
-          try {
-            const p = JSON.parse(res?.stdout || "{}");
-            if (p?.error?.message) errMsg = p.error.message;
-          } catch {}
-          this.customData = null;
-          this.customError = errMsg;
-        }
-      } catch (e) {
-        this.customData = null;
-        this.customError = String(e);
-      }
-      this.customLoading = false;
-      spawnCx.notify();
-    });
-  }
-
-  toggleCustomizationItem(kind, name, enable, cx) {
-    const hid = this.customHarnessId || this.customData?.harness || "";
-    const jhBin = `${home()}/.local/bin/james-herdr`;
-    const sub = kind === "plugin" ? "plugins" : "mcp";
-    const action = enable ? "enable" : "disable";
-    const args = ["--agent", "harness", sub, action, name];
-    if (hid) args.push("--harness", hid);
-    cx.spawn(async (spawnCx) => {
-      try {
-        const res = await exec(jhBin, args);
-        if (res?.code === 0) {
-          notify({
-            title: `${kind === "plugin" ? "Plugin" : "MCP Server"} ${action}d`,
-            body: name,
-            level: "success",
-          });
-          this.loadCustomizations(spawnCx, hid);
-          return;
-        }
-        let msg = res?.stderr || `Failed to ${action} ${name}`;
-        try {
-          const p = JSON.parse(res?.stdout || "{}");
-          if (p?.error?.message) msg = p.error.message;
-        } catch {}
-        notify({ title: "Update failed", body: msg, level: "error" });
-      } catch (e) {
-        notify({ title: "Update failed", body: String(e), level: "error" });
-      }
-      spawnCx.notify();
-    });
-  }
-
-  inspectCustomFile(filePath, cx) {
-    if (!filePath) return;
-    if (this.customInspectPath === filePath) {
-      this.customInspectPath = "";
-      this.customInspectText = "";
-      cx.notify();
-      return;
-    }
-    this.customInspectPath = filePath;
-    this.customInspectText = "Loading...";
-    cx.notify();
-    cx.spawn(async (spawnCx) => {
-      try {
-        let raw = await readTextFile(filePath).catch(() => null);
-        if (raw == null) {
-          raw = await readTextFile(`${filePath}/plugin.json`).catch(() => null);
-        }
-        if (raw == null) {
-          raw = await readTextFile(`${filePath}/README.md`).catch(() => null);
-        }
-        if (raw == null) {
-          this.customInspectText = "(Unable to read file preview)";
-        } else {
-          this.customInspectText = raw.length > 5000 ? `${raw.slice(0, 5000)}\n\n… (truncated)` : raw;
-        }
-      } catch (e) {
-        this.customInspectText = `Error: ${e}`;
-      }
-      spawnCx.notify();
-    });
-  }
-
-  loadHarnessPolicies(cx, targetHarness = "") {
-    if (checking()) return;
-    this.policyLoading = true;
-    this.policyError = "";
-    cx.notify();
-    const jhBin = `${home()}/.local/bin/james-herdr`;
-    cx.spawn(async (spawnCx) => {
-      try {
-        if (!targetHarness && this.policyHarnesses.length === 0) {
-          const listRes = await exec(jhBin, ["--agent", "harness", "list"]).catch(() => null);
-          if (listRes?.code === 0 && listRes.stdout) {
-            const parsed = JSON.parse(listRes.stdout);
-            const items = Array.isArray(parsed?.data?.harnesses) ? parsed.data.harnesses : [];
-            this.policyHarnesses = items.filter((h) => h.installed);
-            const defId = parsed?.data?.default || "";
-            const firstWithPol = this.policyHarnesses.find((h) => h.capabilities?.policies);
-            this.policyHarnessId =
-              targetHarness ||
-              this.policyHarnessId ||
-              (this.policyHarnesses.find((h) => h.id === defId && h.capabilities?.policies)?.id) ||
-              firstWithPol?.id ||
-              this.policyHarnesses[0]?.id ||
-              "";
-          }
-        } else if (targetHarness) {
-          this.policyHarnessId = targetHarness;
-        }
-        const hid = this.policyHarnessId;
-        if (!hid) {
-          this.policyData = null;
-          this.policyLoading = false;
-          spawnCx.notify();
-          return;
-        }
-        const polRes = await exec(jhBin, ["--agent", "harness", "policy", "get", "--harness", hid]).catch(() => null);
-        if (polRes?.code === 0 && polRes.stdout) {
-          const parsed = JSON.parse(polRes.stdout);
-          if (parsed?.ok && parsed.data) {
-            this.policyData = parsed.data;
-            this.policyError = "";
-          } else {
-            this.policyData = null;
-            this.policyError = parsed?.error?.message || "Policies not supported by this harness.";
-          }
-        } else {
-          let errMsg = "Policies not supported by this harness.";
-          try {
-            const p = JSON.parse(polRes?.stdout || "{}");
-            if (p?.error?.message) errMsg = p.error.message;
-          } catch {}
-          this.policyData = null;
-          this.policyError = errMsg;
-        }
-      } catch (e) {
-        this.policyData = null;
-        this.policyError = String(e);
-      }
-      this.policyLoading = false;
-      spawnCx.notify();
-    });
-  }
-
-  updateHarnessPolicy(key, value, cx) {
-    const hid = this.policyHarnessId;
-    if (!hid) return;
-    const jhBin = `${home()}/.local/bin/james-herdr`;
-    cx.spawn(async (spawnCx) => {
-      try {
-        const res = await exec(jhBin, ["--agent", "harness", "policy", "set", key, String(value), "--harness", hid]);
-        if (res?.code === 0 && res.stdout) {
-          const parsed = JSON.parse(res.stdout);
-          if (parsed?.ok && parsed.data) {
-            this.policyData = parsed.data;
-            this.policyError = "";
-            notify({ title: "Policy updated", body: `${hid}: ${key}`, level: "success" });
-            spawnCx.notify();
-            return;
-          }
-        }
-        let msg = res?.stderr || "Failed to update policy";
-        try {
-          const p = JSON.parse(res?.stdout || "{}");
-          if (p?.error?.message) msg = p.error.message;
-        } catch {}
-        this.policyError = msg;
-        notify({ title: "Policy update failed", body: msg, level: "error" });
-      } catch (e) {
-        this.policyError = String(e);
-      }
-      spawnCx.notify();
     });
   }
 
@@ -1444,6 +1278,7 @@ export default class JamesSettings extends View {
       } catch {
         // keep cached list on error
       } finally {
+        setShared("james-settings.agentsAt", Date.now());
         this.loadingAgents = false;
         cx.notify();
       }
@@ -1923,13 +1758,8 @@ export default class JamesSettings extends View {
         .on_mouse_down("left", (_ev, cx) => {
           cx.stop_propagation();
           this.section = id;
-          if (id === "policies" && !this.policyData && !this.policyLoading) {
-            this.loadHarnessPolicies(cx, this.policyHarnessId);
-          } else if (id === "customizations" && !this.customData && !this.customLoading) {
-            this.loadCustomizations(cx, this.customHarnessId);
-          } else if (id === "tokens" && !this.tokenGain && !this.tokenGainLoading) {
-            this.loadTokenGain(cx);
-          }
+          setShared("james-settings.lastSection", id);
+          this.ensureSectionData(id, cx);
           cx.notify();
         })
         .child(svg(iconPath).size(14).flex_none().text_color(active ? t.accent : t.muted))
@@ -1982,6 +1812,21 @@ export default class JamesSettings extends View {
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (this.handleActiveSelectKey(e, cx)) return;
+        if ((e.modifiers?.control || e.modifiers?.platform) && e.key?.toLowerCase() === "tab") {
+          const order = SETTINGS_SECTIONS.filter(
+            (id) => id !== "omarchy" || this.omarchyInfo.supported
+          );
+          if (order.length === 0) return;
+          const idx = order.indexOf(this.section);
+          const dir = e.modifiers.shift ? -1 : 1;
+          const base = idx >= 0 ? idx : dir > 0 ? -1 : 0;
+          const next = order[(base + dir + order.length) % order.length];
+          this.section = next;
+          setShared("james-settings.lastSection", next);
+          this.ensureSectionData(next, cx);
+          cx.notify();
+          return;
+        }
         if (e.key === "escape") {
           closeOverlay(props()?.overlay);
         }
@@ -2899,20 +2744,57 @@ export default class JamesSettings extends View {
                 .gap(16)
                 .overflow_y_scroll()
                 .child(
-                  v_flex()
-                    .gap(4)
+                  h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(12)
                     .child(
-                      div()
-                        .text_size(12.5)
-                        .font_weight(600)
-                        .text_color(t.foreground)
-                        .child(tr("set.da_title"))
+                      v_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(4)
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_w(0)
+                            .text_size(12.5)
+                            .font_weight(600)
+                            .text_color(t.foreground)
+                            .child(tr("set.da_title"))
+                        )
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_w(0)
+                            .text_size(11.5)
+                            .text_color(t.muted)
+                            .child(tr("set.da_desc"))
+                        )
                     )
                     .child(
-                      div()
-                        .text_size(11.5)
-                        .text_color(t.muted)
-                        .child(tr("set.da_desc"))
+                      h_flex()
+                        .id("def-refresh-agents")
+                        .flex_none()
+                        .px(8)
+                        .py(4)
+                        .gap(5)
+                        .rounded(5)
+                        .items_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.raised)
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.discoverAgents(cx);
+                        })
+                        .child(
+                          this.loadingAgents
+                            ? svg(ICON.spinner).size(11).text_color(t.accent).spin(900)
+                            : svg(ICON.refresh).size(11).text_color(t.muted)
+                        )
+                        .child(div().text_size(10.5).text_color(t.muted).child("Refresh"))
                     )
                 )
                 .child(
@@ -2969,6 +2851,19 @@ export default class JamesSettings extends View {
                             )
                           );
                       })
+                    )
+                )
+                .when(
+                  (this.allInstalledAgents.length > 0
+                    ? this.allInstalledAgents
+                    : this.installedAgents
+                  ).length === 0 && !this.loadingAgents,
+                  (el) =>
+                    el.child(
+                      div()
+                        .text_size(11.5)
+                        .text_color(t.dim)
+                        .child("No agent CLIs detected yet. Install one, then press Refresh.")
                     )
                 )
                 .child(
@@ -3351,7 +3246,7 @@ export default class JamesSettings extends View {
                         .hover((s) => s.bg(t.hover))
                         .on_mouse_down("left", (_ev, cx) => {
                           cx.stop_propagation();
-                          this.loadTokenToolsStatus(cx);
+                          this.loadTokenToolsStatus(cx, true);
                           this.loadTokenGain(cx);
                         })
                         .child(
@@ -5162,6 +5057,64 @@ export default class JamesSettings extends View {
                 )
             );
           })
+      )
+      .child(
+        h_flex()
+          .h(36)
+          .flex_none()
+          .px(20)
+          .items_center()
+          .justify_between()
+          .border_t(1)
+          .border_color(t.border)
+          .bg(t.chrome ?? t.raised)
+          .child(
+            div()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .child("All changes are saved automatically")
+          )
+          .child(
+            h_flex()
+              .gap(12)
+              .items_center()
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(
+                    div()
+                      .px(6)
+                      .py(1)
+                      .rounded(4)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.raised)
+                      .text_size(10)
+                      .text_color(t.muted)
+                      .child("Ctrl+Tab")
+                  )
+                  .child(div().text_size(10.5).text_color(t.dim).child("Sections"))
+              )
+              .child(
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(
+                    div()
+                      .px(6)
+                      .py(1)
+                      .rounded(4)
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.raised)
+                      .text_size(10)
+                      .text_color(t.muted)
+                      .child("Esc")
+                  )
+                  .child(div().text_size(10.5).text_color(t.dim).child("Close"))
+              )
+          )
       );
   }
 }

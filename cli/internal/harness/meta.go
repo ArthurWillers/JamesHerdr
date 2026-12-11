@@ -171,6 +171,23 @@ func (m *MetaStore) Get(harnessID, convID string) (LocalMetaEntry, bool) {
 	return LocalMetaEntry{}, false
 }
 
+// All returns every local overlay entry for a harness. Listings should call
+// this once instead of Get per conversation, which re-reads and re-parses the
+// whole file every time.
+func (m *MetaStore) All(harnessID string) map[string]LocalMetaEntry {
+	return m.Load().Items[harnessID]
+}
+
+// HasPinned reports whether any conversation of the harness is pinned.
+func (m *MetaStore) HasPinned(harnessID string) bool {
+	for _, e := range m.All(harnessID) {
+		if e.Pinned != nil && *e.Pinned {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *MetaStore) Patch(harnessID, convID string, patch ConvPatch) error {
 	doc := m.Load()
 	if doc.Items[harnessID] == nil {

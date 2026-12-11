@@ -199,7 +199,9 @@ export default class JamesDashboard extends View {
 
     if (!checking()) {
       this.refreshConversations(cx);
-      cx.timer.every(5000, (timerCx) => this.refreshConversations(timerCx, true));
+      // The list is cheap to re-read on demand; polling slowly avoids spawning
+      // `jh` (and the OpenCode CLI) every few seconds while the dashboard sits open.
+      cx.timer.every(15000, (timerCx) => this.refreshConversations(timerCx, true));
     }
 
     const t = theme();
@@ -455,7 +457,7 @@ export default class JamesDashboard extends View {
   launchDefaultAgentForProject(proj, allSpaces) {
     const def = shared("james.defaultAgent");
     if (!def?.run?.length) {
-      openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580 });
+      openOverlay({ mod: "james-settings", kind: "dialog", width: 940, height: 660 });
       return;
     }
     const firstSpaceId = (proj.spaceIds ?? []).find((sid) => allSpaces.some((s) => s.id === sid));
@@ -744,7 +746,7 @@ export default class JamesDashboard extends View {
                       .hover((s) => s.bg(t.hover).text_color(t.foreground))
                       .on_mouse_down("left", (_ev, cx) => {
                         cx.stop_propagation();
-                        openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580 });
+                        openOverlay({ mod: "james-settings", kind: "dialog", width: 940, height: 660 });
                       })
                       .child(svg(ICON.sliders).size(13).text_color(t.dim))
                       .child(div().child("Settings"))
@@ -764,7 +766,7 @@ export default class JamesDashboard extends View {
                   projects.length,
                   `${allSpaces.length} spaces active`,
                   t.foreground,
-                  () => openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580, props: { section: "projects" } })
+                  () => openOverlay({ mod: "james-settings", kind: "dialog", width: 940, height: 660, props: { section: "projects" } })
                 )
               )
               .child(
@@ -929,7 +931,7 @@ export default class JamesDashboard extends View {
                       .bg(t.background)
                       .child(
                         cardHeader("PROJECTS HUB", "Manage", () =>
-                          openOverlay({ mod: "james-settings", kind: "dialog", width: 720, height: 580, props: { section: "projects" } })
+                          openOverlay({ mod: "james-settings", kind: "dialog", width: 940, height: 660, props: { section: "projects" } })
                         )
                       )
                       .child(

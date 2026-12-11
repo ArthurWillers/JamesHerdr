@@ -277,12 +277,21 @@ const countLines = (text) =>
   text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 
 function cleanAiOutput(raw) {
-  let text = (raw ?? "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  const fence = /^```(?:text|markdown|gitcommit|commit)?\s*\n([\s\S]*?)\n```$/i.exec(
+  let text = (raw ?? "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+  // Unwrap a fenced block even when the model adds chatter around it.
+  const fence = /```(?:text|markdown|gitcommit|commit|git)?\s*\n([\s\S]*?)\n```/i.exec(
     text
   );
   if (fence) text = fence[1].trim();
-  return text;
+  // Drop the usual lead-ins so they never end up in the commit subject.
+  text = text.replace(
+    /^(?:sure[,!.]?\s*|here(?:'s| is)[^\n]*?:\s*|commit message:\s*)/i,
+    ""
+  );
+  return text.trim();
 }
 
 export default class JamesChanges extends View {
@@ -1313,8 +1322,8 @@ fi
       openOverlay({
         mod: "james-settings",
         kind: "dialog",
-        width: 600,
-        height: 500,
+        width: 940,
+        height: 660,
         props: { section: "ai-commit" },
       });
       return;
@@ -1329,7 +1338,7 @@ fi
       setDraft(targetRepoKey, "");
     }
     const useStaged = this.staged.length > 0;
-    const freshSnapshot = this.unstaged.filter((u) => u.fresh).slice(0, 12);
+    const freshSnapshot = this.unstaged.filter((u) => u.fresh).slice(0, 8);
     const model = (aiCfg.model || "").trim();
     const ollamaUrl = ((aiCfg.ollamaUrl || "").trim() || "http://127.0.0.1:11434").replace(/\/+$/, "");
     const activeSpace = spaces().find((s) => s.active);
@@ -1414,21 +1423,37 @@ fi
           )
           .join("\n")
           .trim();
+        // Prompt budget: the diff is the only part worth spending tokens on, so
+        // status/stat/new-file previews get small fixed caps. Without them a
+        // repo with hundreds of untracked files can send tens of KB per run.
+        const MAX_DIFF = 16000;
+        const MAX_STATUS = 2500;
+        const MAX_STAT = 2000;
+        const cutAtLine = (s, max) => {
+          if (s.length <= max) return s;
+          const idx = s.lastIndexOf("\n", max);
+          return s.slice(0, idx > 0 ? idx : max);
+        };
+
         if (!useStaged && !diffText && freshSnapshot.length > 0) {
           const previews = [];
-          for (const f of freshSnapshot) {
-            const content = await readTextFile(`${root}/${f.path}`, {
-              on,
-            }).catch(() => "");
+          for (const f of freshSnapshot.slice(0, 8)) {
+            // Read only the head of each file instead of loading it whole to
+            // keep 900 characters.
+            const res = await exec(
+              "head",
+              ["-c", "900", `${root}/${f.path}`],
+              { cwd: root, on }
+            ).catch(() => null);
             previews.push(
-              `--- New file: ${f.path} ---\n${(content ?? "").slice(0, 1200)}`
+              `--- New file: ${f.path} ---\n${res?.stdout ?? ""}`
             );
           }
           diffText = previews.join("\n\n");
         }
 
-        const statusOut = (statusRes.stdout || "").trim();
-        const statOut = (statRes.stdout || "").trim();
+        const statusOut = cutAtLine((statusRes.stdout || "").trim(), MAX_STATUS);
+        const statOut = cutAtLine((statRes.stdout || "").trim(), MAX_STAT);
         if (!diffText && !statusOut && !statOut) {
           throw new Error("No uncommitted changes to analyze.");
         }
@@ -1437,17 +1462,13 @@ fi
             "(Diff omitted by ignore patterns; analyze git status above.)";
         }
 
-        const MAX_DIFF = 16000;
-        const cutAtLine = (s, max) => {
-          if (s.length <= max) return s;
-          const idx = s.lastIndexOf("\n", max);
-          return s.slice(0, idx > 0 ? idx : max);
-        };
         let balancedDiff = diffText;
         if (diffText.length > MAX_DIFF) {
           const chunks = diffText.split(/(?=^diff --git )/m).filter(Boolean);
           if (chunks.length > 1) {
-            const perFile = Math.max(600, Math.floor(MAX_DIFF / chunks.length));
+            // Share the budget across files instead of spending it on the first
+            // few, otherwise a many-file change loses the tail of the diff.
+            const perFile = Math.max(300, Math.floor(MAX_DIFF / chunks.length));
             balancedDiff = cutAtLine(
               chunks
                 .map((c) =>
@@ -1490,17 +1511,17 @@ fi
             'ln -s "$REAL_HOME/.gemini/oauth_creds.json" "$TMP_HOME/.gemini/oauth_creds.json" 2>/dev/null || true; ' +
             'ln -s "$REAL_HOME/.gemini/google_accounts.json" "$TMP_HOME/.gemini/google_accounts.json" 2>/dev/null || true; ' +
             'ln -s "$REAL_HOME/.gemini/antigravity-cli/settings.json" "$TMP_HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null || true; ' +
-            'HOME="$TMP_HOME" agy -p "$AI_PROMPT" --disable-slash-commands --log-file "$TMP_HOME/run.log"' +
+            'HOME="$TMP_HOME" agy -p "$AI_PROMPT" --disable-slash-commands --effort low --log-file "$TMP_HOME/run.log"' +
             (model ? ' --model "$AI_MODEL"' : "");
         } else if (provider === "claude") {
           cmd =
             pathPrefix +
-            `claude -p "$AI_PROMPT" --no-session-persistence` +
+            `claude -p "$AI_PROMPT" --no-session-persistence --strict-mcp-config --mcp-config '{}' --effort low` +
             (model ? ` --model "$AI_MODEL"` : "");
         } else if (provider === "codex") {
           cmd =
             pathPrefix +
-            `codex exec --ephemeral "$AI_PROMPT"` +
+            `codex exec --ephemeral -c 'model_reasoning_effort="low"' "$AI_PROMPT"` +
             (model ? ` -m "$AI_MODEL"` : "");
         } else if (provider === "ollama") {
           cmd =
@@ -1512,7 +1533,7 @@ fi
             'if [ -z "$M" ]; then ' +
             '  echo "Could not find an Ollama model at $OLLAMA_URL (make sure ollama serve is running and a model is pulled)." >&2; exit 1; ' +
             'fi; ' +
-            'PAYLOAD=$(jq -nc --arg model "$M" --arg prompt "$AI_PROMPT" "{model: \\$model, prompt: \\$prompt, stream: false}"); ' +
+            'PAYLOAD=$(jq -nc --arg model "$M" --arg prompt "$AI_PROMPT" "{model: \\$model, prompt: \\$prompt, stream: false, options: {num_predict: 400, temperature: 0.2}}"); ' +
             'RESP=$(curl -sS --max-time 120 -H "Content-Type: application/json" -d "$PAYLOAD" "$OLLAMA_URL/api/generate") || exit 1; ' +
             'ERR=$(printf "%s" "$RESP" | jq -r ".error // empty" 2>/dev/null || true); ' +
             'if [ -n "$ERR" ]; then printf "%s\\n" "$ERR" >&2; exit 1; fi; ' +
@@ -1520,7 +1541,7 @@ fi
         } else {
           cmd =
             pathPrefix +
-            `opencode run` +
+            `opencode run --archived` +
             (model ? ` -m "$AI_MODEL"` : "") +
             ` "$AI_PROMPT"`;
         }

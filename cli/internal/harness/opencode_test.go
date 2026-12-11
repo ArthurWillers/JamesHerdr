@@ -177,10 +177,10 @@ func TestOpenCodeCapabilities(t *testing.T) {
 		t.Errorf("info = %+v", info)
 	}
 	c := info.Capabilities
-	if !c.Conversations || !c.Models || !c.MCP || !c.Skills || !c.Rules || !c.Policies {
+	if !c.Conversations || !c.Models || !c.MCP || !c.Skills || !c.Rules || !c.Policies || !c.Subagents || !c.Usage {
 		t.Errorf("expected core capabilities, got %+v", c)
 	}
-	if c.Artifacts || c.Subagents || c.Plugins {
+	if c.Artifacts || c.Plugins {
 		t.Errorf("unsupported capabilities should be false, got %+v", c)
 	}
 }

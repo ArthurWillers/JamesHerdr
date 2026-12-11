@@ -25,6 +25,7 @@ import (
 type OpenCodeAdapter struct {
 	ConfigDir string // default: ~/.config/opencode
 	CacheDir  string // default: ~/.cache/james-herdr (models cache)
+	DBPath    string // default: ~/.local/share/opencode/opencode.db
 	Meta      *MetaStore
 	BinPath   string // optional override for tests
 }
@@ -73,11 +74,13 @@ func (a *OpenCodeAdapter) Info() HarnessInfo {
 		Capabilities: Capabilities{
 			Conversations:      true,
 			ConversationSearch: true,
+			Subagents:          true,
 			Skills:             true,
 			Rules:              true,
 			MCP:                true,
 			Policies:           true,
 			Models:             true,
+			Usage:              true,
 		},
 	}
 }
@@ -248,8 +251,18 @@ func parseOpenCodeSessionList(raw string, folder string) []Conversation {
 }
 
 func (a *OpenCodeAdapter) ListConversations(filter ConvFilter) ([]Conversation, error) {
+	// The SQLite store is much cheaper than spawning `opencode session list`
+	// and carries model/token metadata. Fall back to the CLI when unavailable.
+	if convs, err := a.listConversationsSQL(filter); err == nil {
+		return convs, nil
+	}
+	return a.listConversationsCLI(filter)
+}
+
+// listConversationsCLI is the fallback path: `opencode session list` only
+// prints top-level sessions, so subagent (child) listings come back empty.
+func (a *OpenCodeAdapter) listConversationsCLI(filter ConvFilter) ([]Conversation, error) {
 	if filter.ParentID != "" {
-		// `opencode session list` only lists top-level sessions.
 		return []Conversation{}, nil
 	}
 	folders := filter.Folders
@@ -282,12 +295,13 @@ func (a *OpenCodeAdapter) ListConversations(filter ConvFilter) ([]Conversation, 
 	if store == nil {
 		store = DefaultMetaStore()
 	}
+	entries := store.All(a.ID())
 
 	var out []Conversation
 	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	for i := range all {
 		c := all[i]
-		if e, ok := store.Get(a.ID(), c.ID); ok {
+		if e, ok := entries[c.ID]; ok {
 			applyLocalMeta(&c, e)
 			if !filter.IncludeArchived && e.Archived != nil && *e.Archived {
 				continue
@@ -843,13 +857,22 @@ func (a *OpenCodeAdapter) ReadArtifact(string, string) (*ArtifactContent, error)
 	return nil, ErrNotSupported
 }
 func (a *OpenCodeAdapter) DeleteArtifact(string, string) error         { return ErrNotSupported }
-func (a *OpenCodeAdapter) ListSubagents(string) ([]SubagentRun, error) { return nil, ErrNotSupported }
+func (a *OpenCodeAdapter) ListSubagents(convID string) ([]SubagentRun, error) {
+	items, err := a.listSubagentsSQL(convID)
+	if err == nil {
+		return items, nil
+	}
+	return nil, ErrNotSupported
+}
 func (a *OpenCodeAdapter) ReadSubagentMessages(string, string) ([]SubagentMessage, error) {
 	return nil, ErrNotSupported
 }
 func (a *OpenCodeAdapter) ListFileTouches(string) ([]FileTouch, error) { return nil, ErrNotSupported }
-func (a *OpenCodeAdapter) GetStatus(StatusFilter) (*SessionStatus, error) {
-	return nil, ErrNotSupported
+func (a *OpenCodeAdapter) GetStatus(filter StatusFilter) (*SessionStatus, error) {
+	if st, err := a.getStatusSQL(filter); err == nil {
+		return st, nil
+	}
+	return &SessionStatus{Harness: a.ID(), Status: "none"}, nil
 }
 func (a *OpenCodeAdapter) ListPlugins() ([]Plugin, error)      { return nil, ErrNotSupported }
 func (a *OpenCodeAdapter) SetPluginEnabled(string, bool) error { return ErrNotSupported }

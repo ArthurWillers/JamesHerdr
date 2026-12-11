@@ -17,7 +17,7 @@ import {
 import { tr } from "./i18n.js";
 
 const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
-const POLL_MS = 3000;
+const POLL_MS = 5000;
 
 const HARNESS_NAMES = {
   antigravity: "Antigravity",
@@ -70,7 +70,11 @@ function formatModelBadge(model) {
     })
     .join(" ");
   const out = effort ? `${nice} · ${effort}` : nice;
-  return out.length > 28 ? `${out.slice(0, 27)}…` : out;
+  if (out.length <= 34) return out;
+  // Keep the effort/variant suffix visible: trim the model name instead.
+  const room = 34 - (effort ? effort.length + 3 : 0);
+  const trimmed = nice.length > room ? `${nice.slice(0, Math.max(1, room - 1))}…` : nice;
+  return effort ? `${trimmed} · ${effort}` : trimmed;
 }
 
 function formatTokens(n) {

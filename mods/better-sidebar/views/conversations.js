@@ -195,9 +195,18 @@ export class Conversations {
 
     if (!checking()) {
       this.refresh(cx);
-      cx.timer.every(4000, (timerCx) => {
-        if (!this.editingId) this.refresh(timerCx, true);
-      });
+      // `syncIfDirty` already refreshes when agents or panes change, so the
+      // timer is only a safety net for updates made outside Herdr. Polling
+      // slower keeps the shell quiet: every tick spawns `jh` and, for
+      // OpenCode, the CLI itself.
+      const scheduleNext = (timerCx) => {
+        const busy = agents().some((a) => a.status && a.status !== "idle");
+        timerCx.timer.after(busy ? 8000 : 25000, (nextCx) => {
+          if (!this.editingId) this.refresh(nextCx, true);
+          scheduleNext(nextCx);
+        });
+      };
+      scheduleNext(cx);
     }
   }
 

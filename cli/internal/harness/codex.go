@@ -60,7 +60,7 @@ func (a *CodexAdapter) Info() HarnessInfo {
 		Installed: installed, Version: ver,
 		Capabilities: Capabilities{
 			Conversations: true, ConversationSearch: true,
-			Skills: true, Rules: true, MCP: true, Policies: true, Models: true,
+			Skills: true, Rules: true, MCP: true, Policies: true, Models: true, Usage: true,
 		},
 	}
 }
@@ -194,23 +194,35 @@ func (a *CodexAdapter) BuildResume(convID string, req LaunchRequest) (LaunchSpec
 func (a *CodexAdapter) sessionsDir() string { return filepath.Join(a.CodexDir, "sessions") }
 
 func (a *CodexAdapter) sessionFiles() []string {
-	var files []string
+	type sessionFile struct {
+		path string
+		mod  time.Time
+	}
+	var found []sessionFile
 	_ = filepath.WalkDir(a.sessionsDir(), func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") && strings.HasSuffix(d.Name(), ".jsonl") {
-			files = append(files, path)
+		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
 		}
+		var mod time.Time
+		if info, ierr := d.Info(); ierr == nil {
+			mod = info.ModTime()
+		}
+		found = append(found, sessionFile{path: path, mod: mod})
 		return nil
 	})
-	sort.Slice(files, func(i, j int) bool {
-		si, _ := os.Stat(files[i])
-		sj, _ := os.Stat(files[j])
-		if si == nil || sj == nil {
-			return files[i] < files[j]
+	// One stat per file (from the directory entry) instead of one per sort comparison.
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].mod.Equal(found[j].mod) {
+			return found[i].path < found[j].path
 		}
-		return si.ModTime().After(sj.ModTime())
+		return found[i].mod.After(found[j].mod)
 	})
-	if len(files) > 300 {
-		files = files[:300]
+	if len(found) > 300 {
+		found = found[:300]
+	}
+	files := make([]string, len(found))
+	for i, f := range found {
+		files[i] = f.path
 	}
 	return files
 }
@@ -245,6 +257,11 @@ func parseCodexRollout(path string) *Conversation {
 	lines := 0
 	for sc.Scan() {
 		lines++
+		// Bound the scan: a session that begins with long tool output should not
+		// make listing read the whole file.
+		if lines > 1500 {
+			break
+		}
 		if lines > 120 && conv.ID != "" && conv.Preview != "" {
 			break
 		}
@@ -277,12 +294,14 @@ func parseCodexRollout(path string) *Conversation {
 			}
 		}
 	}
-	if conv.UpdatedAt == "" {
-		if fi, err := os.Stat(path); err == nil {
-			conv.UpdatedAt = fi.ModTime().Format(time.RFC3339)
+	// The file mtime tracks the last turn; the session_meta timestamp only marks
+	// creation, which would sort long-running sessions below newer short ones.
+	if fi, err := os.Stat(path); err == nil {
+		conv.UpdatedAt = fi.ModTime().Format(time.RFC3339)
+	} else if conv.UpdatedAt != "" {
+		if t, err := time.Parse(time.RFC3339Nano, conv.UpdatedAt); err == nil {
+			conv.UpdatedAt = t.Format(time.RFC3339)
 		}
-	} else if t, err := time.Parse(time.RFC3339Nano, conv.UpdatedAt); err == nil {
-		conv.UpdatedAt = t.Format(time.RFC3339)
 	}
 	conv.Title = truncateRunes(conv.Preview, 60)
 	return conv
@@ -298,11 +317,12 @@ func (a *CodexAdapter) metaStore() *MetaStore {
 // filterCodexConvs mirrors Claude's filter logic with codex meta store.
 func (a *CodexAdapter) filterConvs(convs []Conversation, filter ConvFilter) []Conversation {
 	store := a.metaStore()
+	entries := store.All(a.ID())
 	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	var out []Conversation
 	for i := range convs {
 		c := convs[i]
-		if e, ok := store.Get(a.ID(), c.ID); ok {
+		if e, ok := entries[c.ID]; ok {
 			applyLocalMeta(&c, e)
 			if !filter.IncludeArchived && e.Archived != nil && *e.Archived {
 				continue
@@ -352,7 +372,17 @@ func (a *CodexAdapter) ListConversations(filter ConvFilter) ([]Conversation, err
 		return []Conversation{}, nil
 	}
 	var convs []Conversation
-	for _, path := range a.sessionFiles() {
+	files := a.sessionFiles()
+	// A plain list only needs the newest window; parsing every rollout on each
+	// sidebar poll is wasteful. Pinned sessions can live outside that window, so
+	// fall back to a full scan when any exist or a query needs all titles.
+	maxParse := len(files)
+	if filter.Limit > 0 && strings.TrimSpace(filter.Query) == "" && !a.metaStore().HasPinned(a.ID()) {
+		if n := filter.Limit*3 + 20; n < maxParse {
+			maxParse = n
+		}
+	}
+	for _, path := range files[:maxParse] {
 		if c := parseCodexRollout(path); c != nil && c.ID != "" {
 			convs = append(convs, *c)
 		}
@@ -619,6 +649,5 @@ func (a *CodexAdapter) ReadSubagentMessages(string, string) ([]SubagentMessage, 
 	return nil, ErrNotSupported
 }
 func (a *CodexAdapter) ListFileTouches(string) ([]FileTouch, error)    { return nil, ErrNotSupported }
-func (a *CodexAdapter) GetStatus(StatusFilter) (*SessionStatus, error) { return nil, ErrNotSupported }
 func (a *CodexAdapter) ListPlugins() ([]Plugin, error)                 { return nil, ErrNotSupported }
 func (a *CodexAdapter) SetPluginEnabled(string, bool) error            { return ErrNotSupported }
