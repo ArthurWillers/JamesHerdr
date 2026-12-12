@@ -59,7 +59,7 @@ Spaces can belong to a Project or live standalone (e.g. scratch `~` space withou
 - `james-herdr agent launch [--project <p> | --space <id>] [--cli <bin>] [--model <m>] [--prompt "..."] [--memory|--no-memory] [--central]` — launch an agent in Herdr (`--project <p>` automatically reuses an open space for that project or creates one if none is open; when using `--space <id>`, verify it is open via `jh space list` first)
 - `james-herdr agent send <address-or-space> "<message>"` — send a message to a running agent
 - `james-herdr agent focus <address-or-space>` — focus a running agent pane
-- `james-herdr note <list|get|set|append> [--general] [--project <p>] [--space <id>] [text]` — read/write Herdr Notes (scoped by Project by default)
+- `james-herdr note <list|get|set|append|add|rename|rm|activate> [--general] [--project <p>] [--space <id>] [--note <id-or-title>] [text]` — read/write Herdr Notes (scoped by Project by default). Each bucket (project/space/general) holds one or more titled notes; without `--note`, commands act on the bucket's active note. `add "<title>"` creates a page, `rename <id-or-title> "<new>"`, `rm <id-or-title>`, `activate <id-or-title>` switches the active page shown in the UI. `set`/`append --note <title>` create the note when it does not exist yet.
 - `james-herdr runbook <list|add|rm> [--general] [--project <p>] [--space <id>]` — list, add, or remove custom Runbook commands (scoped by Project by default)
 - `james-herdr routine <list|run|toggle> [id-or-name]` — list, run, or toggle Herdr Routines
 - `james-herdr config get [key]` — inspect JamesHerdr settings

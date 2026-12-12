@@ -21,6 +21,47 @@ const STORE_KEY = "james-notes.data";
 const GLOBAL_KEY = "__global__";
 const tipState = { id: null };
 
+// Note buckets hold one or more titled pages:
+//   { notes: [{ id, title, content }], active: <id> }
+// Legacy buckets were a plain string (the single "Main" note); they are
+// normalized on read and rewritten in the new shape on the next write —
+// the same migration the Go CLI (loadNotes) performs.
+function normalizeBucket(value) {
+  if (typeof value === "string") {
+    return { notes: [{ id: "main", title: "Main", content: value }], active: "main" };
+  }
+  if (value && typeof value === "object" && Array.isArray(value.notes) && value.notes.length > 0) {
+    const notes = value.notes.map((n, i) => ({
+      id: n?.id ? String(n.id) : `n${i}`,
+      title: n?.title ? String(n.title) : n?.id === "main" ? "Main" : "Untitled",
+      content: n?.content ?? "",
+    }));
+    const active = notes.some((n) => n.id === value.active) ? value.active : notes[0].id;
+    return { notes, active };
+  }
+  return { notes: [{ id: "main", title: "Main", content: "" }], active: "main" };
+}
+
+function findNote(bucketObj, id) {
+  return bucketObj.notes.find((n) => n.id === id) ?? null;
+}
+
+function newNoteId(bucketObj) {
+  let id = "";
+  do {
+    id = `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  } while (findNote(bucketObj, id));
+  return id;
+}
+
+function uniqueTitle(bucketObj, base) {
+  const taken = new Set(bucketObj.notes.map((n) => n.title.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  let i = 2;
+  while (taken.has(`${base} ${i}`.toLowerCase())) i++;
+  return `${base} ${i}`;
+}
+
 function tipAbove(id, label, triggerEl, t, anchor = "bottom_center") {
   const trigger = triggerEl.on_hover((hovered, cx) => {
     const next = hovered ? id : tipState.id === id ? null : tipState.id;
@@ -124,12 +165,37 @@ export default class JamesNotes extends View {
     this.activeBlockIdx = null;
     this.suppressBlockChange = false;
     this.loadedBucket = null;
+    this.loadedNoteId = null;
+    this.noteId = null; // explicit user selection; null = follow bucket active
+    this.suppressTitleChange = false;
+    this.titleDirty = false;
+    this.confirmDeleteAt = 0;
     this.suppressChange = false;
     this.saveSeq = 0;
     this.saveStatus = "";
 
     this.lineInput = InputState.new({ placeholder: "" });
     this.blockInput = TextareaState.new({ placeholder: "", rows: 4 });
+    this.titleInput = InputState.new({ placeholder: "Note title" });
+    this.titleInput.on("change", (_ev, _cx) => {
+      if (this.suppressTitleChange) return;
+      this.titleDirty = true;
+      this.applyTitle(this.titleInput.value() ?? "");
+    });
+    this.titleInput.on("submit", (_ev, cx) => {
+      this.titleDirty = false;
+      const bucketObj = this.getBucket(this.loadedBucket ?? this.currentBucket());
+      const note = findNote(bucketObj, this.loadedNoteId);
+      const title = (this.titleInput.value() ?? "").trim();
+      if (!note || !title) {
+        this.setTitleInput(note?.title ?? "");
+      } else {
+        this.applyTitle(title);
+        const fresh = findNote(this.getBucket(this.loadedBucket ?? this.currentBucket()), this.loadedNoteId);
+        this.setTitleInput(fresh?.title ?? title);
+      }
+      cx.notify();
+    });
 
     this.lineInput.on("change", (_ev, cx) => {
       if (this.suppressBlockChange || this.activeBlockIdx === null) return;
@@ -146,9 +212,13 @@ export default class JamesNotes extends View {
 
     const t = theme();
     const initialBucket = this.currentBucket();
-    const initialText = this.getData()[initialBucket] ?? "";
+    const initialBucketObj = this.getBucket(initialBucket);
+    const initialNote = findNote(initialBucketObj, initialBucketObj.active);
+    const initialText = initialNote?.content ?? "";
     this.loadedBucket = initialBucket;
+    this.loadedNoteId = initialNote?.id ?? initialBucketObj.active;
     this.syncedBucketText = initialText;
+    this.setTitleInput(initialNote?.title ?? "Main");
 
     this.editor = EditorState.new({
       language: "md",
@@ -180,15 +250,15 @@ export default class JamesNotes extends View {
     this.editor.on("change", (_ev, cx) => {
       if (this.suppressChange) return;
       const bucket = this.loadedBucket ?? this.currentBucket();
+      const noteId = this.loadedNoteId;
       const val = this.editor.value();
       const seq = ++this.saveSeq;
       this.saveStatus = "saving";
       cx.notify();
       cx.timer.after(350, (timerCx) => {
         if (this.saveSeq !== seq) return;
-        const all = { ...this.getData(), [bucket]: val };
-        setShared(STORE_KEY, all);
-        if (this.loadedBucket === bucket) this.syncedBucketText = val;
+        this.writeNoteContent(bucket, noteId, val);
+        if (this.loadedBucket === bucket && this.loadedNoteId === noteId) this.syncedBucketText = val;
         this.saveStatus = "saved";
         timerCx.notify();
         timerCx.timer.after(1800, (tCx) => {
@@ -204,6 +274,130 @@ export default class JamesNotes extends View {
   getData() {
     const raw = shared(STORE_KEY);
     return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  }
+
+  getBucket(bucketKey) {
+    return normalizeBucket(this.getData()[bucketKey]);
+  }
+
+  writeBucket(bucketKey, bucketObj) {
+    setShared(STORE_KEY, { ...this.getData(), [bucketKey]: normalizeBucket(bucketObj) });
+  }
+
+  writeNoteContent(bucketKey, noteId, content) {
+    const bucketObj = this.getBucket(bucketKey);
+    const note = findNote(bucketObj, noteId) ?? bucketObj.notes[0];
+    if (!note) return;
+    note.content = content ?? "";
+    this.writeBucket(bucketKey, bucketObj);
+  }
+
+  setTitleInput(title) {
+    this.suppressTitleChange = true;
+    this.titleInput.set_value(title ?? "");
+    this.suppressTitleChange = false;
+    this.titleDirty = false;
+  }
+
+  applyTitle(rawTitle) {
+    const title = (rawTitle ?? "").trim();
+    if (!title || !this.loadedBucket || !this.loadedNoteId) return;
+    const bucketObj = this.getBucket(this.loadedBucket);
+    const note = findNote(bucketObj, this.loadedNoteId);
+    if (!note || note.title === title) return;
+    note.title = title;
+    this.writeBucket(this.loadedBucket, bucketObj);
+  }
+
+  // Persist unsaved editor edits for the currently loaded (bucket, note),
+  // unless shared already holds a newer external value and the editor is
+  // clean-but-stale (CLI wrote since our last sync).
+  flushEditor() {
+    if (!this.loadedBucket || !this.loadedNoteId) return;
+    const curVal = this.editor.value() ?? "";
+    const bucketObj = this.getBucket(this.loadedBucket);
+    const note = findNote(bucketObj, this.loadedNoteId);
+    const sharedVal = note?.content ?? "";
+    const synced = this.syncedBucketText ?? null;
+    if (synced === null || curVal !== synced || sharedVal === synced) {
+      if (note) {
+        note.content = curVal;
+        this.writeBucket(this.loadedBucket, bucketObj);
+      }
+    }
+  }
+
+  loadNoteIntoEditor(bucketKey, noteId) {
+    const bucketObj = this.getBucket(bucketKey);
+    const note = findNote(bucketObj, noteId) ?? findNote(bucketObj, bucketObj.active) ?? bucketObj.notes[0];
+    this.loadedBucket = bucketKey;
+    this.loadedNoteId = note?.id ?? bucketObj.active;
+    const text = note?.content ?? "";
+    this.syncedBucketText = text;
+    this.suppressChange = true;
+    this.editor.set_value(text);
+    this.suppressChange = false;
+    this.activeBlockIdx = null;
+    this.confirmDeleteAt = 0;
+    this.setTitleInput(note?.title ?? "Main");
+    this.saveStatus = "";
+  }
+
+  switchNote(nextId, cx) {
+    if (!this.loadedBucket || nextId === this.loadedNoteId) return;
+    this.flushEditor();
+    this.noteId = nextId;
+    this.loadNoteIntoEditor(this.loadedBucket, nextId);
+    cx.notify();
+  }
+
+  createNote(cx) {
+    if (!this.loadedBucket) return;
+    this.flushEditor();
+    const bucketObj = this.getBucket(this.loadedBucket);
+    const entry = {
+      id: newNoteId(bucketObj),
+      title: uniqueTitle(bucketObj, "Untitled"),
+      content: "",
+    };
+    bucketObj.notes.push(entry);
+    bucketObj.active = entry.id;
+    this.noteId = entry.id;
+    this.writeBucket(this.loadedBucket, bucketObj);
+    this.loadNoteIntoEditor(this.loadedBucket, entry.id);
+    cx.timer.after(30, () => {
+      this.titleInput.focus();
+      const len = entry.title.length;
+      this.titleInput.set_selected_range({ start: 0, end: len });
+    });
+    cx.notify();
+  }
+
+  deleteCurrentNote(cx) {
+    if (!this.loadedBucket || !this.loadedNoteId) return;
+    const bucketObj = this.getBucket(this.loadedBucket);
+    if (bucketObj.notes.length <= 1) return;
+    const now = Date.now();
+    if (!this.confirmDeleteAt || now - this.confirmDeleteAt > 3000) {
+      this.confirmDeleteAt = now;
+      cx.timer.after(3100, (timerCx) => {
+        if (Date.now() - this.confirmDeleteAt >= 3000) {
+          this.confirmDeleteAt = 0;
+          timerCx.notify();
+        }
+      });
+      cx.notify();
+      return;
+    }
+    this.confirmDeleteAt = 0;
+    const kept = bucketObj.notes.filter((n) => n.id !== this.loadedNoteId);
+    bucketObj.notes = kept;
+    const next = findNote({ notes: kept }, "main") ?? kept[0];
+    bucketObj.active = next.id;
+    this.noteId = next.id;
+    this.writeBucket(this.loadedBucket, bucketObj);
+    this.loadNoteIntoEditor(this.loadedBucket, next.id);
+    cx.notify();
   }
 
   migrateLegacyIfNeeded(info) {
@@ -241,11 +435,21 @@ export default class JamesNotes extends View {
     let next = null;
     for (const k of legacyKeys) {
       if (!(k in data)) continue;
-      const val = (data[k] ?? "").trim();
+      const legacyBucket = normalizeBucket(data[k]);
+      const val = legacyBucket.notes.map((n) => n.content).join("\n\n").trim();
       if (!next) next = { ...data };
       if (val) {
-        const cur = (next[target] ?? "").trim();
-        next[target] = cur ? `${cur}\n\n${val}` : data[k];
+        const targetBucket = normalizeBucket(next[target]);
+        const mainNote = findNote(targetBucket, "main") ?? targetBucket.notes[0];
+        const cur = (mainNote?.content ?? "").trim();
+        if (mainNote) mainNote.content = cur ? `${cur}\n\n${val}` : val;
+        // Preserve extra titled pages from the legacy bucket, if any.
+        for (const n of legacyBucket.notes) {
+          if (n.id !== "main" && !findNote(targetBucket, n.id)) {
+            targetBucket.notes.push({ ...n, title: uniqueTitle(targetBucket, n.title) });
+          }
+        }
+        next[target] = targetBucket;
       }
       delete next[k];
     }
@@ -257,36 +461,25 @@ export default class JamesNotes extends View {
   }
 
   switchBucket(nextBucket) {
-    if (this.loadedBucket === nextBucket) return;
-    if (this.loadedBucket) {
-      const curVal = this.editor.value() ?? "";
-      const dataNow = this.getData();
-      const sharedVal = dataNow[this.loadedBucket] ?? "";
-      const synced = this.syncedBucketText ?? null;
-      // Don't clobber a newer external (CLI) value with a clean-but-stale
-      // editor: only save when there are unsaved local edits, or shared
-      // still holds exactly what this editor was synced with.
-      if (synced === null || curVal !== synced || sharedVal === synced) {
-        setShared(STORE_KEY, { ...dataNow, [this.loadedBucket]: curVal });
-      }
+    if (this.loadedBucket === nextBucket) {
+      // Same bucket (e.g. tab re-click): still follow an explicit/active
+      // target when the loaded note no longer matches it.
+      return;
     }
-    this.activeBlockIdx = null;
-    this.loadedBucket = nextBucket;
-    const nextText = this.getData()[nextBucket] ?? "";
-    this.syncedBucketText = nextText;
-    this.suppressChange = true;
-    this.editor.set_value(nextText);
-    this.suppressChange = false;
-    this.saveStatus = "";
+    this.flushEditor();
+    this.noteId = null;
+    const bucketObj = this.getBucket(nextBucket);
+    this.loadNoteIntoEditor(nextBucket, bucketObj.active);
   }
 
   saveTextNow(nextText, cx) {
     const bucket = this.loadedBucket ?? this.currentBucket();
+    const noteId = this.loadedNoteId ?? this.getBucket(bucket).active;
     this.suppressChange = true;
     this.editor.set_value(nextText);
     this.suppressChange = false;
     const seq = ++this.saveSeq;
-    setShared(STORE_KEY, { ...this.getData(), [bucket]: nextText });
+    this.writeNoteContent(bucket, noteId, nextText);
     this.syncedBucketText = nextText;
     this.saveStatus = "saved";
     cx.notify();
@@ -475,19 +668,39 @@ export default class JamesNotes extends View {
       this.switchBucket(wantBucket);
     }
 
-    // External changes (e.g. `jh note set` via CLI, synced into shared by
-    // better-sidebar) must reach the editor. Reload only when the editor is
-    // clean (no unsaved local edits), so typing is never clobbered.
-    const syncedText = this.syncedBucketText ?? "";
-    const externalText = this.getData()[this.loadedBucket] ?? "";
+    // External changes (e.g. `jh note set/add/rename/activate` via CLI,
+    // synced into shared by better-sidebar) must reach the editor. Reload
+    // only when the editor is clean (no unsaved local edits), so typing is
+    // never clobbered. Unless the user explicitly picked a page, follow the
+    // bucket's active page (CLI `activate` moves the UI too).
+    const extBucket = this.getBucket(this.loadedBucket);
+    const extNote = findNote(extBucket, this.loadedNoteId);
     const editorNow = this.editor.value() ?? "";
-    if (externalText !== syncedText && externalText !== editorNow && editorNow === syncedText) {
-      this.suppressChange = true;
-      this.editor.set_value(externalText);
-      this.suppressChange = false;
-      this.syncedBucketText = externalText;
-      this.activeBlockIdx = null;
+    const editorClean = editorNow === (this.syncedBucketText ?? "");
+    if (!extNote) {
+      const fallback = findNote(extBucket, extBucket.active) ?? extBucket.notes[0];
+      if (fallback && editorClean) {
+        this.loadNoteIntoEditor(this.loadedBucket, fallback.id);
+      }
+    } else {
+      if (!this.noteId && this.loadedNoteId !== extBucket.active && editorClean) {
+        this.loadNoteIntoEditor(this.loadedBucket, extBucket.active);
+      } else {
+        const externalText = extNote.content ?? "";
+        const syncedText = this.syncedBucketText ?? "";
+        if (externalText !== syncedText && externalText !== editorNow && editorClean) {
+          this.suppressChange = true;
+          this.editor.set_value(externalText);
+          this.suppressChange = false;
+          this.syncedBucketText = externalText;
+          this.activeBlockIdx = null;
+        }
+        if (!this.titleDirty && (this.titleInput.value() ?? "") !== extNote.title) {
+          this.setTitleInput(extNote.title);
+        }
+      }
     }
+    const bucketObj = this.getBucket(this.loadedBucket);
 
     const val = this.editor.value() ?? "";
     const lineCount = val ? val.split("\n").length : 0;
@@ -631,8 +844,136 @@ export default class JamesNotes extends View {
             .child(tabBtn("general", tr("todos.general")))
         )
       )
-      // Formatting Toolbar
+      // Pages list (left) + editor column (title bar, toolbar, editor)
       .child(
+        h_flex()
+          .flex_1()
+          .min_h(0)
+          .items_stretch()
+          .child(
+            v_flex()
+              .w(136)
+              .flex_none()
+              .h_full()
+              .min_h(0)
+              .border_r(1)
+              .border_color(t.border)
+              .bg(t.chrome ?? t.background)
+              .child(
+                h_flex()
+                  .id("notes-new-btn")
+                  .h(32)
+                  .flex_none()
+                  .px(10)
+                  .gap(6)
+                  .items_center()
+                  .cursor_pointer()
+                  .border_b(1)
+                  .border_color(t.border)
+                  .text_size(12)
+                  .font_weight(600)
+                  .text_color(t.accent)
+                  .hover((s) => s.bg(t.hover))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    this.createNote(cx);
+                  })
+                  .child(div().child("+"))
+                  .child(div().flex_1().min_w(0).truncate().child(tr("notes.new")))
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_h(0)
+                  .overflow_y_scrollbar()
+                  .p(6)
+                  .gap(2)
+                  .children(
+                    bucketObj.notes.map((note) => {
+                      const active = note.id === this.loadedNoteId;
+                      return h_flex()
+                        .id(`notes-page-${note.id}`)
+                        .px(8)
+                        .py(5)
+                        .rounded(6)
+                        .items_center()
+                        .cursor_pointer()
+                        .bg(active ? t.selected : t.background)
+                        .border_1()
+                        .border_color(active ? t.accent : t.border)
+                        .text_size(12)
+                        .font_weight(active ? 600 : 400)
+                        .text_color(active ? t.foreground : t.muted)
+                        .hover((s) => s.bg(t.hover))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.switchNote(note.id, cx);
+                        })
+                        .child(div().flex_1().min_w(0).truncate().child(note.title));
+                    })
+                  )
+              )
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .h_full()
+              .min_h(0)
+              // Title Bar (rename current page / delete it)
+              .child(
+                h_flex()
+                  .h(32)
+                  .flex_none()
+                  .px(10)
+                  .gap(8)
+                  .items_center()
+                  .border_b(1)
+                  .border_color(t.border)
+                  .bg(t.chrome ?? t.background)
+                  .child(
+                    Input.new(this.titleInput)
+                      .flex_1()
+                      .min_w(0)
+                      .font_family(settings().font_family)
+                      .text_size(13)
+                      .font_weight(600)
+                      .text_color(t.foreground)
+                  )
+                  .child(
+                    h_flex()
+                      .id("notes-delete-btn")
+                      .h(22)
+                      .px(8)
+                      .rounded(5)
+                      .items_center()
+                      .cursor_pointer()
+                      .border_1()
+                      .border_color(this.confirmDeleteAt ? t.ansi1 : t.border)
+                      .bg(this.confirmDeleteAt ? t.selected : t.raised)
+                      .text_size(11)
+                      .font_weight(500)
+                      .text_color(
+                        bucketObj.notes.length <= 1
+                          ? t.dim
+                          : this.confirmDeleteAt
+                            ? t.ansi1
+                            : t.muted
+                      )
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.deleteCurrentNote(cx);
+                      })
+                      .child(
+                        this.confirmDeleteAt
+                          ? tr("notes.delete_confirm")
+                          : tr("notes.delete")
+                      )
+                  )
+              )
+              // Formatting Toolbar
+              .child(
         h_flex()
           .h(28)
           .flex_none()
@@ -791,7 +1132,7 @@ export default class JamesNotes extends View {
                   })
                   .child(
                     TextView.markdown(
-                      `notes-blk-md-${this.loadedBucket ?? "global"}-${idx}`,
+                      `notes-blk-md-${this.loadedBucket ?? "global"}-${this.loadedNoteId ?? "main"}-${idx}`,
                       blk.text
                     )
                       .text_size(12.5)
@@ -804,6 +1145,8 @@ export default class JamesNotes extends View {
             )
         );
       })
+          )
+      )
       // Footer
       .child(
         h_flex()
@@ -818,7 +1161,11 @@ export default class JamesNotes extends View {
           .bg(t.chrome ?? t.raised)
           .text_size(10.5)
           .text_color(t.dim)
-          .child(div().child(`${lineCount} ln · ${charCount} ch`))
+          .child(
+            div().child(
+              `${(findNote(bucketObj, this.loadedNoteId)?.title ?? "")} · ${lineCount} ln · ${charCount} ch`
+            )
+          )
           .child(div().flex_1())
           .when(this.saveStatus === "saving", (el) =>
             el.child(div().child(tr("files.saving")))

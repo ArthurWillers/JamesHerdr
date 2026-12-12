@@ -1815,21 +1815,156 @@ Full workspace CLI guide: `+"`~/.local/share/james-herdr/HERDR_AGENT.md`"+`. Whe
 
 // ── Notes, Routines, Context & Optional ai-memory ───────────────────────────
 
-func loadNotes() map[string]string {
-	raw, err := os.ReadFile(notesFile())
-	if err != nil {
-		return map[string]string{}
-	}
-	var m map[string]string
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return map[string]string{}
-	}
-	return m
+// NoteEntry is a single titled page inside a note bucket (project, space
+// folder, or __global__). NoteBucket keeps the legacy single-note behaviour
+// as its first/main entry so old data migrates without content loss.
+type NoteEntry struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
 }
 
-func saveNotes(m map[string]string) {
+type NoteBucket struct {
+	Notes  []NoteEntry `json:"notes"`
+	Active string      `json:"active,omitempty"`
+}
+
+const mainNoteID = "main"
+const mainNoteTitle = "Main"
+
+func newNoteBucket() *NoteBucket {
+	return &NoteBucket{
+		Notes:  []NoteEntry{{ID: mainNoteID, Title: mainNoteTitle, Content: ""}},
+		Active: mainNoteID,
+	}
+}
+
+// normalizeNoteBucket guarantees a bucket always has at least the main note
+// and a valid active pointer, filling in missing ids/titles defensively.
+func normalizeNoteBucket(b *NoteBucket) *NoteBucket {
+	if b == nil {
+		return newNoteBucket()
+	}
+	if len(b.Notes) == 0 {
+		b.Notes = []NoteEntry{{ID: mainNoteID, Title: mainNoteTitle, Content: ""}}
+	}
+	seen := map[string]bool{}
+	for i := range b.Notes {
+		if strings.TrimSpace(b.Notes[i].ID) == "" {
+			b.Notes[i].ID = fmt.Sprintf("n%d-%d", i, time.Now().UnixNano())
+		}
+		if strings.TrimSpace(b.Notes[i].Title) == "" {
+			if b.Notes[i].ID == mainNoteID {
+				b.Notes[i].Title = mainNoteTitle
+			} else {
+				b.Notes[i].Title = "Untitled"
+			}
+		}
+		if seen[b.Notes[i].ID] {
+			b.Notes[i].ID = fmt.Sprintf("%s-%d", b.Notes[i].ID, i)
+		}
+		seen[b.Notes[i].ID] = true
+	}
+	if b.findByID(b.Active) == nil {
+		b.Active = b.Notes[0].ID
+	}
+	return b
+}
+
+func (b *NoteBucket) findByID(id string) *NoteEntry {
+	if b == nil {
+		return nil
+	}
+	for i := range b.Notes {
+		if b.Notes[i].ID == id {
+			return &b.Notes[i]
+		}
+	}
+	return nil
+}
+
+// findNote resolves a selector by exact id first, then case-insensitive
+// exact title. Returns nil when nothing matches.
+func (b *NoteBucket) findNote(selector string) *NoteEntry {
+	if b == nil {
+		return nil
+	}
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		return nil
+	}
+	if n := b.findByID(selector); n != nil {
+		return n
+	}
+	for i := range b.Notes {
+		if strings.EqualFold(b.Notes[i].Title, selector) {
+			return &b.Notes[i]
+		}
+	}
+	return nil
+}
+
+func (b *NoteBucket) activeEntry() *NoteEntry {
+	normalizeNoteBucket(b)
+	return b.findByID(b.Active)
+}
+
+func (b *NoteBucket) activeContent() string {
+	if n := b.activeEntry(); n != nil {
+		return n.Content
+	}
+	return ""
+}
+
+func newNoteID() string {
+	return fmt.Sprintf("n%x", time.Now().UnixNano())
+}
+
+// loadNotes reads notes.json, migrating the legacy shape
+// (bucket -> plain string) into a bucket holding a single "Main" note.
+func loadNotes() map[string]*NoteBucket {
+	raw, err := os.ReadFile(notesFile())
+	if err != nil {
+		return map[string]*NoteBucket{}
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil || rawMap == nil {
+		return map[string]*NoteBucket{}
+	}
+	out := make(map[string]*NoteBucket, len(rawMap))
+	for k, v := range rawMap {
+		trimmed := strings.TrimSpace(string(v))
+		if strings.HasPrefix(trimmed, "\"") {
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				continue
+			}
+			b := newNoteBucket()
+			b.Notes[0].Content = s
+			out[k] = b
+			continue
+		}
+		var b NoteBucket
+		if err := json.Unmarshal(v, &b); err != nil {
+			continue
+		}
+		out[k] = normalizeNoteBucket(&b)
+	}
+	return out
+}
+
+func saveNotes(m map[string]*NoteBucket) {
+	for k := range m {
+		m[k] = normalizeNoteBucket(m[k])
+	}
 	b, _ := json.MarshalIndent(m, "", "  ")
 	_ = writeAtomic(notesFile(), append(b, '\n'))
+}
+
+func ensureNoteBucket(notes map[string]*NoteBucket, bucket string) *NoteBucket {
+	b := normalizeNoteBucket(notes[bucket])
+	notes[bucket] = b
+	return b
 }
 
 func loadRoutines() []RoutineItem {
@@ -1934,39 +2069,120 @@ func resolveNoteBucket(general bool, spaceArg, projArg string) string {
 	return globalKey
 }
 
+const noteUsage = "Usage: james-herdr note <list|get|set|append|add|rename|rm|activate> [--general] [--project P] [--space S] [--note <id-or-title>] [text]"
+
+func noteSummary(b *NoteBucket) []map[string]any {
+	out := []map[string]any{}
+	if b == nil {
+		return out
+	}
+	for _, n := range b.Notes {
+		content := strings.TrimSpace(n.Content)
+		preview := ""
+		if content != "" {
+			preview = strings.SplitN(content, "\n", 2)[0]
+			if len(preview) > 80 {
+				preview = preview[:79] + "…"
+			}
+		}
+		out = append(out, map[string]any{
+			"id": n.ID, "title": n.Title, "bytes": len(n.Content),
+			"preview": preview, "active": n.ID == b.Active,
+		})
+	}
+	return out
+}
+
 func runNote(args []string) int {
 	if len(args) == 0 {
-		return outErr("usage", "Usage: james-herdr note <list|get|set|append> [--general] [--project P] [--space S] [text]")
+		return outErr("usage", noteUsage)
 	}
 	sub := args[0]
 	rest := args[1:]
 	general := false
+	scopeSpecified := false
 	spaceArg := ""
 	projArg := ""
+	noteArg := ""
 	var pos []string
 	for i := 0; i < len(rest); i++ {
-		switch rest[i] {
-		case "--general", "-g":
+		arg := rest[i]
+		switch {
+		case arg == "--general" || arg == "-g":
 			general = true
-		case "--project", "-p":
+			scopeSpecified = true
+		case arg == "--project" || arg == "-p":
+			scopeSpecified = true
 			if i+1 < len(rest) {
 				i++
 				projArg = rest[i]
 			}
-		case "--space", "-s":
+		case arg == "--space" || arg == "-s":
+			scopeSpecified = true
 			if i+1 < len(rest) {
 				i++
 				spaceArg = rest[i]
 			}
+		case arg == "--note" || arg == "-n":
+			if i+1 < len(rest) {
+				i++
+				noteArg = rest[i]
+			}
+		case strings.HasPrefix(arg, "--note="):
+			noteArg = strings.TrimPrefix(arg, "--note=")
+		case strings.HasPrefix(arg, "--project="):
+			scopeSpecified = true
+			projArg = strings.TrimPrefix(arg, "--project=")
+		case strings.HasPrefix(arg, "--space="):
+			scopeSpecified = true
+			spaceArg = strings.TrimPrefix(arg, "--space=")
 		default:
-			pos = append(pos, rest[i])
+			pos = append(pos, arg)
 		}
 	}
 	notes := loadNotes()
+	// resolveTarget picks the entry addressed by --note (finding or, for
+	// set/append, creating it) or the bucket's active note otherwise.
+	resolveTarget := func(bucket string, create bool) (*NoteEntry, *NoteBucket) {
+		b := ensureNoteBucket(notes, bucket)
+		if noteArg == "" {
+			return b.activeEntry(), b
+		}
+		if n := b.findNote(noteArg); n != nil {
+			return n, b
+		}
+		if !create {
+			return nil, b
+		}
+		entry := NoteEntry{ID: newNoteID(), Title: noteArg, Content: ""}
+		b.Notes = append(b.Notes, entry)
+		b.Active = entry.ID
+		return &b.Notes[len(b.Notes)-1], b
+	}
 	switch sub {
 	case "list", "ls":
+		if scopeSpecified {
+			bucket := resolveNoteBucket(general, spaceArg, projArg)
+			b := ensureNoteBucket(notes, bucket)
+			if agentMode {
+				return outOK(map[string]any{"bucket": bucket, "active": b.Active, "notes": noteSummary(b)}, "")
+			}
+			fmt.Printf("%s:\n", bucket)
+			for _, s := range noteSummary(b) {
+				marker := "  "
+				if s["active"] == true {
+					marker = "* "
+				}
+				fmt.Printf("%s%s (%s): %s\n", marker, s["title"], s["id"], s["preview"])
+			}
+			return 0
+		}
 		if agentMode {
-			return outOK(notes, "")
+			out := map[string]any{}
+			for k, b := range notes {
+				out[k] = map[string]any{"active": b.Active, "notes": noteSummary(b)}
+			}
+			return outOK(out, "")
 		}
 		if len(notes) == 0 {
 			fmt.Println("(no notes)")
@@ -1978,44 +2194,146 @@ func runNote(args []string) int {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			v := strings.TrimSpace(notes[k])
-			if v == "" {
-				continue
+			for _, s := range noteSummary(notes[k]) {
+				if strings.TrimSpace(fmt.Sprint(s["preview"])) == "" && s["preview"] == "" {
+					continue
+				}
+				marker := "  "
+				if s["active"] == true {
+					marker = "* "
+				}
+				fmt.Printf("%s [%s] %s (%s): %s\n", marker, k, s["title"], s["id"], s["preview"])
 			}
-			first := strings.SplitN(v, "\n", 2)[0]
-			if len(first) > 80 {
-				first = first[:79] + "…"
-			}
-			fmt.Printf("%s: %s\n", k, first)
 		}
 		return 0
 
 	case "get":
 		bucket := resolveNoteBucket(general, spaceArg, projArg)
-		val := notes[bucket]
-		return outOK(map[string]any{"bucket": bucket, "content": val}, val)
+		selector := noteArg
+		if selector == "" && len(pos) > 0 {
+			selector = pos[0]
+		}
+		saved := noteArg
+		noteArg = selector
+		entry, b := resolveTarget(bucket, false)
+		noteArg = saved
+		if entry == nil {
+			return outErr("note_not_found", fmt.Sprintf("No note %q in %s. Notes: %v", selector, bucket, noteSummary(b)))
+		}
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": entry.Title, "active": entry.ID == b.Active, "content": entry.Content}, entry.Content)
 
 	case "set":
 		bucket := resolveNoteBucket(general, spaceArg, projArg)
 		text := strings.Join(pos, " ")
-		notes[bucket] = text
+		entry, _ := resolveTarget(bucket, true)
+		entry.Content = text
 		saveNotes(notes)
-		return outOK(map[string]any{"bucket": bucket, "bytes": len(text)}, fmt.Sprintf("Saved note for %s (%d bytes).", bucket, len(text)))
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": entry.Title, "bytes": len(text)}, fmt.Sprintf("Saved note %q for %s (%d bytes).", entry.Title, bucket, len(text)))
 
 	case "append":
 		if len(pos) == 0 {
-			return outErr("usage", "Usage: james-herdr note append [--general] [--project P] [--space S] \"<text>\"")
+			return outErr("usage", "Usage: james-herdr note append [--general] [--project P] [--space S] [--note <id-or-title>] \"<text>\"")
 		}
 		bucket := resolveNoteBucket(general, spaceArg, projArg)
-		cur := strings.TrimRight(notes[bucket], "\n")
+		entry, _ := resolveTarget(bucket, true)
+		cur := strings.TrimRight(entry.Content, "\n")
 		add := strings.Join(pos, " ")
 		if cur != "" {
-			notes[bucket] = cur + "\n" + add + "\n"
+			entry.Content = cur + "\n" + add + "\n"
 		} else {
-			notes[bucket] = add + "\n"
+			entry.Content = add + "\n"
 		}
 		saveNotes(notes)
-		return outOK(map[string]any{"bucket": bucket, "bytes": len(notes[bucket])}, fmt.Sprintf("Appended to note for %s.", bucket))
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": entry.Title, "bytes": len(entry.Content)}, fmt.Sprintf("Appended to note %q for %s.", entry.Title, bucket))
+
+	case "add", "create", "new":
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
+		b := ensureNoteBucket(notes, bucket)
+		title := strings.TrimSpace(strings.Join(pos, " "))
+		if title == "" {
+			title = "Untitled"
+		}
+		if b.findNote(title) != nil {
+			return outErr("duplicate_title", fmt.Sprintf("Note %q already exists in %s.", title, bucket))
+		}
+		entry := NoteEntry{ID: newNoteID(), Title: title, Content: ""}
+		b.Notes = append(b.Notes, entry)
+		b.Active = entry.ID
+		saveNotes(notes)
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": entry.Title, "active": entry.ID}, fmt.Sprintf("Created note %q for %s.", entry.Title, bucket))
+
+	case "rename":
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
+		b := ensureNoteBucket(notes, bucket)
+		selector := noteArg
+		restPos := pos
+		if selector == "" {
+			if len(pos) < 2 {
+				return outErr("usage", "Usage: james-herdr note rename <id-or-title> \"<new title>\" [--general|--project P|--space S]")
+			}
+			selector = pos[0]
+			restPos = pos[1:]
+		}
+		newTitle := strings.TrimSpace(strings.Join(restPos, " "))
+		if newTitle == "" {
+			return outErr("usage", "Usage: james-herdr note rename <id-or-title> \"<new title>\"")
+		}
+		entry := b.findNote(selector)
+		if entry == nil {
+			return outErr("note_not_found", fmt.Sprintf("No note %q in %s.", selector, bucket))
+		}
+		if other := b.findNote(newTitle); other != nil && other.ID != entry.ID {
+			return outErr("duplicate_title", fmt.Sprintf("Note %q already exists in %s.", newTitle, bucket))
+		}
+		entry.Title = newTitle
+		saveNotes(notes)
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": entry.Title}, fmt.Sprintf("Renamed note to %q.", entry.Title))
+
+	case "rm", "delete", "del":
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
+		b := ensureNoteBucket(notes, bucket)
+		selector := noteArg
+		if selector == "" && len(pos) > 0 {
+			selector = pos[0]
+		}
+		if selector == "" {
+			return outErr("usage", "Usage: james-herdr note rm <id-or-title> [--general|--project P|--space S]")
+		}
+		entry := b.findNote(selector)
+		if entry == nil {
+			return outErr("note_not_found", fmt.Sprintf("No note %q in %s.", selector, bucket))
+		}
+		if len(b.Notes) <= 1 {
+			return outErr("last_note", "Cannot delete the only note in a bucket; rename it instead.")
+		}
+		title := entry.Title
+		kept := b.Notes[:0]
+		for _, n := range b.Notes {
+			if n.ID != entry.ID {
+				kept = append(kept, n)
+			}
+		}
+		b.Notes = kept
+		if b.findByID(b.Active) == nil {
+			b.Active = b.Notes[0].ID
+		}
+		saveNotes(notes)
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": title, "active": b.Active}, fmt.Sprintf("Deleted note %q from %s.", title, bucket))
+
+	case "activate", "use", "switch", "select":
+		bucket := resolveNoteBucket(general, spaceArg, projArg)
+		b := ensureNoteBucket(notes, bucket)
+		selector := noteArg
+		if selector == "" && len(pos) > 0 {
+			selector = strings.Join(pos, " ")
+		}
+		entry := b.findNote(selector)
+		if entry == nil {
+			return outErr("note_not_found", fmt.Sprintf("No note %q in %s. Notes: %v", selector, bucket, noteSummary(b)))
+		}
+		b.Active = entry.ID
+		saveNotes(notes)
+		return outOK(map[string]any{"bucket": bucket, "id": entry.ID, "title": entry.Title}, fmt.Sprintf("Active note is now %q.", entry.Title))
 	}
 	return outErr("unknown_command", fmt.Sprintf("Unknown note command: %s", sub))
 }
@@ -2670,9 +2988,13 @@ func runContext(args []string) int {
 			"global": pendingGlobal,
 		},
 		"notes": map[string]any{
-			"bucket": noteBucket,
-			"local":  notes[noteBucket],
-			"global": notes[globalKey],
+			"bucket":      noteBucket,
+			"active":      ensureNoteBucket(notes, noteBucket).Active,
+			"local":       ensureNoteBucket(notes, noteBucket).activeContent(),
+			"global":      ensureNoteBucket(notes, globalKey).activeContent(),
+			"notes":       ensureNoteBucket(notes, noteBucket).Notes,
+			"globalNotes": ensureNoteBucket(notes, globalKey).Notes,
+			"summary":     noteSummary(ensureNoteBucket(notes, noteBucket)),
 		},
 		"agents":   st.Agents,
 		"aiMemory": mem,
@@ -2706,8 +3028,23 @@ func runContext(args []string) int {
 	for _, it := range pendingGlobal {
 		b.WriteString(fmt.Sprintf("- [global/%s] %s (%s)\n", it.Priority, it.Text, it.ID[:min(8, len(it.ID))]))
 	}
-	if strings.TrimSpace(notes[noteBucket]) != "" {
-		b.WriteString("\n## Space Notes\n" + strings.TrimSpace(notes[noteBucket]) + "\n")
+	if nb := ensureNoteBucket(notes, noteBucket); nb != nil {
+		wroteHeading := false
+		for _, n := range nb.Notes {
+			content := strings.TrimSpace(n.Content)
+			if content == "" {
+				continue
+			}
+			if !wroteHeading {
+				b.WriteString("\n## Space Notes\n")
+				wroteHeading = true
+			}
+			if len(nb.Notes) > 1 {
+				b.WriteString("\n### " + n.Title + "\n" + content + "\n")
+			} else {
+				b.WriteString(content + "\n")
+			}
+		}
 	}
 	b.WriteString(fmt.Sprintf("\n## Running Agents (%d)\n", len(st.Agents)))
 	for _, a := range st.Agents {
@@ -2899,7 +3236,7 @@ Usage:
   james-herdr [--agent] space <list|current|new|select|close|prune>
   james-herdr [--agent] agent <list|launch|send|focus>
   james-herdr [--agent] tool <list|add|run|rm> [args...]
-  james-herdr [--agent] note <list|get|set|append> [--general] [--project P] [--space S] [text]
+  james-herdr [--agent] note <list|get|set|append|add|rename|rm|activate> [--general] [--project P] [--space S] [--note <id-or-title>] [text]
   james-herdr [--agent] runbook <list|add|rm> [--general] [--project P] [--space S]
   james-herdr [--agent] routine <list|add|run|toggle|rm|logs> [args...]
   james-herdr [--agent] memory <status|run|search|...>   (optional akitaonrails/ai-memory integration)

@@ -139,6 +139,29 @@ async function runJH(args) {
 const GLOBAL_KEY = "__global__";
 const PRIO_ORDER = { high: 0, medium: 1, low: 2 };
 
+// General notes bucket: legacy plain string or { notes: [{id,title,content}], active }.
+// The dashboard scratchpad edits the bucket's active page only.
+function normalizeNotesBucket(value) {
+  if (typeof value === "string") {
+    return { notes: [{ id: "main", title: "Main", content: value }], active: "main" };
+  }
+  if (value && typeof value === "object" && Array.isArray(value.notes) && value.notes.length > 0) {
+    const notes = value.notes.map((n, i) => ({
+      id: n?.id ? String(n.id) : `n${i}`,
+      title: n?.title ? String(n.title) : n?.id === "main" ? "Main" : "Untitled",
+      content: n?.content ?? "",
+    }));
+    const active = notes.some((n) => n.id === value.active) ? value.active : notes[0].id;
+    return { notes, active };
+  }
+  return { notes: [{ id: "main", title: "Main", content: "" }], active: "main" };
+}
+
+function activeGeneralNoteContent(notesData) {
+  const bucket = normalizeNotesBucket(notesData?.[GLOBAL_KEY]);
+  return bucket.notes.find((n) => n.id === bucket.active)?.content ?? "";
+}
+
 function greetingKey() {
   const h = new Date().getHours();
   if (h < 12) return "dash.good_morning";
@@ -206,7 +229,7 @@ export default class JamesDashboard extends View {
 
     const t = theme();
     const notesData = shared("james-notes.data") ?? {};
-    this.lastSyncedNote = notesData[GLOBAL_KEY] ?? "";
+    this.lastSyncedNote = activeGeneralNoteContent(notesData);
     this.suppressNoteChange = false;
     this.noteSaveSeq = 0;
 
@@ -238,7 +261,10 @@ export default class JamesDashboard extends View {
         const raw = shared("james-notes.data");
         const all = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
         this.lastSyncedNote = val;
-        setShared("james-notes.data", { ...all, [GLOBAL_KEY]: val });
+        const bucket = normalizeNotesBucket(all[GLOBAL_KEY]);
+        const activeNote = bucket.notes.find((n) => n.id === bucket.active) ?? bucket.notes[0];
+        if (activeNote) activeNote.content = val;
+        setShared("james-notes.data", { ...all, [GLOBAL_KEY]: bucket });
         timerCx.notify();
       });
     });
@@ -562,7 +588,7 @@ export default class JamesDashboard extends View {
     const failedRoutines = activeRoutines.filter((r) => r.lastStatus === "error");
 
     const notesData = shared("james-notes.data") ?? {};
-    const externalNote = notesData[GLOBAL_KEY] ?? "";
+    const externalNote = activeGeneralNoteContent(notesData);
     if (externalNote !== this.lastSyncedNote && externalNote !== this.notesEditor.value()) {
       this.lastSyncedNote = externalNote;
       this.suppressNoteChange = true;

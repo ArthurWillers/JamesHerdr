@@ -509,3 +509,73 @@ func TestNoteBucketNonProjectSpace(t *testing.T) {
 		t.Fatalf("cwd-subdir bucket = %q, want space folder %q", got, normPath(repo))
 	}
 }
+
+func TestNotesMultiplePerBucketAndLegacyMigration(t *testing.T) {
+	tmp := setupTestEnv(t)
+	_ = tmp
+	saveProjects(ProjectsDoc{
+		Version:  1,
+		Projects: []Project{{ID: "proj_x", Name: "X", Folders: []Folder{{Path: tmp, Label: "x"}}}},
+	}, false)
+	if err := os.MkdirAll(filepath.Dir(notesFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy shape: bucket -> plain string migrates to a single Main note.
+	legacy := map[string]string{"proj_x": "# hello\nlegacy body", "__global__": "global legacy"}
+	raw, _ := json.Marshal(legacy)
+	if err := os.WriteFile(notesFile(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notes := loadNotes()
+	b := notes["proj_x"]
+	if b == nil || len(b.Notes) != 1 || b.Notes[0].ID != "main" || b.Notes[0].Content != "# hello\nlegacy body" {
+		t.Fatalf("legacy migration wrong: %+v", b)
+	}
+	if notes["__global__"].activeContent() != "global legacy" {
+		t.Fatalf("global legacy = %q", notes["__global__"].activeContent())
+	}
+
+	agentMode = true
+	run := func(args ...string) (int, string) {
+		return captureStdout(t, func() int { return runNote(args) })
+	}
+	if code, out := run("add", "Ideas", "--project", "proj_x"); code != 0 {
+		t.Fatalf("note add failed (%d): %s", code, out)
+	}
+	if code, out := run("set", "--project", "proj_x", "--note", "Ideas", "# ideas body"); code != 0 {
+		t.Fatalf("note set --note failed (%d): %s", code, out)
+	}
+	if code, out := run("append", "--project", "proj_x", "--note", "New Page", "created by append"); code != 0 {
+		t.Fatalf("note append create failed (%d): %s", code, out)
+	}
+	if code, out := run("rename", "--project", "proj_x", "New Page", "Renamed Page"); code != 0 {
+		t.Fatalf("note rename failed (%d): %s", code, out)
+	}
+	if code, out := run("activate", "--project", "proj_x", "main"); code != 0 {
+		t.Fatalf("note activate failed (%d): %s", code, out)
+	}
+	if code, out := run("get", "--project", "proj_x"); code != 0 || !strings.Contains(out, "legacy body") {
+		t.Fatalf("note get active = (%d) %s", code, out)
+	}
+	if code, out := run("get", "--project", "proj_x", "--note", "Renamed Page"); code != 0 || !strings.Contains(out, "created by append") {
+		t.Fatalf("note get --note = (%d) %s", code, out)
+	}
+	if code, out := run("rm", "--project", "proj_x", "Ideas"); code != 0 {
+		t.Fatalf("note rm failed (%d): %s", code, out)
+	}
+	if code, _ := run("rm", "--project", "proj_x", "main"); code != 0 {
+		t.Fatalf("note rm main (2 notes left) should succeed")
+	}
+	if code, _ := run("rm", "--project", "proj_x", "Renamed Page"); code == 0 {
+		t.Fatalf("note rm of last remaining note should fail")
+	}
+	// Persisted file must be the v2 bucket shape.
+	reloaded := loadNotes()
+	if got := reloaded["proj_x"]; got == nil || len(got.Notes) != 1 || got.Notes[0].Title != "Renamed Page" {
+		t.Fatalf("persisted bucket wrong: %+v", got)
+	}
+	saved, _ := os.ReadFile(notesFile())
+	if !strings.Contains(string(saved), `"notes"`) || !strings.Contains(string(saved), `"active"`) {
+		t.Fatalf("notes.json not in v2 shape:\n%s", saved)
+	}
+}
