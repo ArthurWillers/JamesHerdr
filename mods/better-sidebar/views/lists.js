@@ -444,7 +444,9 @@ export class Lists {
       spaces: spList.map((s) => {
         const tabIds = new Set((s.tabs ?? []).map((t) => t.id));
         const live = paneList.find((p) => tabIds.has(p.tab) && p.cwd)?.cwd || s.folder || "";
-        return { id: s.id, name: s.name, folder: live, active: Boolean(s.active), machine: s.machine ?? null };
+        // state.json folder must be the canonical SPACE folder (the CLI's note/
+        // todo bucket), not a pane cwd that changes as the user cd's around.
+        return { id: s.id, name: s.name, folder: s.folder || live, active: Boolean(s.active), machine: s.machine ?? null };
       }),
       agents: agentList.map((a) => ({
         address: a.address ?? "",
@@ -468,10 +470,10 @@ export class Lists {
     const notesObj = shared("james-notes.data");
     const notesStr = notesObj && typeof notesObj === "object" && !Array.isArray(notesObj) ? JSON.stringify(notesObj, null, 2) : "";
     const needNotesWrite = Boolean(notesStr) && notesStr !== this.lastNotesShared;
-    if (needNotesWrite) {
-      this.lastNotesShared = notesStr;
-      this.lastNotesDisk = notesStr;
-    }
+    // NOTE: do not preset lastNotesShared/lastNotesDisk here. The spawn below
+    // re-reads notes.json first and only writes shared state to disk when no
+    // external (CLI) write landed since the last sync — presetting the disk
+    // marker before writing used to clobber concurrent CLI note writes.
 
     const routinesArr = shared("james-routines.data");
     const routinesStr = Array.isArray(routinesArr) ? JSON.stringify(routinesArr, null, 2) : "";
@@ -491,6 +493,28 @@ export class Lists {
 
     cx.spawn(async (spawnCx) => {
       try {
+        // Read notes.json BEFORE any write-back: a CLI write since the last
+        // sync wins over stale shared state and must never be overwritten.
+        let skipNotesWrite = false;
+        let changed = false;
+        try {
+          const notesRawEarly = await readTextFile(`${dir}/notes.json`);
+          if (
+            notesRawEarly &&
+            notesRawEarly.trim() !== this.lastNotesDisk.trim() &&
+            notesRawEarly.trim() !== notesStr.trim()
+          ) {
+            this.lastNotesDisk = notesRawEarly;
+            const parsed = JSON.parse(notesRawEarly);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              this.lastNotesShared = JSON.stringify(parsed, null, 2);
+              setShared("james-notes.data", parsed);
+              changed = true;
+              spawnCx.notify();
+            }
+            skipNotesWrite = true;
+          }
+        } catch {}
         if (needStateWrite) {
           await exec("sh", [
             "-c",
@@ -500,7 +524,7 @@ export class Lists {
             JSON.stringify(stateObj, null, 2),
           ]);
         }
-        if (needNotesWrite) {
+        if (needNotesWrite && !skipNotesWrite) {
           await exec("sh", [
             "-c",
             'mkdir -p "$1" && printf %s "$2" > "$1/notes.json"',
@@ -508,6 +532,8 @@ export class Lists {
             dir,
             notesStr,
           ]);
+          this.lastNotesShared = notesStr;
+          this.lastNotesDisk = notesStr;
         }
         if (needRoutinesWrite) {
           await exec("sh", [
@@ -540,7 +566,6 @@ export class Lists {
             dir,
           ]).catch(() => ({ code: 1, stdout: "" })),
         ]);
-        let changed = false;
         if (projRaw && projRaw !== this.lastProjectsRaw) {
           this.lastProjectsRaw = projRaw;
           try {

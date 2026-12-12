@@ -329,7 +329,8 @@ export default class NewMenu extends View {
           } else if (bin === "codex") {
             cmd = pathPrefix + '{ sed -n \'s/^model *= *"\\([^"]*\\)".*/\\1/p\' "$HOME/.codex/config.toml" 2>/dev/null; jq -r ".models[]?.slug // empty" "$HOME/.codex/models_cache.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
           } else if (bin === "opencode") {
-            cmd = pathPrefix + 'opencode models 2>/dev/null | head -n 40';
+            // opencode/* (incl. *-free) first — see james-settings discoverModels.
+            cmd = pathPrefix + 'opencode models 2>/dev/null | awk "/^opencode\\//{a[++n]=\\$0; next} {b[++m]=\\$0} END{for(i=1;i<=n;i++)print a[i]; for(i=1;i<=m;i++)print b[i]}" | head -n 200';
           }
           if (cmd) {
             const opts = this.machine ? { on: this.machine } : undefined;

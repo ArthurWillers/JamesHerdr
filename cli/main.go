@@ -1331,6 +1331,9 @@ func detectTodoBucket(general bool, space, projArg string) string {
 		return p.ID
 	}
 	if space != "" {
+		if f, ok := spaceFolderFor(space); ok {
+			return f
+		}
 		abs, err := filepath.Abs(expandHome(space))
 		if err == nil {
 			return abs
@@ -1880,6 +1883,19 @@ func detectAiMemory() map[string]any {
 	return info
 }
 
+// spaceFolderFor returns the canonical (space.folder) bucket for a space
+// reference (id or name), matching the UI's activeSpaceInfo scopeId.
+func spaceFolderFor(spaceArg string) (string, bool) {
+	st := loadState()
+	sid := resolveSpaceID(spaceArg)
+	for _, s := range st.Spaces {
+		if s.ID == sid && s.Folder != "" {
+			return normPath(s.Folder), true
+		}
+	}
+	return "", false
+}
+
 func resolveNoteBucket(general bool, spaceArg, projArg string) string {
 	if general {
 		return globalKey
@@ -1888,20 +1904,32 @@ func resolveNoteBucket(general bool, spaceArg, projArg string) string {
 		return p.ID
 	}
 	if spaceArg != "" {
+		if f, ok := spaceFolderFor(spaceArg); ok {
+			return f
+		}
 		st := loadState()
 		sid := resolveSpaceID(spaceArg)
 		for _, s := range st.Spaces {
 			if s.ID == sid {
-				if s.Folder != "" {
-					return normPath(s.Folder)
-				}
 				return s.ID
 			}
 		}
 		return normPath(spaceArg)
 	}
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {
-		return normPath(cwd)
+		nc := normPath(cwd)
+		// Inside the active space: use its canonical folder bucket, not the
+		// pane subdirectory, otherwise the note never shows in the UI.
+		st := loadState()
+		for _, s := range st.Spaces {
+			if s.Active && s.Folder != "" {
+				nf := normPath(s.Folder)
+				if nc == nf || strings.HasPrefix(nc, nf+"/") {
+					return nf
+				}
+			}
+		}
+		return nc
 	}
 	return globalKey
 }

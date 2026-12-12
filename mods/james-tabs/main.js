@@ -209,7 +209,8 @@ export default class Tabs extends View {
           } else if (prov === "codex") {
             cmd += '{ sed -n \'s/^model *= *"\\([^"]*\\)".*/\\1/p\' "$HOME/.codex/config.toml" 2>/dev/null; jq -r ".models[]?.slug // empty" "$HOME/.codex/models_cache.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
           } else if (prov === "opencode") {
-            cmd += 'if command -v opencode >/dev/null 2>&1; then opencode models 2>/dev/null | head -n 40; fi';
+            // opencode/* (incl. *-free) first — see james-settings discoverModels.
+            cmd += 'if command -v opencode >/dev/null 2>&1; then opencode models 2>/dev/null | awk "/^opencode\\//{a[++n]=\\$0; next} {b[++m]=\\$0} END{for(i=1;i<=n;i++)print a[i]; for(i=1;i<=m;i++)print b[i]}" | head -n 200; fi';
           } else if (prov === "claude") {
             cmd += '{ jq -r ".model // empty" "$HOME/.claude/settings.json" 2>/dev/null; printf "sonnet\\nhaiku\\nopus\\n"; } | awk "NF && !seen[\\$0]++"';
           } else {

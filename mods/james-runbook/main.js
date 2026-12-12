@@ -89,7 +89,9 @@ function activeSpaceInfo() {
       : (space?.machine ?? null);
   const tabIds = new Set((space?.tabs ?? []).map((t) => t.id));
   const livePaneCwd = panes().find((p) => tabIds.has(p.tab) && p.cwd)?.cwd;
-  const folder = pane?.cwd || f?.cwd || livePaneCwd || space?.folder || "";
+  // Canonical bucket folder is the SPACE folder (same as james-todos and the
+  // CLI's resolveNoteBucket, which runbook shares), not the pane cwd.
+  const folder = space?.folder || pane?.cwd || f?.cwd || livePaneCwd || "";
   const projects = shared("james.projects.v2")?.projects ?? [];
   const normFolder = folder ? normPath(folder, on) : "";
   const proj =

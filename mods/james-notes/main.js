@@ -71,7 +71,11 @@ function activeSpaceInfo() {
   const space = spaces().find((s) => s.active);
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
-  const folder = pane?.cwd || f?.cwd || space?.folder || "";
+  // Canonical bucket folder is the SPACE folder (same as james-todos and the
+  // CLI's resolveNoteBucket), not the focused pane's cwd: a pane cd'ed into a
+  // subdirectory (or ~) must not move the note bucket away from space.folder,
+  // or `jh note set --space <id>` notes land in a bucket the UI never reads.
+  const folder = space?.folder || pane?.cwd || f?.cwd || "";
   const proj = findProject(space, folder);
   const scopeId = proj?.id || folder || space?.id || GLOBAL_KEY;
   const label = proj?.name || space?.name || folder.split(/[\\/]/).pop() || "Space";
@@ -144,6 +148,7 @@ export default class JamesNotes extends View {
     const initialBucket = this.currentBucket();
     const initialText = this.getData()[initialBucket] ?? "";
     this.loadedBucket = initialBucket;
+    this.syncedBucketText = initialText;
 
     this.editor = EditorState.new({
       language: "md",
@@ -183,6 +188,7 @@ export default class JamesNotes extends View {
         if (this.saveSeq !== seq) return;
         const all = { ...this.getData(), [bucket]: val };
         setShared(STORE_KEY, all);
+        if (this.loadedBucket === bucket) this.syncedBucketText = val;
         this.saveStatus = "saved";
         timerCx.notify();
         timerCx.timer.after(1800, (tCx) => {
@@ -201,23 +207,45 @@ export default class JamesNotes extends View {
   }
 
   migrateLegacyIfNeeded(info) {
-    if (!info?.proj) return;
+    if (!info) return;
+    // Canonical target: project id, else the space folder bucket (the same
+    // bucket the CLI writes to for a non-project --space).
+    const target =
+      info.proj?.id ||
+      (info.space?.folder ? info.space.folder.replace(/\/+$/, "") : null);
+    if (!target) return;
     const data = this.getData();
-    const pid = info.proj.id;
-    const legacyKeys = new Set([
-      ...(info.proj.spaceIds ?? []),
-      ...(info.proj.folders ?? []).map((f) => f.path).filter(Boolean),
-      info.space?.id,
+    const legacyKeys = new Set(
+      [
+        ...(info.proj?.spaceIds ?? []),
+        ...(info.proj?.folders ?? []).map((f) => f.path).filter(Boolean),
+        info.space?.id,
+        info.folder,
+      ].filter((k) => k && k !== target && k !== GLOBAL_KEY)
+    );
+    // Older builds bucketed by focused-pane cwd, leaving notes under
+    // subdirectory paths of the project/space folder. Fold any such
+    // path-keyed bucket into the canonical target.
+    const roots = [
+      ...(info.proj?.folders ?? []).map((f) => f.path),
+      info.space?.folder,
       info.folder,
-    ].filter((k) => k && k !== pid && k !== GLOBAL_KEY));
+    ]
+      .filter(Boolean)
+      .map((p) => String(p).replace(/\/+$/, ""));
+    for (const k of Object.keys(data)) {
+      if (k === target || k === GLOBAL_KEY) continue;
+      const nk = String(k).replace(/\/+$/, "");
+      if (roots.some((r) => nk === r || nk.startsWith(`${r}/`))) legacyKeys.add(k);
+    }
     let next = null;
     for (const k of legacyKeys) {
       if (!(k in data)) continue;
       const val = (data[k] ?? "").trim();
       if (!next) next = { ...data };
       if (val) {
-        const cur = (next[pid] ?? "").trim();
-        next[pid] = cur ? `${cur}\n\n${val}` : data[k];
+        const cur = (next[target] ?? "").trim();
+        next[target] = cur ? `${cur}\n\n${val}` : data[k];
       }
       delete next[k];
     }
@@ -231,13 +259,21 @@ export default class JamesNotes extends View {
   switchBucket(nextBucket) {
     if (this.loadedBucket === nextBucket) return;
     if (this.loadedBucket) {
-      const curVal = this.editor.value();
-      const all = { ...this.getData(), [this.loadedBucket]: curVal };
-      setShared(STORE_KEY, all);
+      const curVal = this.editor.value() ?? "";
+      const dataNow = this.getData();
+      const sharedVal = dataNow[this.loadedBucket] ?? "";
+      const synced = this.syncedBucketText ?? null;
+      // Don't clobber a newer external (CLI) value with a clean-but-stale
+      // editor: only save when there are unsaved local edits, or shared
+      // still holds exactly what this editor was synced with.
+      if (synced === null || curVal !== synced || sharedVal === synced) {
+        setShared(STORE_KEY, { ...dataNow, [this.loadedBucket]: curVal });
+      }
     }
     this.activeBlockIdx = null;
     this.loadedBucket = nextBucket;
     const nextText = this.getData()[nextBucket] ?? "";
+    this.syncedBucketText = nextText;
     this.suppressChange = true;
     this.editor.set_value(nextText);
     this.suppressChange = false;
@@ -251,6 +287,7 @@ export default class JamesNotes extends View {
     this.suppressChange = false;
     const seq = ++this.saveSeq;
     setShared(STORE_KEY, { ...this.getData(), [bucket]: nextText });
+    this.syncedBucketText = nextText;
     this.saveStatus = "saved";
     cx.notify();
     cx.timer.after(1800, (tCx) => {
@@ -436,6 +473,20 @@ export default class JamesNotes extends View {
     const wantBucket = this.currentBucket();
     if (wantBucket !== this.loadedBucket) {
       this.switchBucket(wantBucket);
+    }
+
+    // External changes (e.g. `jh note set` via CLI, synced into shared by
+    // better-sidebar) must reach the editor. Reload only when the editor is
+    // clean (no unsaved local edits), so typing is never clobbered.
+    const syncedText = this.syncedBucketText ?? "";
+    const externalText = this.getData()[this.loadedBucket] ?? "";
+    const editorNow = this.editor.value() ?? "";
+    if (externalText !== syncedText && externalText !== editorNow && editorNow === syncedText) {
+      this.suppressChange = true;
+      this.editor.set_value(externalText);
+      this.suppressChange = false;
+      this.syncedBucketText = externalText;
+      this.activeBlockIdx = null;
     }
 
     const val = this.editor.value() ?? "";

@@ -474,3 +474,38 @@ By Command (unfiltered)
 		t.Fatalf("unexpected parsed topCommands: %+v", parsed.TopCommands)
 	}
 }
+
+// A non-project space must resolve to the canonical space.folder bucket —
+// the same bucket the UI (james-notes/james-todos activeSpaceInfo) uses.
+// Previously a cwd inside a subdirectory (or a --space ID in the todo
+// bucket) produced orphan folder buckets that never showed in the UI.
+func TestNoteBucketNonProjectSpace(t *testing.T) {
+	tmp := setupTestEnv(t)
+	repo := filepath.Join(tmp, "repo")
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := StateDoc{Spaces: []SpaceInfo{{ID: "sp-orphan", Name: "Orphan", Folder: repo, Active: true}}}
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(stateFile(), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolveNoteBucket(false, "sp-orphan", ""); got != normPath(repo) {
+		t.Fatalf("--space bucket = %q, want space folder %q", got, normPath(repo))
+	}
+	if got := detectTodoBucket(false, "sp-orphan", ""); got != normPath(repo) {
+		t.Fatalf("todo --space bucket = %q, want space folder %q", got, normPath(repo))
+	}
+
+	// No flags, agent running in a subdirectory of the active space.
+	oldWd, _ := os.Getwd()
+	if err := os.Chdir(sub); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(oldWd) }()
+	if got := resolveNoteBucket(false, "", ""); got != normPath(repo) {
+		t.Fatalf("cwd-subdir bucket = %q, want space folder %q", got, normPath(repo))
+	}
+}
