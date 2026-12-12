@@ -364,6 +364,7 @@ export class Conversations {
         run("space.new", {
           folder: targetDir,
           name: folderLabel([targetDir]) || "Chat",
+          machine: "",
           tab: tabName,
           argv: spec.argv,
         });

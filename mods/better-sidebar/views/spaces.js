@@ -37,6 +37,33 @@ const spaceSortOf = () => SPACE_SORTS.find((s) => s.id === shared("spaces.sort")
 const USUAL_BRANCHES = new Set(["main", "master"]);
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
 
+// Project membership for display: explicit spaceIds first, then the same
+// folder-prefix rule notes/todos use (space folder inside a project folder,
+// same machine). Rendering by folder too means a space created in a project
+// folder is drawn inside the project from its first frame — never as a
+// standalone space that later "moves in" once the attach poll runs.
+function spaceProjectId(s, projects) {
+  const byId = projects.find((p) => (p.spaceIds ?? []).includes(s.id));
+  if (byId) return byId.id;
+  if (!s.folder) return null;
+  const strip = (p) => String(p).replace(/\/+$/, "");
+  const expand = (raw) => {
+    if (!raw) return "";
+    if (raw === "~") return home();
+    if (raw.startsWith("~/")) return `${home()}/${raw.slice(2)}`;
+    return raw;
+  };
+  const sf = strip(s.folder);
+  const byFolder = projects.find((p) => {
+    if ((p.machine ?? null) !== (s.machine ?? null)) return false;
+    return (p.folders ?? []).some((f) => {
+      const fp = strip(expand(f.path || ""));
+      return fp && (sf === fp || sf.startsWith(`${fp}/`));
+    });
+  });
+  return byFolder?.id ?? null;
+}
+
 // Watches and terminal events handle most changes. Poll visible repositories
 // occasionally to catch edits and commits made outside Herdr.
 const GIT_FALLBACK_MS = 15000;
@@ -569,12 +596,11 @@ export class Spaces {
   }
 
   renderMachineProjects(m, rows, draw, t) {
-    const projects = (shared("james.projects.v2")?.projects ?? []).filter(
-      (p) => (p.machine ?? null) === m,
-    );
+    const allProjects = shared("james.projects.v2")?.projects ?? [];
+    const projects = allProjects.filter((p) => (p.machine ?? null) === m);
     return projects.map((p) => {
       const isFolded = Boolean(p.collapsed);
-      const memberRows = rows.filter((r) => (p.spaceIds ?? []).includes(r.w.id));
+      const memberRows = rows.filter((r) => spaceProjectId(r.w, allProjects) === p.id);
       return v_flex()
         .id(`sidebar-project-${p.id}`)
         .flex_none()
@@ -682,6 +708,11 @@ export class Spaces {
     if (!collapsed) {
       for (const p of allProjects) {
         for (const sid of p.spaceIds ?? []) assignedIds.add(sid);
+      }
+      // Folder-matched spaces render inside their project (see
+      // spaceProjectId), so they must not also show as standalone rows.
+      for (const r of rows) {
+        if (spaceProjectId(r.w, allProjects)) assignedIds.add(r.w.id);
       }
     }
 
@@ -1363,7 +1394,7 @@ export class Spaces {
       muted: true,
       onClick: () => {
         run("layout.select", { stack: "center-stage", child: "work" });
-        run("space.new", { folder: home() });
+        run("space.new", { folder: home(), machine: "" });
       },
     });
   }

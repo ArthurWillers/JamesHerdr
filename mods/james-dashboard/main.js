@@ -362,6 +362,7 @@ export default class JamesDashboard extends View {
         run("space.new", {
           folder: targetDir,
           name: wsName,
+          machine: "",
           tab: tabName,
           argv: spec.argv,
         });
@@ -450,7 +451,11 @@ export default class JamesDashboard extends View {
     if (firstSpaceId) {
       run("space.select", { id: firstSpaceId });
     } else if (proj.folders?.[0]?.path) {
-      run("space.new", { folder: proj.folders[0].path, name: proj.name });
+      const raw = proj.folders[0].path;
+      const folder =
+        raw === "~" ? home() : raw.startsWith("~/") ? `${home()}/${raw.slice(2)}` : raw;
+      // Explicit machine ("" = local): never inherit a remote focused space.
+      run("space.new", { folder, name: proj.name, machine: proj.machine ?? "" });
     }
   }
 
@@ -461,15 +466,33 @@ export default class JamesDashboard extends View {
       return;
     }
     const firstSpaceId = (proj.spaceIds ?? []).find((sid) => allSpaces.some((s) => s.id === sid));
-    const folder = proj.folders?.[0]?.path;
+    const rawFolder = proj.folders?.[0]?.path || "";
+    const folder =
+      rawFolder === "~"
+        ? home()
+        : rawFolder.startsWith("~/")
+          ? `${home()}/${rawFolder.slice(2)}`
+          : rawFolder;
     run("layout.select", { stack: "center-stage", child: "work" });
-    if (firstSpaceId) run("space.select", { id: firstSpaceId });
-    run("tab.new", {
-      name: def.name || "Agent",
-      ...(firstSpaceId ? { space: firstSpaceId } : {}),
-      ...(folder ? { folder } : {}),
-      argv: def.run,
-    });
+    if (firstSpaceId) {
+      run("space.select", { id: firstSpaceId });
+      run("tab.new", {
+        name: def.name || "Agent",
+        space: firstSpaceId,
+        argv: def.run,
+      });
+    } else {
+      // No open project space: open one directly in the project (correct
+      // machine, explicit) instead of a tab in whatever space is focused.
+      // better-sidebar's folder sweep attaches it to the project.
+      run("space.new", {
+        name: proj.name,
+        folder: folder || home(),
+        machine: proj.machine ?? "",
+        tab: def.name || "Agent",
+        argv: def.run,
+      });
+    }
   }
 
   runRoutineNow(routine, cx) {
@@ -724,7 +747,7 @@ export default class JamesDashboard extends View {
                       .on_mouse_down("left", (_ev, cx) => {
                         cx.stop_propagation();
                         run("layout.select", { stack: "center-stage", child: "work" });
-                        run("space.new", { folder: home() });
+                        run("space.new", { folder: home(), machine: "" });
                       })
                       .child(svg(ICON.plus).size(13).text_color(t.accent))
                       .child(div().child(tr("dash.new_space")))

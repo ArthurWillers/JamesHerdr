@@ -72,13 +72,18 @@ export default class NewMenu extends View {
     const p = props() ?? _props ?? {};
     this.projectId = p.projectId || null;
     this.targetSpaceId = p.spaceId || null;
+    // Central mode (opened from the cockpit dock sparkles button only): pick
+    // a harness + model, then launch in the local Central space. The normal
+    // space "+" menu no longer carries a Central entry.
+    this.central = !!p.central;
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = this.projectId ? projects.find((x) => x.id === this.projectId) : null;
     const targetSpace = this.targetSpaceId
       ? spaces().find((s) => s.id === this.targetSpaceId)
       : spaces().find((s) => s.active);
     this.selectedFolder = proj?.folders?.[0]?.path || "";
-    const machine = proj ? (proj.machine ?? undefined) : targetSpace?.machine;
+    // Central is always local, regardless of the focused/active space.
+    const machine = this.central ? undefined : proj ? (proj.machine ?? undefined) : targetSpace?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.useAutoPrompt = shared("james.autoPrompt") !== false;
@@ -93,7 +98,7 @@ export default class NewMenu extends View {
     this.machine = machine;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    if (!checking() && !machine) {
+    if (!checking() && !machine && !this.central) {
       const targetProj = proj || (targetSpace?.id ? projects.find((x) => (x.spaceIds ?? []).includes(targetSpace.id)) : null);
       const listArgs = ["--agent", "harness", "conversations", "list", "--limit", "1"];
       if (targetProj?.id) listArgs.push("--project", targetProj.id);
@@ -258,15 +263,9 @@ export default class NewMenu extends View {
       const existing = spaces().find(
         (s) => s.name === "Central" || (s.folder ?? "").replace(/\/+$/, "") === centralDir,
       );
-      const existingTab = (existing?.tabs ?? []).find(
-        (t) => t.name === "Central Agent" && !t.settled,
-      );
-      if (existing && existingTab) {
-        run("layout.select", { stack: "center-stage", child: "work" });
-        run("space.select", { id: existing.id });
-        run("tab.select", { id: existingTab.id });
-        return;
-      }
+      // Explicit pick from the central chooser: always open a NEW tab with
+      // the chosen harness/model (focusing a running central is offered as
+      // its own row in central mode and via `jh launch --central`).
       const wrappedArgv = [
         "sh",
         "-c",
@@ -277,6 +276,9 @@ export default class NewMenu extends View {
       ];
       run("layout.select", { stack: "center-stage", child: "work" });
       if (existing) run("space.select", { id: existing.id });
+      // No Central space yet: create it explicitly on THIS machine first —
+      // a bare tab.new would start a space inheriting the focused machine.
+      if (!existing) run("space.new", { folder: centralDir, name: "Central", machine: "" });
       run("tab.new", {
         name: "Central Agent",
         ...(existing ? { space: existing.id } : {}),
@@ -752,7 +754,18 @@ export default class NewMenu extends View {
 
     const resumeH = this.lastConv && this.lastResumeSpec?.argv?.length ? 32 : 0;
     const extraH = (defaultAgent ? 78 : 0) + 28 + resumeH;
-    return v_flex().min_h(0).w_full().h(Math.min(600, 178 + extraH + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    // Central mode (dock sparkles button): every pick launches the Central
+    // Agent in the local Central space with the chosen harness + model.
+    const central = !!this.central;
+    const centralDir = `${home()}/.local/share/james-herdr`;
+    const centralSpace = central
+      ? spaces().find((s) => s.name === "Central" || (s.folder ?? "").replace(/\/+$/, "") === centralDir)
+      : null;
+    const centralOpenTab =
+      centralSpace?.tabs?.find((tb) => tb.name === "Central Agent" && !tb.settled) ?? null;
+    const launchTarget = (agent) => this.launchAgent(agent, central ? null : space, central);
+    const centralH = central ? 62 + (centralOpenTab ? 31 : 0) : 0;
+    return v_flex().min_h(0).w_full().h(Math.min(600, 178 + centralH + extraH + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -760,9 +773,36 @@ export default class NewMenu extends View {
         const agent = /^[1-9]$/.test(e.key) ? ordered[Number(e.key) - 1] : null;
         if (!agent) return;
         closeOverlay(props().overlay);
-        this.launchAgent(agent, space, false);
+        launchTarget(agent);
       })
-      .when(Boolean(this.lastConv && this.lastResumeSpec?.argv?.length), (el) =>
+      .when(Boolean(central), (el) =>
+        el.child(
+          h_flex()
+            .px(9)
+            .pt(4)
+            .pb(6)
+            .items_center()
+            .gap(8)
+            .child(svg("mods/source-control/icons/sparkles.svg").size(14).flex_none().text_color(t.accent))
+            .child(div().font_semibold().text_size(12.8).child("Central Agent (Workspace)"))
+            .child(div().text_size(11).text_color(t.dim).child("pick a harness & model"))
+        )
+      )
+      .when(Boolean(central && centralOpenTab), (el) =>
+        el.child(this.row(
+          "central-open",
+          svg("mods/source-control/icons/sparkles.svg").size(14).flex_none().text_color(t.accent),
+          "Open running Central Agent",
+          () => {
+            run("layout.select", { stack: "center-stage", child: "work" });
+            run("space.select", { id: centralSpace.id });
+            run("tab.select", { id: centralOpenTab.id });
+          },
+          "",
+          true,
+        ))
+      )
+      .when(Boolean(!central && this.lastConv && this.lastResumeSpec?.argv?.length), (el) =>
         el.child(this.resumeLastRow(space, null)),
       )
       .when(Boolean(defaultAgent), el => el
@@ -770,20 +810,20 @@ export default class NewMenu extends View {
           `default-${defaultAgent.key}`,
           defaultAgent.tint ? svg(defaultAgent.icon).size(14).flex_none().text_color(t.accent) : image(defaultAgent.icon).w(14).h(14).flex_none(),
           tr("menu.default_suffix", { name: defaultAgent.name }),
-          () => this.launchAgent(defaultAgent, space, false),
+          () => launchTarget(defaultAgent),
           shortcut("james-tabs.default_agent") || "1",
           true,
           this.modelBadge(defaultAgent)
         ))
         .child(div().h(1).mx(4).my(4).bg(t.border))
       )
-      .child(this.row("terminal", svg("icons/shell.svg").size(14), tr("menu.terminal"), () => {
+      .when(Boolean(!central), (el) => el.child(this.row("terminal", svg("icons/shell.svg").size(14), tr("menu.terminal"), () => {
         if (space?.id) {
           run("layout.select", { stack: "center-stage", child: "work" });
           run("space.select", { id: space.id });
         }
         run("tab.new", { space: space?.id });
-      }, shortcut("tab.new")))
+      }, shortcut("tab.new"))))
       .when(choices.length > 0 || this.failed || this.agents.length === 0, el => el
         .child(
           h_flex()
@@ -810,7 +850,7 @@ export default class NewMenu extends View {
                     .tooltip("Copy initial prompt for an existing session")
                     .on_mouse_down("left", (_ev, cx) => {
                       cx.stop_propagation();
-                      const text = this.buildAgentTask(space, false, true);
+                      const text = this.buildAgentTask(central ? null : space, central, true);
                       if (text) cx.write_to_clipboard(text);
                       closeOverlay(props().overlay);
                     })
@@ -875,23 +915,13 @@ export default class NewMenu extends View {
           .children(choices.map((a, i) => {
             const num = defaultAgent ? i + 2 : i + 1;
             return this.row(a.key, a.tint ? svg(a.icon).size(14).flex_none().text_color(t.foreground) : image(a.icon).w(14).h(14).flex_none(), a.name,
-              () => this.launchAgent(a, space, false), a.installed ? (num <= 9 ? String(num) : "") : tr("menu.not_installed"), a.installed, this.modelBadge(a));
+              () => launchTarget(a), a.installed ? (num <= 9 ? String(num) : "") : tr("menu.not_installed"), a.installed, this.modelBadge(a));
           }))
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? tr("menu.check_failed") : tr("menu.checking_agents"))))))
-      .child(div().h(1).mx(4).my(5).bg(t.border))
-      .when(Boolean(defaultAgent), el => el
-        .child(this.row(
-          "central-agent",
-          svg("mods/source-control/icons/sparkles.svg").size(14).flex_none().text_color(t.accent),
-          "Central Agent (Workspace)",
-          () => this.launchAgent(defaultAgent, null, true),
-          "",
-          true,
-          this.modelBadge(defaultAgent, "central")
-        ))
-      )
-      .child(this.row("space", div().w(14).child("+"), tr("menu.new_space"), () => run("space.new", { folder: home() }), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.new_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
-      .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.open_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
+      .when(Boolean(!central), (el) => el
+        .child(div().h(1).mx(4).my(5).bg(t.border))
+        .child(this.row("space", div().w(14).child("+"), tr("menu.new_space"), () => run("space.new", { folder: home(), machine: "" }), shortcut("space.new")))
+        .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.new_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
+        .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.open_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space))));
   }
 }

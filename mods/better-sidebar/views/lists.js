@@ -306,7 +306,10 @@ export class Lists {
     const spaceArgs = {
       ...(folder ? { folder } : {}),
       name: req.spaceName || proj.name,
-      ...(proj.machine ? { machine: proj.machine } : {}),
+      // Always explicit: without `machine`, space.new inherits the FOCUSED
+      // space's machine (keys/clicks default) — a remote focused space made
+      // local-project spaces land on the wrong machine and fail. "" = local.
+      machine: proj.machine ?? "",
     };
     if (req.mode === "agent" && req.argv?.length) {
       const prompt = req.useAutoPrompt ? this.buildProjectPrompt(proj) : "";
@@ -316,7 +319,10 @@ export class Lists {
       if (launch.task) spaceArgs.task = launch.task;
     }
     run("space.new", spaceArgs);
-    cx.timer.after(450, (timerCx) => this.pollCliBridge(timerCx));
+    // Attach fast (120ms, then 600ms) so the space lands in the project
+    // almost immediately instead of lingering standalone until the 2s poll.
+    cx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
+    cx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
   }
 
   launchCentralAgent(customPrompt = "", cx = null) {
@@ -388,7 +394,7 @@ export class Lists {
       return;
     }
     run("layout.select", { stack: "center-stage", child: "work" });
-    run("space.new", { folder: centralDir, name: "Central" });
+    run("space.new", { folder: centralDir, name: "Central", machine: "" });
     if (cx) {
       cx.timer.after(450, () => {
         const created = spaces().find(
@@ -402,6 +408,14 @@ export class Lists {
   }
 
   pollCliBridge(cx) {
+    // Re-entrancy guard: the 120ms attach polls can overlap a still-running
+    // poll spawn; two concurrent spawns racing write-backs can clobber
+    // external (CLI) writes. Defer instead of running concurrently.
+    if (this.pollInFlight && Date.now() - (this.pollStartedAt || 0) < 10000) {
+      cx.timer.after(250, (timerCx) => this.pollCliBridge(timerCx));
+      return;
+    }
+    this.pollInFlight = false;
     const launchReq = shared("james.projectLaunchReq");
     if (launchReq && launchReq.at !== this.lastProjectLaunchAt) {
       this.handleProjectLaunchReq(launchReq, cx);
@@ -433,6 +447,56 @@ export class Lists {
             await exec("sh", ["-c", 'mkdir -p "$1" && printf %s "$2" > "$1/projects.json"', "att", dir, payload]);
           } catch {}
         });
+      }
+    }
+    // Folder sweep: a space created directly in a project folder (dashboard,
+    // new-menu, CLI without --project) belongs to that project — the same
+    // folder-prefix membership notes/todos/runbook already use. Attach any
+    // still-standalone space whose folder is inside a project's folder (and
+    // whose machine matches the project's), so it opens inside the project
+    // instead of lingering under standalone spaces.
+    {
+      const doc0 = shared("james.projects.v2");
+      if (doc0?.projects?.length) {
+        const assigned = new Set(doc0.projects.flatMap((p) => p.spaceIds ?? []));
+        const expandFolder = (raw) => {
+          if (!raw) return "";
+          if (raw === "~") return home();
+          if (raw.startsWith("~/")) return `${home()}/${raw.slice(2)}`;
+          return raw;
+        };
+        const strip = (p) => String(p).replace(/\/+$/, "");
+        let nextDoc = null;
+        for (const s of spList) {
+          if (assigned.has(s.id) || !s.folder) continue;
+          const sf = strip(s.folder);
+          const proj = doc0.projects.find((p) => {
+            if ((p.machine ?? null) !== (s.machine ?? null)) return false;
+            return (p.folders ?? []).some((f) => {
+              const fp = strip(expandFolder(f.path || ""));
+              return fp && (sf === fp || sf.startsWith(`${fp}/`));
+            });
+          });
+          if (!proj) continue;
+          if (!nextDoc) {
+            nextDoc = {
+              version: 2,
+              projects: doc0.projects.map((p) => ({ ...p, spaceIds: [...(p.spaceIds ?? [])] })),
+            };
+          }
+          const tp = nextDoc.projects.find((p) => p.id === proj.id);
+          if (tp && !tp.spaceIds.includes(s.id)) tp.spaceIds.push(s.id);
+          assigned.add(s.id);
+        }
+        if (nextDoc) {
+          setShared("james.projects.v2", nextDoc);
+          const payload = JSON.stringify(nextDoc, null, 2);
+          cx.spawn(async () => {
+            try {
+              await exec("sh", ["-c", 'mkdir -p "$1" && printf %s "$2" > "$1/projects.json"', "att", dir, payload]);
+            } catch {}
+          });
+        }
       }
     }
 
@@ -491,6 +555,8 @@ export class Lists {
       this.lastRunbookDisk = runbookStr;
     }
 
+    this.pollInFlight = true;
+    this.pollStartedAt = Date.now();
     cx.spawn(async (spawnCx) => {
       try {
         // Read notes.json BEFORE any write-back: a CLI write since the last
@@ -647,16 +713,31 @@ export class Lists {
             try {
               const cmd = JSON.parse(line);
               if (cmd.action === "space.new") {
+                const projForNew = cmd.projectId
+                  ? (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === cmd.projectId)
+                  : null;
                 if (cmd.projectId) {
                   this.pendingAttachProjId = cmd.projectId;
                   this.pendingSpaceIdsBefore = new Set(spaces().map((s) => s.id));
                 }
                 run("layout.select", { stack: "center-stage", child: "work" });
+                // Open directly in the selected project: folder/machine fall
+                // back to the project's, machine always explicit ("" = local)
+                // so a remote focused space can't hijack the new space.
+                const rawFolder = cmd.folder || projForNew?.folders?.[0]?.path || "";
+                const newFolder =
+                  rawFolder === "~"
+                    ? home()
+                    : rawFolder.startsWith("~/")
+                      ? `${home()}/${rawFolder.slice(2)}`
+                      : rawFolder || home();
                 run("space.new", {
-                  ...(cmd.folder ? { folder: cmd.folder } : { folder: home() }),
+                  folder: newFolder,
                   ...(cmd.name ? { name: cmd.name } : {}),
-                  ...(cmd.machine ? { machine: cmd.machine } : {}),
+                  machine: cmd.machine ?? projForNew?.machine ?? "",
                 });
+                spawnCx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
+                spawnCx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
               } else if (cmd.action === "space.select" && cmd.spaceId) {
                 run("layout.select", { stack: "center-stage", child: "work" });
                 run("space.select", { id: cmd.spaceId });
@@ -710,6 +791,9 @@ export class Lists {
                       targetSpaceId = openById?.id || openByFolder?.id || "";
                     }
                     if (!targetSpaceId && (cmd.createSpace || cmd.projectId)) {
+                      const projForLaunch = cmd.projectId
+                        ? (shared("james.projects.v2")?.projects ?? []).find((pr) => pr.id === cmd.projectId)
+                        : null;
                       if (cmd.projectId) {
                         this.pendingAttachProjId = cmd.projectId;
                         this.pendingSpaceIdsBefore = new Set(openSpaces.map((s) => s.id));
@@ -717,11 +801,15 @@ export class Lists {
                       run("space.new", {
                         ...(cmd.projectName ? { name: cmd.projectName } : {}),
                         folder: cmd.folder || home(),
-                        ...(cmd.machine ? { machine: cmd.machine } : {}),
+                        // Explicit machine: project-local launches must not
+                        // inherit a remote focused space's machine.
+                        machine: cmd.machine ?? projForLaunch?.machine ?? "",
                         tab: cmd.cli || def?.name || "Agent",
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
                       });
+                      spawnCx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
+                      spawnCx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
                     } else {
                       run("tab.new", {
                         name: cmd.cli || def?.name || "Agent",
@@ -794,6 +882,7 @@ export class Lists {
         }
         if (changed) spawnCx.notify();
       } catch {}
+      this.pollInFlight = false;
     });
   }
 
@@ -1019,11 +1108,20 @@ export class Lists {
               .items_center()
               .justify_center()
               .cursor_pointer()
-              .tooltip("Central Agent (Workspace)")
+              .tooltip("Central Agent (Workspace) — pick harness & model")
               .hover((e) => e.bg(t.hover))
               .on_mouse_down("left", (_ev, cx) => {
                 cx.stop_propagation();
-                this.launchCentralAgent("", cx);
+                // Central lives ONLY here (not in the space "+" menu): open
+                // the chooser to pick harness + model for the local Central
+                // space. `jh launch --central` still launches/focuses directly.
+                openOverlay({
+                  mod: "james-new-menu",
+                  kind: "popup",
+                  width: 270,
+                  height: 540,
+                  props: { central: true },
+                });
               })
               .child(svg("mods/source-control/icons/sparkles.svg").size(14).text_color(t.accent)),
           ),
