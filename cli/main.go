@@ -37,6 +37,12 @@ type Project struct {
 	Collapsed        bool     `json:"collapsed"`
 }
 
+// currentProjectsVersion is the schema version this build writes for new or
+// older docs. Newer docs are loaded (and preserved) rather than discarded:
+// unknown fields are ignored by encoding/json, but the project list and the
+// version number must survive a round-trip through an older binary.
+const currentProjectsVersion = 2
+
 type ProjectsDoc struct {
 	Version  int       `json:"version"`
 	Projects []Project `json:"projects"`
@@ -212,11 +218,16 @@ func loadProjects() ProjectsDoc {
 	ensureDirs()
 	raw, err := os.ReadFile(projectsFile())
 	if err != nil {
-		return ProjectsDoc{Version: 2, Projects: []Project{}}
+		return ProjectsDoc{Version: currentProjectsVersion, Projects: []Project{}}
 	}
 	var doc ProjectsDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != 2 {
-		return ProjectsDoc{Version: 2, Projects: []Project{}}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version < 0 {
+		return ProjectsDoc{Version: currentProjectsVersion, Projects: []Project{}}
+	}
+	// Version 0 predates versioning; older versions migrate on save. Newer
+	// versions load as-is so their projects are never silently dropped.
+	if doc.Version == 0 {
+		doc.Version = currentProjectsVersion
 	}
 	if doc.Projects == nil {
 		doc.Projects = []Project{}
@@ -246,7 +257,11 @@ func buildProjectMD(p Project) string {
 
 func saveProjects(doc ProjectsDoc, notify bool) {
 	ensureDirs()
-	doc.Version = 2
+	// Promote older docs to the current version; never downgrade a newer
+	// doc's version number (that would mislabel its schema on disk).
+	if doc.Version < currentProjectsVersion {
+		doc.Version = currentProjectsVersion
+	}
 	b, _ := json.MarshalIndent(doc, "", "  ")
 	_ = writeAtomic(projectsFile(), append(b, '\n'))
 	for _, p := range doc.Projects {

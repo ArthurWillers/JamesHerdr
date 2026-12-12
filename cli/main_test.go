@@ -579,3 +579,54 @@ func TestNotesMultiplePerBucketAndLegacyMigration(t *testing.T) {
 		t.Fatalf("notes.json not in v2 shape:\n%s", saved)
 	}
 }
+
+// Regression (divergence D2): loadProjects used to discard the whole project
+// list whenever Version != 2, so bumping the schema version silently zeroed
+// every project. Older, current, missing (0) and newer versions must all
+// load with their projects intact; saving promotes old docs to the current
+// version and never downgrades a newer doc.
+func TestLoadProjectsPreservesProjectsAcrossVersions(t *testing.T) {
+	setupTestEnv(t)
+
+	writeDoc := func(t *testing.T, raw string) {
+		t.Helper()
+		if err := writeAtomic(projectsFile(), []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oneProject := `"projects":[{"id":"proj_keep","name":"KeepMe","instructions":"","folders":[],"spaceIds":[],"autoScanSubrepos":true,"collapsed":false}]`
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"v1", `{"version":1,` + oneProject + `}`},
+		{"v2", `{"version":2,` + oneProject + `}`},
+		{"v3-newer", `{"version":3,` + oneProject + `}`},
+		{"v0-missing", `{` + oneProject + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeDoc(t, tc.raw)
+			doc := loadProjects()
+			if len(doc.Projects) != 1 || doc.Projects[0].ID != "proj_keep" {
+				t.Fatalf("projects lost loading %s: %+v", tc.name, doc)
+			}
+		})
+	}
+
+	// Round-trip: v1 migrates up to the current version without losing the
+	// project; a newer (v3) doc keeps its version number on save.
+	writeDoc(t, `{"version":1,`+oneProject+`}`)
+	doc := loadProjects()
+	saveProjects(doc, false)
+	if got := loadProjects(); len(got.Projects) != 1 || got.Version != currentProjectsVersion {
+		t.Fatalf("v1 round-trip = %+v, want 1 project at version %d", got, currentProjectsVersion)
+	}
+
+	writeDoc(t, `{"version":3,`+oneProject+`}`)
+	doc = loadProjects()
+	saveProjects(doc, false)
+	if got := loadProjects(); len(got.Projects) != 1 || got.Projects[0].ID != "proj_keep" || got.Version != 3 {
+		t.Fatalf("v3 round-trip = %+v, want proj_keep preserved at version 3", got)
+	}
+}
