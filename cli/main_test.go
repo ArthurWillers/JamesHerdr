@@ -630,3 +630,111 @@ func TestLoadProjectsPreservesProjectsAcrossVersions(t *testing.T) {
 		t.Fatalf("v3 round-trip = %+v, want proj_keep preserved at version 3", got)
 	}
 }
+
+func TestHelpAndUnknownFlagsHaveNoSideEffects(t *testing.T) {
+	setupTestEnv(t)
+
+	// 1. Human mode: --help / -h returns 0, prints Usage, and persists nothing.
+	helpCases := []struct {
+		name string
+		fn   func() int
+	}{
+		{"project --help", func() int { return runProject([]string{"--help"}) }},
+		{"project create --help", func() int { return runProject([]string{"create", "--help"}) }},
+		{"project create -h", func() int { return runProject([]string{"create", "-h"}) }},
+		{"todo add --help", func() int { return runTodo([]string{"add", "--help"}) }},
+		{"todo add -h", func() int { return runTodo([]string{"add", "-h"}) }},
+		{"note set --help", func() int { return runNote([]string{"set", "--help"}) }},
+		{"runbook add --help", func() int { return runRunbook([]string{"add", "--help"}) }},
+		{"agent launch --help", func() int { return runAgent([]string{"launch", "--help"}) }},
+		{"space new --help", func() int { return runSpace([]string{"new", "--help"}) }},
+		{"routine add --help", func() int { return runRoutine([]string{"add", "--help"}) }},
+		{"config --help", func() int { return runConfig([]string{"--help"}) }},
+	}
+	for _, tc := range helpCases {
+		t.Run(tc.name, func(t *testing.T) {
+			agentMode = false
+			code, out := captureStdout(t, tc.fn)
+			if code != 0 {
+				t.Fatalf("expected exit 0, got %d (out=%q)", code, out)
+			}
+			if !strings.Contains(out, "Usage:") {
+				t.Fatalf("expected Usage text, got %q", out)
+			}
+		})
+	}
+
+	if got := loadProjects(); len(got.Projects) != 0 {
+		t.Fatalf("projects should be empty after --help, got %+v", got.Projects)
+	}
+	if got := loadTodos(); len(got) != 0 {
+		t.Fatalf("todos should be empty after --help, got %+v", got)
+	}
+	if got := loadNotes(); len(got) != 0 {
+		t.Fatalf("notes should be empty after --help, got %+v", got)
+	}
+	if got := loadRunbooks(); len(got) != 0 {
+		t.Fatalf("runbooks should be empty after --help, got %+v", got)
+	}
+	if got := loadRoutines(); len(got) != 0 {
+		t.Fatalf("routines should be empty after --help, got %+v", got)
+	}
+	if _, err := os.Stat(cmdQueueFile()); err == nil {
+		t.Fatalf("cmd queue file should not be created after --help")
+	}
+
+	// 2. Agent mode: unknown flags return structured JSON usage error and persist nothing.
+	unknownCases := []struct {
+		name string
+		fn   func() int
+	}{
+		{"project create --bogus", func() int { return runProject([]string{"create", "--bogus"}) }},
+		{"todo add --bogus", func() int { return runTodo([]string{"add", "--bogus"}) }},
+		{"note add --bogus", func() int { return runNote([]string{"add", "--bogus"}) }},
+		{"runbook add --bogus", func() int { return runRunbook([]string{"add", "--bogus"}) }},
+		{"agent launch --bogus", func() int { return runAgent([]string{"launch", "--bogus"}) }},
+		{"space new --bogus", func() int { return runSpace([]string{"new", "--bogus"}) }},
+		{"routine add --bogus", func() int { return runRoutine([]string{"add", "--bogus"}) }},
+	}
+	for _, tc := range unknownCases {
+		t.Run("agent/"+tc.name, func(t *testing.T) {
+			agentMode = true
+			code, out := captureStdout(t, tc.fn)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit, got 0 (out=%q)", out)
+			}
+			var resp struct {
+				OK    bool `json:"ok"`
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(out), &resp); err != nil {
+				t.Fatalf("expected valid JSON error, got %q: %v", out, err)
+			}
+			if resp.OK || resp.Error.Code != "usage" {
+				t.Fatalf("expected usage error, got %+v", resp)
+			}
+		})
+	}
+
+	if got := loadProjects(); len(got.Projects) != 0 {
+		t.Fatalf("projects should be empty after unknown flags, got %+v", got.Projects)
+	}
+	if got := loadTodos(); len(got) != 0 {
+		t.Fatalf("todos should be empty after unknown flags, got %+v", got)
+	}
+
+	// 3. Separator -- allows literal dash-prefixed names.
+	agentMode = true
+	code, out := captureStdout(t, func() int {
+		return runProject([]string{"create", "--", "--literal-name"})
+	})
+	if code != 0 {
+		t.Fatalf("expected project create after -- to succeed, got %d (%s)", code, out)
+	}
+	if got := loadProjects(); len(got.Projects) != 1 || got.Projects[0].Name != "--literal-name" {
+		t.Fatalf("expected literal project name after --, got %+v", got.Projects)
+	}
+}

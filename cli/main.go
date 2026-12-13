@@ -133,6 +133,34 @@ func outErr(code, msg string) int {
 	return 1
 }
 
+func isHelpFlag(a string) bool {
+	return a == "-h" || a == "--help"
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelpFlag(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFlagToken(a string) bool {
+	return len(a) > 1 && strings.HasPrefix(a, "-")
+}
+
+func outUsageHelp(usage string) int {
+	return outOK(map[string]any{"usage": usage}, usage)
+}
+
+func unknownFlagErr(cmd, flag string) int {
+	return outErr("usage", fmt.Sprintf("Unknown flag for %s: %s", cmd, flag))
+}
+
 type TodoItem struct {
 	ID       string `json:"id"`
 	Text     string `json:"text"`
@@ -522,14 +550,40 @@ func runGitScan(args []string) int {
 
 // ── Project Commands ────────────────────────────────────────────────────────
 
+const projectUsage = "Usage: james-herdr project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status|sync-agents>"
+
 func runProject(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("Usage: james-herdr project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|sync-agents>")
-		return 1
+		return outErr("usage", projectUsage)
 	}
-	doc := loadProjects()
+	if isHelpFlag(args[0]) {
+		return outUsageHelp(projectUsage)
+	}
 	sub := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		switch sub {
+		case "create":
+			return outUsageHelp(`Usage: james-herdr project create "<name>" [--folder PATH] [--role R] [--instructions TEXT] [--machine M]`)
+		case "rename":
+			return outUsageHelp("Usage: james-herdr project rename <project> <new-name>")
+		case "rm":
+			return outUsageHelp("Usage: james-herdr project rm <project>")
+		case "instructions":
+			return outUsageHelp("Usage: james-herdr project instructions <project> [text] [--file PATH]")
+		case "add-folder":
+			return outUsageHelp("Usage: james-herdr project add-folder <project> <path> [--label L] [--role R]")
+		case "rm-folder":
+			return outUsageHelp("Usage: james-herdr project rm-folder <project> <path-or-label>")
+		case "attach-space":
+			return outUsageHelp("Usage: james-herdr project attach-space <project> <space>")
+		case "detach-space":
+			return outUsageHelp("Usage: james-herdr project detach-space <space>")
+		default:
+			return outUsageHelp(projectUsage)
+		}
+	}
+	doc := loadProjects()
 
 	switch sub {
 	case "list", "ls":
@@ -560,8 +614,19 @@ func runProject(args []string) int {
 
 	case "create":
 		var name, folder, role, instr, machine string
+		afterDashDash := false
 		for i := 0; i < len(rest); i++ {
+			if afterDashDash {
+				if name == "" {
+					name = rest[i]
+				} else {
+					name += " " + rest[i]
+				}
+				continue
+			}
 			switch rest[i] {
+			case "--":
+				afterDashDash = true
 			case "--folder":
 				if i+1 < len(rest) {
 					i++
@@ -583,6 +648,9 @@ func runProject(args []string) int {
 					machine = strings.TrimSpace(rest[i])
 				}
 			default:
+				if isFlagToken(rest[i]) {
+					return unknownFlagErr("project create", rest[i])
+				}
 				if name == "" {
 					name = rest[i]
 				} else {
@@ -660,10 +728,22 @@ func runProject(args []string) int {
 
 	switch sub {
 	case "rename":
-		if len(rest) < 2 {
+		var parts []string
+		afterDashDash := false
+		for i := 1; i < len(rest); i++ {
+			if !afterDashDash && rest[i] == "--" {
+				afterDashDash = true
+				continue
+			}
+			if !afterDashDash && isFlagToken(rest[i]) {
+				return unknownFlagErr("project rename", rest[i])
+			}
+			parts = append(parts, rest[i])
+		}
+		if len(parts) < 1 {
 			return outErr("usage", "Usage: james-herdr project rename <project> <new-name>")
 		}
-		p.Name = strings.TrimSpace(strings.Join(rest[1:], " "))
+		p.Name = strings.TrimSpace(strings.Join(parts, " "))
 		saveProjects(doc, true)
 		return outOK(p, fmt.Sprintf("Renamed %s to %s", p.ID, p.Name))
 
@@ -676,10 +756,17 @@ func runProject(args []string) int {
 
 	case "instructions":
 		var text, file string
+		afterDashDash := false
 		for i := 1; i < len(rest); i++ {
-			if rest[i] == "--file" && i+1 < len(rest) {
+			if !afterDashDash && rest[i] == "--" {
+				afterDashDash = true
+				continue
+			}
+			if !afterDashDash && rest[i] == "--file" && i+1 < len(rest) {
 				i++
 				file = rest[i]
+			} else if !afterDashDash && isFlagToken(rest[i]) {
+				return unknownFlagErr("project instructions", rest[i])
 			} else {
 				if text != "" {
 					text += " "
@@ -711,6 +798,8 @@ func runProject(args []string) int {
 			} else if rest[i] == "--role" && i+1 < len(rest) {
 				i++
 				role = rest[i]
+			} else if isFlagToken(rest[i]) {
+				return unknownFlagErr("project add-folder", rest[i])
 			}
 		}
 		n := normPath(pathArg)
@@ -802,13 +891,29 @@ func runProject(args []string) int {
 
 // ── Space / Agent / Config Commands ─────────────────────────────────────────
 
+const spaceUsage = "Usage: james-herdr space <list|current|new|select|close|prune>"
+
 func runSpace(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("Usage: james-herdr space <list|current|new|select|close|prune>")
-		return 1
+		return outErr("usage", spaceUsage)
+	}
+	if isHelpFlag(args[0]) {
+		return outUsageHelp(spaceUsage)
 	}
 	sub := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		switch sub {
+		case "new":
+			return outUsageHelp("Usage: james-herdr space new [folder] [--name N] [--project P] [--machine M]")
+		case "select":
+			return outUsageHelp("Usage: james-herdr space select <space>")
+		case "close":
+			return outUsageHelp("Usage: james-herdr space close <id-or-name>")
+		default:
+			return outUsageHelp(spaceUsage)
+		}
+	}
 	switch sub {
 	case "list", "ls":
 		st := loadState()
@@ -893,6 +998,9 @@ func runSpace(args []string) int {
 					payload["machine"] = rest[i]
 				}
 			default:
+				if isFlagToken(rest[i]) {
+					return unknownFlagErr("space new", rest[i])
+				}
 				payload["folder"] = expandHome(rest[i])
 			}
 		}
@@ -1082,12 +1190,29 @@ func findOpenSpaceForProject(proj Project, st StateDoc) *SpaceInfo {
 	return fallback
 }
 
+const agentUsage = "Usage: james-herdr agent <list|launch|send|focus>"
+
 func runAgent(args []string) int {
 	if len(args) == 0 {
-		return outErr("usage", "Usage: james-herdr agent <list|launch|send|focus>")
+		return outErr("usage", agentUsage)
+	}
+	if isHelpFlag(args[0]) {
+		return outUsageHelp(agentUsage)
 	}
 	sub := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		switch sub {
+		case "launch":
+			return outUsageHelp("Usage: james-herdr agent launch [--central] [--space S] [--project P] [--cli C] [--model M] [--prompt TEXT] [--memory|--no-memory]")
+		case "send":
+			return outUsageHelp(`Usage: james-herdr agent send <address-or-space> "<message>"`)
+		case "focus":
+			return outUsageHelp("Usage: james-herdr agent focus <address-or-space>")
+		default:
+			return outUsageHelp(agentUsage)
+		}
+	}
 	switch sub {
 	case "list", "ls":
 		st := loadState()
@@ -1143,6 +1268,10 @@ func runAgent(args []string) int {
 				if i+1 < len(rest) {
 					i++
 					payload["prompt"] = rest[i]
+				}
+			default:
+				if isFlagToken(rest[i]) {
+					return unknownFlagErr("agent launch", rest[i])
 				}
 			}
 		}
@@ -1211,9 +1340,14 @@ func runAgent(args []string) int {
 	return outErr("unknown_command", fmt.Sprintf("Unknown agent command: %s", sub))
 }
 
+const configUsage = "Usage: james-herdr config <get [key] | set <key> <value>>"
+
 func runConfig(args []string) int {
 	if len(args) == 0 {
-		return outErr("usage", "Usage: james-herdr config <get [key] | set <key> <value>>")
+		return outErr("usage", configUsage)
+	}
+	if isHelpFlag(args[0]) || hasHelpFlag(args[1:]) {
+		return outUsageHelp(configUsage)
 	}
 	cfg := loadConfig()
 	switch args[0] {
@@ -1426,21 +1560,39 @@ func formatTodoItem(it TodoItem) string {
 	return line
 }
 
+const todoUsage = "Usage: jh todo <list|add|done|reopen|note|rm|order> [options]"
+
 func runTodo(args []string) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Println("Usage: jh todo <list|add|done|reopen|note|rm> [options]")
-		return 0
+	if len(args) == 0 || isHelpFlag(args[0]) {
+		return outUsageHelp(todoUsage)
 	}
 	cmd := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		switch cmd {
+		case "add":
+			return outUsageHelp(`Usage: jh todo add "<task>" [--prio high|medium|low] [--note "..."] [--general] [--project P] [--space S]`)
+		case "order", "move":
+			return outUsageHelp("Usage: jh todo order <id-or-text> <up|down|top|bottom|N>")
+		default:
+			return outUsageHelp(todoUsage)
+		}
+	}
 
 	var general, all, pending, doneOnly, asJSON bool
 	var space, projArg, prio, note string
 	prio = "medium"
 	var pos []string
+	afterDashDash := false
 
 	for i := 0; i < len(rest); i++ {
+		if afterDashDash {
+			pos = append(pos, rest[i])
+			continue
+		}
 		switch rest[i] {
+		case "--":
+			afterDashDash = true
 		case "-g", "--general":
 			general = true
 		case "-a", "--all":
@@ -1472,6 +1624,9 @@ func runTodo(args []string) int {
 				note = rest[i]
 			}
 		default:
+			if isFlagToken(rest[i]) {
+				return unknownFlagErr("todo "+cmd, rest[i])
+			}
 			pos = append(pos, rest[i])
 		}
 	}
@@ -2112,17 +2267,30 @@ func runNote(args []string) int {
 	if len(args) == 0 {
 		return outErr("usage", noteUsage)
 	}
+	if isHelpFlag(args[0]) {
+		return outUsageHelp(noteUsage)
+	}
 	sub := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		return outUsageHelp(noteUsage)
+	}
 	general := false
 	scopeSpecified := false
 	spaceArg := ""
 	projArg := ""
 	noteArg := ""
 	var pos []string
+	afterDashDash := false
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
+		if afterDashDash {
+			pos = append(pos, arg)
+			continue
+		}
 		switch {
+		case arg == "--":
+			afterDashDash = true
 		case arg == "--general" || arg == "-g":
 			general = true
 			scopeSpecified = true
@@ -2152,6 +2320,9 @@ func runNote(args []string) int {
 			scopeSpecified = true
 			spaceArg = strings.TrimPrefix(arg, "--space=")
 		default:
+			if isFlagToken(arg) {
+				return unknownFlagErr("note "+sub, arg)
+			}
 			pos = append(pos, arg)
 		}
 	}
@@ -2418,12 +2589,25 @@ func findRoutineIndex(list []RoutineItem, query string) int {
 	return -1
 }
 
+const routineUsage = "Usage: james-herdr routine <list|add|run|toggle|rm|logs> [args...]"
+
 func runRoutine(args []string) int {
 	if len(args) == 0 {
-		return outErr("usage", "Usage: james-herdr routine <list|add|run|toggle|rm|logs> [args...]")
+		return outErr("usage", routineUsage)
+	}
+	if isHelpFlag(args[0]) {
+		return outUsageHelp(routineUsage)
 	}
 	sub := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		switch sub {
+		case "add":
+			return outUsageHelp(`Usage: james-herdr routine add --cmd "..." [--name N] [--every 30m | --daily 09:00 | --cron "0 9 * * 1-5"] [--weekdays mon-fri] [--engine os|app] [--mode background|terminal|agent] [--agent claude] [--model M] [--project P] [--cwd DIR]`)
+		default:
+			return outUsageHelp(routineUsage)
+		}
+	}
 	list := loadRoutines()
 	switch sub {
 	case "list", "ls":
@@ -2527,7 +2711,10 @@ func runRoutine(args []string) int {
 			case "--disabled":
 				disabled = true
 			default:
-				if cmd == "" && !strings.HasPrefix(rest[i], "-") {
+				if isFlagToken(rest[i]) {
+					return unknownFlagErr("routine add", rest[i])
+				}
+				if cmd == "" {
 					cmd = rest[i]
 				}
 			}
@@ -3098,18 +3285,40 @@ func saveRunbooks(m map[string][]RunbookItem) {
 	_ = writeAtomic(runbookFile(), append(b, '\n'))
 }
 
+const runbookUsage = "Usage: james-herdr runbook <list|add|rm> [--general] [--project P] [--space S] [--all]"
+
 func runRunbook(args []string) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		return outErr("usage", "Usage: james-herdr runbook <list|add|rm> [--general] [--project P] [--space S] [--all]")
+	if len(args) == 0 {
+		return outErr("usage", runbookUsage)
+	}
+	if isHelpFlag(args[0]) {
+		return outUsageHelp(runbookUsage)
 	}
 	sub := args[0]
 	rest := args[1:]
+	if hasHelpFlag(rest) {
+		switch sub {
+		case "add":
+			return outUsageHelp(`Usage: james-herdr runbook add "<cmd>" [--name N] [--cwd DIR] [--kind shell|agent] [--general] [--project P] [--space S]`)
+		case "rm":
+			return outUsageHelp("Usage: james-herdr runbook rm <id-or-name>")
+		default:
+			return outUsageHelp(runbookUsage)
+		}
+	}
 	var general, all bool
 	var projArg, spaceArg, nameArg, cwdArg, kindArg string
 	kindArg = "shell"
 	var pos []string
+	afterDashDash := false
 	for i := 0; i < len(rest); i++ {
+		if afterDashDash {
+			pos = append(pos, rest[i])
+			continue
+		}
 		switch rest[i] {
+		case "--":
+			afterDashDash = true
 		case "-g", "--general":
 			general = true
 		case "-a", "--all":
@@ -3140,6 +3349,9 @@ func runRunbook(args []string) int {
 				kindArg = rest[i]
 			}
 		default:
+			if isFlagToken(rest[i]) {
+				return unknownFlagErr("runbook "+sub, rest[i])
+			}
 			pos = append(pos, rest[i])
 		}
 	}
