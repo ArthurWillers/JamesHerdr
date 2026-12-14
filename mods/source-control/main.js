@@ -43,6 +43,42 @@ import {
 } from "herdr";
 
 const manualRepoBySpace = {};
+const REPO_BAR_MIN_H = 32; // 1 row of 20px chips + py(5)
+const REPO_BAR_DEFAULT_MAX_H = 104; // ~4 rows before vertical scroll kicks in
+const REPO_BAR_MAX_CAP_H = 360; // hard ceiling in px; runtime max also capped at 50% of panel height
+
+function repoUrgencyTier(repo) {
+  if ((repo.dirty ?? 0) > 0) return 0;
+  if ((repo.ahead ?? 0) > 0) return 1;
+  if ((repo.behind ?? 0) > 0) return 2;
+  return 3;
+}
+
+function repoChangeCount(repo) {
+  return (repo.dirty ?? 0) + (repo.ahead ?? 0) + (repo.behind ?? 0);
+}
+
+function sortReposByUrgency(repos, normRoot) {
+  return [...repos].sort((a, b) => {
+    const aActive = normRoot !== "" && normRoot === a.root.replace(/\/+$/, "");
+    const bActive = normRoot !== "" && normRoot === b.root.replace(/\/+$/, "");
+    if (aActive !== bActive) return aActive ? -1 : 1;
+
+    const tierDiff = repoUrgencyTier(a) - repoUrgencyTier(b);
+    if (tierDiff !== 0) return tierDiff;
+
+    const countDiff = repoChangeCount(b) - repoChangeCount(a);
+    if (countDiff !== 0) return countDiff;
+
+    const labelDiff = String(a.label ?? "").localeCompare(
+      String(b.label ?? ""),
+      undefined,
+      { sensitivity: "base" }
+    );
+    if (labelDiff !== 0) return labelDiff;
+    return String(a.root ?? "").localeCompare(String(b.root ?? ""));
+  });
+}
 let lastFocusFolderAt = 0;
 const isWindowAwake = () => {
   const w = window();
@@ -345,8 +381,18 @@ export default class JamesChanges extends View {
       if (saved.work >= 84) this.caps.work = saved.work;
     } catch {}
     this.listHeight = null;
+    this.panelHeight = null;
+    this.repoBarHeight = null;
+    try {
+      const savedRepoBarH = Number(localStorage.getItem("sc.repoBarHeight"));
+      if (Number.isFinite(savedRepoBarH) && savedRepoBarH >= REPO_BAR_MIN_H) {
+        this.repoBarHeight = Math.round(savedRepoBarH);
+      }
+    } catch {}
+    this.repoBarMeasuredH = null;
     this.drag = null;
     this.resizingCommit = null;
+    this.resizingRepoBar = null;
     this.hoverCommitResizer = false;
 
     this.hot = null;
@@ -3420,6 +3466,13 @@ fi
       );
   }
 
+  repoBarMaxHeight() {
+    const halfPanel = this.panelHeight
+      ? Math.round(this.panelHeight * 0.5)
+      : REPO_BAR_MAX_CAP_H;
+    return Math.max(REPO_BAR_MIN_H, Math.min(REPO_BAR_MAX_CAP_H, halfPanel));
+  }
+
   renderRepoBar(t) {
     const space = spaces().find((s) => s.active);
     if (!space) return null;
@@ -3429,118 +3482,174 @@ fi
     if (this.projectRepos.length <= 1 && !hasLinked) return null;
     const isManual = Boolean(manualRepoBySpace[space.id]);
     const normRoot = this.root ? this.root.replace(/\/+$/, "") : "";
+    const maxAllowedH = this.repoBarMaxHeight();
+    const maxH = Math.max(
+      REPO_BAR_MIN_H,
+      Math.min(maxAllowedH, this.repoBarHeight ?? REPO_BAR_DEFAULT_MAX_H)
+    );
+    const orderedRepos = sortReposByUrgency(this.projectRepos, normRoot);
 
-    return h_flex()
+    return v_flex()
       .id("sc-repo-bar")
       .flex_none()
-      .flex_wrap()
-      .px(8)
-      .py(5)
-      .gap(4)
-      .items_center()
+      .w_full()
       .border_b(1)
       .border_color(t.border)
       .bg(t.background)
-      .children(
-        this.projectRepos.map((repo, idx) => {
-          const active = normRoot === repo.root.replace(/\/+$/, "");
-          return h_flex()
-            .id(`sc-proj-repo-${idx}`)
-            .h(20)
-            .px(7)
-            .gap(4)
-            .rounded(5)
-            .items_center()
-            .cursor_pointer()
-            .border_1()
-            .border_color(active ? t.accent : t.border)
-            .when(active, (e) => e.bg(t.accent + "22"))
-            .hover((s) => s.bg(t.hover))
-            .tooltip(`${repo.root}\n${repo.branch}`)
-            .on_mouse_down("left", (_ev, cx) => {
-              cx.stop_propagation();
-              manualRepoBySpace[space.id] = { root: repo.root, on: repo.on };
-              this.switchRepo(repoKeyOf(repo.root, repo.on));
-              this.refresh(cx);
-            })
-            .child(
-              div()
-                .text_size(11)
-                .font_weight(active ? 600 : 400)
-                .text_color(active ? t.accent : t.muted)
-                .child(repo.label)
-            )
-            .when(repo.dirty > 0, (e) =>
-              e.child(
-                div()
-                  .text_size(10)
-                  .font_semibold()
-                  .text_color(t.ansi3)
-                  .child(String(repo.dirty))
+      .child(
+        v_flex()
+          .id("sc-repo-bar-scroll")
+          .w_full()
+          .max_h(maxH)
+          .overflow_y_scrollbar()
+          .on_size_change((size) => {
+            this.repoBarMeasuredH = size.height;
+          })
+          .child(
+            h_flex()
+              .flex_wrap()
+              .px(8)
+              .py(5)
+              .gap(4)
+              .items_center()
+              .children(
+                orderedRepos.map((repo) => {
+                  const active = normRoot !== "" && normRoot === repo.root.replace(/\/+$/, "");
+                  return h_flex()
+                    .id(`sc-proj-repo-${repo.root}`)
+                    .h(20)
+                    .px(7)
+                    .gap(4)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(active ? t.accent : t.border)
+                    .when(active, (e) => e.bg(t.accent + "22"))
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip(`${repo.root}\n${repo.branch}`)
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      manualRepoBySpace[space.id] = { root: repo.root, on: repo.on };
+                      this.switchRepo(repoKeyOf(repo.root, repo.on));
+                      this.refresh(cx);
+                    })
+                    .child(
+                      div()
+                        .text_size(11)
+                        .font_weight(active ? 600 : 400)
+                        .text_color(active ? t.accent : t.muted)
+                        .child(repo.label)
+                    )
+                    .when(repo.dirty > 0, (e) =>
+                      e.child(
+                        div()
+                          .text_size(10)
+                          .font_semibold()
+                          .text_color(t.ansi3)
+                          .child(String(repo.dirty))
+                      )
+                    )
+                    .when(repo.ahead > 0, (e) =>
+                      e.child(
+                        div()
+                          .text_size(10)
+                          .text_color(t.accent)
+                          .child(`↑${repo.ahead}`)
+                      )
+                    )
+                    .when(repo.behind > 0, (e) =>
+                      e.child(
+                        div()
+                          .text_size(10)
+                          .text_color(t.ansi1)
+                          .child(`↓${repo.behind}`)
+                      )
+                    );
+                })
               )
-            )
-            .when(repo.ahead > 0, (e) =>
-              e.child(
-                div()
-                  .text_size(10)
-                  .text_color(t.accent)
-                  .child(`↑${repo.ahead}`)
+              .when(isManual, (bar) =>
+                bar.child(
+                  h_flex()
+                    .id("sc-proj-auto")
+                    .h(20)
+                    .px(6)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(t.border)
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("Follow focused terminal folder")
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      delete manualRepoBySpace[space.id];
+                      this.refresh(cx);
+                    })
+                    .child(div().text_size(10).text_color(t.dim).child("Auto"))
+                )
               )
-            )
-            .when(repo.behind > 0, (e) =>
-              e.child(
-                div()
-                  .text_size(10)
-                  .text_color(t.ansi1)
-                  .child(`↓${repo.behind}`)
+              .child(
+                h_flex()
+                  .id("sc-proj-manage")
+                  .size(20)
+                  .rounded(5)
+                  .items_center()
+                  .justify_center()
+                  .cursor_pointer()
+                  .text_size(12)
+                  .text_color(t.dim)
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip("Manage project folders")
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    openOverlay({
+                      mod: "james-settings",
+                      kind: "dialog",
+                      width: 720,
+                      height: 580,
+                      props: { section: "projects", spaceId: space.id },
+                    });
+                  })
+                  .child("+")
               )
-            );
-        })
-      )
-      .when(isManual, (bar) =>
-        bar.child(
-          h_flex()
-            .id("sc-proj-auto")
-            .h(20)
-            .px(6)
-            .rounded(5)
-            .items_center()
-            .cursor_pointer()
-            .border_1()
-            .border_color(t.border)
-            .hover((s) => s.bg(t.hover))
-            .tooltip("Follow focused terminal folder")
-            .on_mouse_down("left", (_ev, cx) => {
-              cx.stop_propagation();
-              delete manualRepoBySpace[space.id];
-              this.refresh(cx);
-            })
-            .child(div().text_size(10).text_color(t.dim).child("Auto"))
-        )
+          )
       )
       .child(
-        h_flex()
-          .id("sc-proj-manage")
-          .size(20)
-          .rounded(5)
+        div()
+          .id("sc-repo-bar-resizer")
+          .h(6)
+          .w_full()
+          .flex_none()
+          .flex()
           .items_center()
           .justify_center()
-          .cursor_pointer()
-          .text_size(12)
-          .text_color(t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip("Manage project folders")
-          .on_mouse_down("left", (_ev, cx) => {
+          .cursor_row_resize()
+          .tooltip("Drag to resize repository bar")
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (e, cx) => {
             cx.stop_propagation();
-            openOverlay({
-              mod: "james-settings",
-              kind: "dialog",
-              width: 720,
-              height: 580,
-              props: { section: "projects", spaceId: space.id },
-            });
+            const startH = Math.max(
+              REPO_BAR_MIN_H,
+              Math.min(
+                maxAllowedH,
+                this.repoBarHeight ?? this.repoBarMeasuredH ?? REPO_BAR_DEFAULT_MAX_H
+              )
+            );
+            this.resizingRepoBar = {
+              startY: e.position.y,
+              startH,
+              maxH: maxAllowedH,
+            };
+            cx.notify();
           })
-          .child("+")
+          .child(
+            div()
+              .w(28)
+              .h(2)
+              .rounded(1)
+              .bg(this.resizingRepoBar ? t.accent : t.border)
+          )
       );
   }
 
@@ -3801,6 +3910,7 @@ fi
           ];
 
     this.spare = Math.max(0, (this.listHeight ?? 480) - this.used - 120);
+    const repoBar = this.renderRepoBar(t);
 
     return v_flex()
       .id("source-control")
@@ -3813,6 +3923,11 @@ fi
       .border_color(t.border)
       .text_color(t.foreground)
       .text_size(13)
+      .on_size_change((size) => {
+        if (size.height !== this.panelHeight) {
+          this.panelHeight = size.height;
+        }
+      })
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (
@@ -3848,6 +3963,18 @@ fi
         }
       })
       .on_mouse_move((e, cx) => {
+        if (this.resizingRepoBar) {
+          const delta = e.position.y - this.resizingRepoBar.startY;
+          const nextH = Math.max(
+            REPO_BAR_MIN_H,
+            Math.min(this.resizingRepoBar.maxH, Math.round(this.resizingRepoBar.startH + delta))
+          );
+          if (nextH !== this.repoBarHeight) {
+            this.repoBarHeight = nextH;
+            cx.notify();
+          }
+          return;
+        }
         if (this.resizingCommit) {
           const delta = e.position.y - this.resizingCommit.startY;
           const nextH = Math.max(
@@ -3875,6 +4002,13 @@ fi
         }
       })
       .on_mouse_up("left", (_e, cx) => {
+        if (this.resizingRepoBar) {
+          this.resizingRepoBar = null;
+          if (this.repoBarHeight != null) {
+            localStorage.setItem("sc.repoBarHeight", String(this.repoBarHeight));
+          }
+          cx.notify();
+        }
         if (this.resizingCommit) {
           this.resizingCommit = null;
           setShared("james-changes.commitHeight", this.commitHeight);
@@ -3883,7 +4017,7 @@ fi
         this.endDrag(cx);
       })
       .child(this.renderHeader(t))
-      .when(Boolean(this.renderRepoBar(t)), (el) => el.child(this.renderRepoBar(t)))
+      .when(Boolean(repoBar), (el) => el.child(repoBar))
       .when(Boolean(this.showPublish), (el) => el.child(this.renderPublishPanel(t)))
       .child(this.renderComposer(t, canCommit, activeModeObj))
       .child(
