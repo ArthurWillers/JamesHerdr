@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,14 +28,25 @@ type Folder struct {
 }
 
 type Project struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	Machine          *string  `json:"machine,omitempty"`
-	Instructions     string   `json:"instructions"`
-	Folders          []Folder `json:"folders"`
-	SpaceIDs         []string `json:"spaceIds"`
-	AutoScanSubrepos bool     `json:"autoScanSubrepos"`
-	Collapsed        bool     `json:"collapsed"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Machine                *string  `json:"machine,omitempty"`
+	Instructions           string   `json:"instructions"`
+	Folders                []Folder `json:"folders"`
+	SpaceIDs               []string `json:"spaceIds"`
+	AutoScanSubrepos       bool     `json:"autoScanSubrepos"`
+	Collapsed              bool     `json:"collapsed"`
+	DefaultLeadCLI         string   `json:"defaultLeadCli,omitempty"`
+	DefaultLeadModel       string   `json:"defaultLeadModel,omitempty"`
+	DefaultWorkerModel     string   `json:"defaultWorkerModel,omitempty"`
+	DefaultQualityGate     string   `json:"defaultQualityGate,omitempty"`
+	WorktreeBase           string   `json:"worktreeBase,omitempty"`
+	EnvPatterns            []string `json:"envPatterns,omitempty"`
+	IntegrationBranch      string   `json:"integrationBranch,omitempty"`
+	MaxConcurrentWorkers   int      `json:"maxConcurrentWorkers,omitempty"`
+	StuckTimeoutMinutes    int      `json:"stuckTimeoutMinutes,omitempty"`
+	WorkerTimeoutMinutes   int      `json:"workerTimeoutMinutes,omitempty"`
+	RequireApprovalForMain *bool    `json:"requireApprovalForMain,omitempty"`
 }
 
 // currentProjectsVersion is the schema version this build writes for new or
@@ -57,13 +69,20 @@ type SpaceInfo struct {
 }
 
 type AgentInfo struct {
-	Address string  `json:"address"`
-	Space   string  `json:"space"`
-	Name    string  `json:"name"`
-	Status  string  `json:"status"`
-	Cwd     string  `json:"cwd"`
-	Kind    string  `json:"kind,omitempty"`
-	Machine *string `json:"machine,omitempty"`
+	Address       string  `json:"address"`
+	Space         string  `json:"space"`
+	Name          string  `json:"name"`
+	Status        string  `json:"status"`
+	Cwd           string  `json:"cwd"`
+	Kind          string  `json:"kind,omitempty"`
+	Machine       *string `json:"machine,omitempty"`
+	Role          string  `json:"role,omitempty"`
+	ParentAddress string  `json:"parentAddress,omitempty"`
+	WorkerKey     string  `json:"workerKey,omitempty"`
+	Branch        string  `json:"branch,omitempty"`
+	WorktreePath  string  `json:"worktreePath,omitempty"`
+	WorkerStatus  string  `json:"workerStatus,omitempty"`
+	RequestID     string  `json:"requestId,omitempty"`
 }
 
 type StateDoc struct {
@@ -103,12 +122,23 @@ type RoutineItem struct {
 	NextRunAt       *int64   `json:"nextRunAt,omitempty"`
 }
 
-var agentMode bool
+var (
+	agentMode  bool
+	outputSink io.Writer
+)
+
+func emitAgentJSON(b []byte) {
+	if outputSink != nil {
+		_, _ = outputSink.Write(append(b, '\n'))
+		return
+	}
+	fmt.Println(string(b))
+}
 
 func outOK(data any, human string) int {
 	if agentMode {
 		b, _ := json.Marshal(map[string]any{"ok": true, "data": data})
-		fmt.Println(string(b))
+		emitAgentJSON(b)
 		return 0
 	}
 	if human != "" {
@@ -126,7 +156,45 @@ func outErr(code, msg string) int {
 			"ok":    false,
 			"error": map[string]string{"code": code, "message": msg},
 		})
-		fmt.Println(string(b))
+		emitAgentJSON(b)
+		return 1
+	}
+	fmt.Fprintln(os.Stderr, msg)
+	return 1
+}
+
+func outErrRetryable(code, msg string, retryable bool) int {
+	if agentMode {
+		b, _ := json.Marshal(map[string]any{
+			"ok": false,
+			"error": map[string]any{
+				"code":      code,
+				"message":   msg,
+				"retryable": retryable,
+			},
+		})
+		emitAgentJSON(b)
+		return 1
+	}
+	fmt.Fprintln(os.Stderr, msg)
+	return 1
+}
+
+func outErrDetails(code, msg string, retryable bool, details map[string]any) int {
+	if agentMode {
+		errObj := map[string]any{
+			"code":      code,
+			"message":   msg,
+			"retryable": retryable,
+		}
+		if len(details) > 0 {
+			errObj["details"] = details
+		}
+		b, _ := json.Marshal(map[string]any{
+			"ok":    false,
+			"error": errObj,
+		})
+		emitAgentJSON(b)
 		return 1
 	}
 	fmt.Fprintln(os.Stderr, msg)
@@ -212,13 +280,45 @@ func normPath(p string) string {
 	return e
 }
 
-func writeAtomic(path string, data []byte) error {
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+func writeAtomicMode(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := f.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func writeAtomic(path string, data []byte) error {
+	return writeAtomicMode(path, data, 0o644)
 }
 
 func randHex(nBytes int) string {
@@ -579,6 +679,10 @@ func runProject(args []string) int {
 			return outUsageHelp("Usage: james-herdr project attach-space <project> <space>")
 		case "detach-space":
 			return outUsageHelp("Usage: james-herdr project detach-space <space>")
+		case "context":
+			return outUsageHelp("Usage: james-herdr project context [project] [--fields folders,git,worktrees,todos,notes,agents]")
+		case "status":
+			return outUsageHelp("Usage: james-herdr project status [project]")
 		default:
 			return outUsageHelp(projectUsage)
 		}
@@ -708,9 +812,70 @@ func runProject(args []string) int {
 	}
 
 	var idx int
-	if sub == "status" && len(rest) == 0 {
+	var contextFields []string
+	var contextLimit int
+	var contextCursor int
+	if sub == "context" {
+		var posArg string
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			if a == "--fields" && i+1 < len(rest) {
+				i++
+				for _, f := range strings.Split(rest[i], ",") {
+					f = strings.ToLower(strings.TrimSpace(f))
+					if f != "" {
+						contextFields = append(contextFields, f)
+					}
+				}
+			} else if strings.HasPrefix(a, "--fields=") {
+				for _, f := range strings.Split(strings.TrimPrefix(a, "--fields="), ",") {
+					f = strings.ToLower(strings.TrimSpace(f))
+					if f != "" {
+						contextFields = append(contextFields, f)
+					}
+				}
+			} else if a == "--limit" && i+1 < len(rest) {
+				i++
+				if n, err := strconv.Atoi(strings.TrimSpace(rest[i])); err == nil && n > 0 {
+					contextLimit = n
+				}
+			} else if strings.HasPrefix(a, "--limit=") {
+				if n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(a, "--limit="))); err == nil && n > 0 {
+					contextLimit = n
+				}
+			} else if a == "--cursor" && i+1 < len(rest) {
+				i++
+				if n, err := strconv.Atoi(strings.TrimSpace(rest[i])); err == nil && n >= 0 {
+					contextCursor = n
+				}
+			} else if strings.HasPrefix(a, "--cursor=") {
+				if n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(a, "--cursor="))); err == nil && n >= 0 {
+					contextCursor = n
+				}
+			} else if isFlagToken(a) {
+				return unknownFlagErr("project context", a)
+			} else if posArg == "" {
+				posArg = a
+			}
+		}
+		_ = contextLimit
+		_ = contextCursor
+		if posArg != "" {
+			idx = findProjectIdx(doc, posArg)
+			if idx < 0 {
+				return outErr("not_found", fmt.Sprintf("Project not found: %s", posArg))
+			}
+		} else {
+			st := loadState()
+			if cp := resolveProject(doc, st, "", ""); cp != nil {
+				idx = findProjectIdx(doc, cp.ID)
+			} else {
+				return outErr("not_found", "No current project detected; pass a project ID or name, or set JAMES_PROJECT_ID.")
+			}
+		}
+	} else if sub == "status" && len(rest) == 0 {
 		st := loadState()
-		if cp := detectCurrentProject(doc, st, ""); cp != nil {
+		if cp := resolveProject(doc, st, "", ""); cp != nil {
 			idx = findProjectIdx(doc, cp.ID)
 		} else {
 			return outErr("not_found", "No current project detected; pass a project ID or name.")
@@ -856,10 +1021,101 @@ func runProject(args []string) int {
 	case "context":
 		saveProjects(doc, false)
 		md := buildProjectMD(*p)
+		res := map[string]any{
+			"project":  p,
+			"markdown": md,
+			"path":     filepath.Join(projectsMDDir(), p.ID+".md"),
+		}
+		if len(contextFields) > 0 {
+			want := map[string]bool{}
+			for _, f := range contextFields {
+				switch f {
+				case "all":
+					for _, k := range []string{"folders", "git", "worktrees", "todos", "notes", "agents"} {
+						want[k] = true
+					}
+				case "folders", "git", "worktrees", "todos", "notes", "agents":
+					want[f] = true
+				default:
+					return outErr("usage", fmt.Sprintf("Unknown field for project context: %s (allowed: folders, git, worktrees, todos, notes, agents, all)", f))
+				}
+			}
+			var dirs []string
+			for _, f := range p.Folders {
+				dirs = append(dirs, expandHome(f.Path))
+			}
+			if want["folders"] {
+				res["folders"] = p.Folders
+			}
+			var repos []gitRepoInfo
+			if want["git"] || want["worktrees"] {
+				repos = scanGitRepos(dirs)
+			}
+			if want["git"] {
+				res["git"] = repos
+			}
+			if want["worktrees"] {
+				res["worktrees"] = listProjectWorktrees(repos)
+			}
+			if want["todos"] {
+				todos := loadTodos()
+				pending := []TodoItem{}
+				for _, it := range todos[p.ID] {
+					if !it.Done {
+						pending = append(pending, it)
+					}
+				}
+				res["todos"] = map[string]any{
+					"bucket":  p.ID,
+					"pending": pending,
+					"total":   len(todos[p.ID]),
+				}
+			}
+			if want["notes"] {
+				notes := loadNotes()
+				nb := ensureNoteBucket(notes, p.ID)
+				res["notes"] = map[string]any{
+					"bucket":  p.ID,
+					"active":  nb.Active,
+					"local":   nb.activeContent(),
+					"notes":   nb.Notes,
+					"summary": noteSummary(nb),
+				}
+			}
+			if want["agents"] {
+				st := loadState()
+				spaceSet := map[string]bool{}
+				for _, sid := range p.SpaceIDs {
+					spaceSet[sid] = true
+				}
+				projAgents := []AgentInfo{}
+				for _, a := range st.Agents {
+					if spaceSet[a.Space] {
+						projAgents = append(projAgents, a)
+						continue
+					}
+					if a.Cwd != "" {
+						nc := normPath(a.Cwd)
+						for _, f := range p.Folders {
+							nf := normPath(f.Path)
+							if nf != "" && (nc == nf || strings.HasPrefix(nc, nf+"/")) {
+								projAgents = append(projAgents, a)
+								break
+							}
+						}
+					}
+				}
+				res["agents"] = projAgents
+			}
+		}
 		if agentMode {
-			return outOK(map[string]any{"project": p, "markdown": md, "path": filepath.Join(projectsMDDir(), p.ID+".md")}, "")
+			return outOK(res, "")
 		}
 		fmt.Print(md)
+		if len(contextFields) > 0 {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(b))
+		}
 		return 0
 
 	case "status":
@@ -1190,7 +1446,7 @@ func findOpenSpaceForProject(proj Project, st StateDoc) *SpaceInfo {
 	return fallback
 }
 
-const agentUsage = "Usage: james-herdr agent <list|launch|send|focus>"
+const agentUsage = "Usage: james-herdr agent <list|launch|delegate|workers|merge-worker|resume|handoff|send|focus>"
 
 func runAgent(args []string) int {
 	if len(args) == 0 {
@@ -1205,8 +1461,18 @@ func runAgent(args []string) int {
 		switch sub {
 		case "launch":
 			return outUsageHelp("Usage: james-herdr agent launch [--central] [--space S] [--project P] [--cli C] [--model M] [--prompt TEXT] [--memory|--no-memory]")
+		case "delegate":
+			return outUsageHelp(agentDelegateUsage)
+		case "workers":
+			return outUsageHelp(agentWorkersUsage)
+		case "merge-worker":
+			return outUsageHelp(agentMergeWorkerUsage)
+		case "resume":
+			return outUsageHelp(agentResumeUsage)
+		case "handoff":
+			return outUsageHelp(agentHandoffUsage)
 		case "send":
-			return outUsageHelp(`Usage: james-herdr agent send <address-or-space> "<message>"`)
+			return outUsageHelp(`Usage: james-herdr agent send <address-or-space> "<message>" [--request-id ID]`)
 		case "focus":
 			return outUsageHelp("Usage: james-herdr agent focus <address-or-space>")
 		default:
@@ -1318,14 +1584,63 @@ func runAgent(args []string) int {
 		enqueueCmd(payload)
 		return outOK(payload, "Queued agent launch in Herdr.")
 
+	case "delegate":
+		return runAgentDelegate(rest)
+
+	case "workers":
+		return runAgentWorkers(rest)
+	case "merge-worker":
+		return runAgentMergeWorker(rest)
+	case "discard-worker":
+		return runAgentDiscardWorker(rest)
+	case "resume":
+		return runAgentResume(rest)
+	case "handoff":
+		return runAgentHandoff(rest)
+
 	case "send":
-		if len(rest) < 2 {
-			return outErr("usage", "Usage: james-herdr agent send <address-or-space> \"<message>\"")
+		var reqID string
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == "--request-id" && i+1 < len(rest) {
+				i++
+				reqID = strings.TrimSpace(rest[i])
+			} else if strings.HasPrefix(rest[i], "--request-id=") {
+				reqID = strings.TrimSpace(strings.TrimPrefix(rest[i], "--request-id="))
+			} else if isFlagToken(rest[i]) && len(pos) == 0 {
+				return unknownFlagErr("agent send", rest[i])
+			} else {
+				pos = append(pos, rest[i])
+			}
 		}
-		addr := resolveAgentAddr(rest[0])
-		msg := strings.Join(rest[1:], " ")
+		if len(pos) < 2 {
+			return outErr("usage", "Usage: james-herdr agent send <address-or-space> \"<message>\" [--request-id ID]")
+		}
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("JAMES_AGENT_ROLE")), "lead") && reqID == "" {
+			return outErr("missing_request_id", "Project Lead must pass --request-id when calling `agent send` (idempotency requirement).")
+		}
+		addr := resolveAgentAddr(pos[0])
+		msg := strings.Join(pos[1:], " ")
+		if reqID != "" {
+			claim, err := claimIdempotency(reqID, "agent.send", map[string]any{
+				"address": addr,
+				"message": msg,
+			})
+			if err != nil {
+				return handleIdempotencyClaimErr(err)
+			}
+			if claim.Duplicate {
+				return outOK(duplicateResultWithFlag(claim.Entry.Result), fmt.Sprintf("Duplicate request %s (already queued for %s).", reqID, addr))
+			}
+		}
 		payload := map[string]any{"action": "agent.send", "address": addr, "message": msg}
+		if reqID != "" {
+			payload["requestId"] = reqID
+		}
 		enqueueCmd(payload)
+		if reqID != "" {
+			_ = completeIdempotency(reqID, payload)
+		}
 		return outOK(payload, fmt.Sprintf("Queued message to agent %s.", addr))
 
 	case "focus":
@@ -1408,66 +1723,10 @@ func saveTodos(m map[string][]TodoItem) {
 
 func findProjectForContext(projArg, spaceArg string) *Project {
 	doc := loadProjects()
-	if projArg != "" {
-		if idx := findProjectIdx(doc, projArg); idx >= 0 {
-			p := doc.Projects[idx]
-			return &p
-		}
-		return nil
-	}
 	st := loadState()
-	var targetSpace *SpaceInfo
-	if spaceArg != "" {
-		sid := resolveSpaceID(spaceArg)
-		for i := range st.Spaces {
-			if st.Spaces[i].ID == sid {
-				targetSpace = &st.Spaces[i]
-				break
-			}
-		}
-	} else {
-		for i := range st.Spaces {
-			if st.Spaces[i].Active {
-				targetSpace = &st.Spaces[i]
-				break
-			}
-		}
-	}
-	if targetSpace != nil {
-		for i := range doc.Projects {
-			for _, sid := range doc.Projects[i].SpaceIDs {
-				if sid == targetSpace.ID {
-					p := doc.Projects[i]
-					return &p
-				}
-			}
-		}
-		if targetSpace.Folder != "" {
-			nf := normPath(targetSpace.Folder)
-			for i := range doc.Projects {
-				for _, f := range doc.Projects[i].Folders {
-					fp := normPath(f.Path)
-					if fp != "" && (nf == fp || strings.HasPrefix(nf, fp+"/")) {
-						p := doc.Projects[i]
-						return &p
-					}
-				}
-			}
-		}
-	}
-	if spaceArg == "" {
-		if cwd, err := os.Getwd(); err == nil && cwd != "" {
-			nc := normPath(cwd)
-			for i := range doc.Projects {
-				for _, f := range doc.Projects[i].Folders {
-					fp := normPath(f.Path)
-					if fp != "" && (nc == fp || strings.HasPrefix(nc, fp+"/")) {
-						p := doc.Projects[i]
-						return &p
-					}
-				}
-			}
-		}
+	if p := resolveProject(doc, st, projArg, spaceArg); p != nil {
+		cp := *p
+		return &cp
 	}
 	return nil
 }
@@ -2971,45 +3230,166 @@ func runMemory(args []string) int {
 	return 0
 }
 
-func detectCurrentProject(doc ProjectsDoc, st StateDoc, spaceArg string) *Project {
-	var curSpace *SpaceInfo
-	if spaceArg != "" {
-		sid := resolveSpaceID(spaceArg)
-		for i := range st.Spaces {
-			if st.Spaces[i].ID == sid {
-				curSpace = &st.Spaces[i]
-				break
-			}
+type gitWorktreeEntry struct {
+	RepoRoot string `json:"repoRoot"`
+	Path     string `json:"path"`
+	Head     string `json:"head,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Bare     bool   `json:"bare,omitempty"`
+	Detached bool   `json:"detached,omitempty"`
+	Locked      bool   `json:"locked,omitempty"`
+	LockMsg     string `json:"lockReason,omitempty"`
+	Prunable    bool   `json:"prunable,omitempty"`
+	PrunableMsg string `json:"prunableReason,omitempty"`
+}
+
+func parseGitWorktrees(repoRoot string) []gitWorktreeEntry {
+	out, _, err := gitExec(repoRoot, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil
+	}
+	var entries []gitWorktreeEntry
+	var cur *gitWorktreeEntry
+	flush := func() {
+		if cur != nil && cur.Path != "" {
+			entries = append(entries, *cur)
 		}
-	} else {
-		for i := range st.Spaces {
-			if st.Spaces[i].Active {
-				curSpace = &st.Spaces[i]
-				break
+		cur = nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			flush()
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			flush()
+			cur = &gitWorktreeEntry{
+				RepoRoot: repoRoot,
+				Path:     strings.TrimPrefix(line, "worktree "),
 			}
+		case cur == nil:
+			continue
+		case strings.HasPrefix(line, "HEAD "):
+			cur.Head = strings.TrimPrefix(line, "HEAD ")
+		case strings.HasPrefix(line, "branch "):
+			b := strings.TrimPrefix(line, "branch ")
+			cur.Branch = strings.TrimPrefix(b, "refs/heads/")
+		case line == "bare":
+			cur.Bare = true
+		case line == "detached":
+			cur.Detached = true
+		case line == "locked":
+			cur.Locked = true
+		case strings.HasPrefix(line, "locked "):
+			cur.Locked = true
+			cur.LockMsg = strings.TrimPrefix(line, "locked ")
+		case line == "prunable" || strings.HasPrefix(line, "prunable "):
+			cur.Prunable = true
 		}
 	}
-	if curSpace != nil {
+	flush()
+	return entries
+}
+
+func listProjectWorktrees(repos []gitRepoInfo) []gitWorktreeEntry {
+	seen := map[string]bool{}
+	var all []gitWorktreeEntry
+	for _, r := range repos {
+		if r.Root == "" || seen[r.Root] {
+			continue
+		}
+		seen[r.Root] = true
+		all = append(all, parseGitWorktrees(r.Root)...)
+	}
+	if all == nil {
+		return []gitWorktreeEntry{}
+	}
+	return all
+}
+
+// resolveProject is the single source of truth for resolving a project across
+// CLI commands. Priority order:
+//  1. explicit projArg (ID or name); if given and not found, returns nil
+//  2. explicit spaceArg (by Project.SpaceIDs or space.Folder)
+//  3. $JAMES_PROJECT_ID environment variable (honored in Lead/Worker panes)
+//  4. active space in StateDoc (by Project.SpaceIDs or space.Folder)
+//  5. current working directory matching any Project.Folders
+func resolveProject(doc ProjectsDoc, st StateDoc, projArg, spaceArg string) *Project {
+	if strings.TrimSpace(projArg) != "" {
+		if idx := findProjectIdx(doc, projArg); idx >= 0 {
+			return &doc.Projects[idx]
+		}
+		return nil
+	}
+
+	matchSpace := func(sp *SpaceInfo) *Project {
+		if sp == nil {
+			return nil
+		}
 		for i := range doc.Projects {
 			for _, sid := range doc.Projects[i].SpaceIDs {
-				if sid == curSpace.ID {
+				if sid == sp.ID {
 					return &doc.Projects[i]
 				}
 			}
 		}
+		if sp.Folder != "" {
+			nf := normPath(sp.Folder)
+			for i := range doc.Projects {
+				for _, f := range doc.Projects[i].Folders {
+					fp := normPath(f.Path)
+					if fp != "" && (nf == fp || strings.HasPrefix(nf, fp+"/")) {
+						return &doc.Projects[i]
+					}
+				}
+			}
+		}
+		return nil
 	}
-	if cwd, err := os.Getwd(); err == nil {
+
+	if strings.TrimSpace(spaceArg) != "" {
+		sid := resolveSpaceID(spaceArg)
+		for i := range st.Spaces {
+			if st.Spaces[i].ID == sid {
+				return matchSpace(&st.Spaces[i])
+			}
+		}
+		return nil
+	}
+
+	if envProj := strings.TrimSpace(os.Getenv("JAMES_PROJECT_ID")); envProj != "" {
+		if idx := findProjectIdx(doc, envProj); idx >= 0 {
+			return &doc.Projects[idx]
+		}
+	}
+
+	for i := range st.Spaces {
+		if st.Spaces[i].Active {
+			if p := matchSpace(&st.Spaces[i]); p != nil {
+				return p
+			}
+			break
+		}
+	}
+
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
 		nc := normPath(cwd)
 		for i := range doc.Projects {
 			for _, f := range doc.Projects[i].Folders {
-				nf := normPath(f.Path)
-				if nc == nf || strings.HasPrefix(nc, nf+"/") {
+				fp := normPath(f.Path)
+				if fp != "" && (nc == fp || strings.HasPrefix(nc, fp+"/")) {
 					return &doc.Projects[i]
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func detectCurrentProject(doc ProjectsDoc, st StateDoc, spaceArg string) *Project {
+	return resolveProject(doc, st, "", spaceArg)
 }
 
 func runPrompt(args []string) int {
@@ -3109,35 +3489,7 @@ func runContext(args []string) int {
 		}
 	}
 
-	var curProj *Project
-	if projArg != "" {
-		if idx := findProjectIdx(doc, projArg); idx >= 0 {
-			curProj = &doc.Projects[idx]
-		}
-	} else if curSpace != nil {
-		for i := range doc.Projects {
-			for _, sid := range doc.Projects[i].SpaceIDs {
-				if sid == curSpace.ID {
-					curProj = &doc.Projects[i]
-					break
-				}
-			}
-		}
-	}
-	if curProj == nil {
-		if cwd, err := os.Getwd(); err == nil {
-			nc := normPath(cwd)
-			for i := range doc.Projects {
-				for _, f := range doc.Projects[i].Folders {
-					nf := normPath(f.Path)
-					if nc == nf || strings.HasPrefix(nc, nf+"/") {
-						curProj = &doc.Projects[i]
-						break
-					}
-				}
-			}
-		}
-	}
+	curProj := resolveProject(doc, st, projArg, spaceArg)
 
 	var dirs []string
 	if curProj != nil {
@@ -3459,9 +3811,11 @@ Global flags:
 Usage:
   james-herdr [--agent] context [--project P] [--space S]
   james-herdr [--agent] prompt [--project P] [--space S]
-  james-herdr [--agent] project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status>
+  james-herdr [--agent] project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status|sync-agents>
   james-herdr [--agent] space <list|current|new|select|close|prune>
-  james-herdr [--agent] agent <list|launch|send|focus>
+  james-herdr [--agent] agent <list|launch|delegate|workers|merge-worker|discard-worker|resume|handoff|send|focus>
+  james-herdr [--agent] lead <init|status|tasks|record-error|checkpoint|check> [args...]
+  james-herdr mcp                  (run Herdr's own stdio JSON-RPC 2.0 MCP server; distinct from 'harness mcp')
   james-herdr [--agent] tool <list|add|run|rm> [args...]
   james-herdr [--agent] note <list|get|set|append|add|rename|rm|activate> [--general] [--project P] [--space S] [--note <id-or-title>] [text]
   james-herdr [--agent] runbook <list|add|rm> [--general] [--project P] [--space S]
@@ -3476,6 +3830,7 @@ Usage:
   james-herdr [--agent] to-md <file-or-url> [--max-chars N] [--out <file>]
   james-herdr [--agent] tokens [status|gain]
   james-herdr [--agent] harness <list|models|launch-cmd|conversations|artifacts|subagents|files|status|customizations|plugins|skills|rules|mcp|policy>
+                                   (note: 'harness mcp' manages external harness MCP configs; use 'james-herdr mcp' to run the Herdr MCP server)
   james-herdr git-scan [--auto-scan] [--primary DIR] [DIRS...]
   james-herdr guide`)
 }
@@ -3514,6 +3869,10 @@ func main() {
 		os.Exit(runSpace(rest))
 	case "agent":
 		os.Exit(runAgent(rest))
+	case "lead":
+		os.Exit(runLead(rest))
+	case "mcp":
+		os.Exit(runMCP(rest))
 	case "note", "notes":
 		os.Exit(runNote(rest))
 	case "runbook", "runbooks":

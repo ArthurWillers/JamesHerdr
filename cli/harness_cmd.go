@@ -946,6 +946,9 @@ func runHarnessMCP(reg *harness.Registry, args []string) int {
 	}
 	sub := args[0]
 	rest := args[1:]
+	if sub == "register" || sub == "unregister" {
+		return runHarnessMCPRegister(reg, sub, rest)
+	}
 	var hName string
 	var pos []string
 	for i := 0; i < len(rest); i++ {
@@ -1056,6 +1059,7 @@ Usage:
   jh [--agent] harness plugins <list|enable|disable> [name] [--harness H]
   jh [--agent] harness skills list [--cwd DIR] [--harness H]
   jh [--agent] harness rules list [--cwd DIR] [--harness H]
-  jh [--agent] harness mcp <list|enable|disable> [name] [--harness H]
+  jh [--agent] harness mcp <list|enable|disable|register|unregister> [name] [--harness H | --all] [--dry-run]
+      (manages external harness MCP configs; to run the Herdr stdio MCP server itself, use 'jh mcp')
   jh [--agent] harness policy <get|set <key> <value>> [--harness H]`)
 }
