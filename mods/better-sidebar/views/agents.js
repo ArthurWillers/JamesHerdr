@@ -582,11 +582,11 @@ export class Agents {
     );
     if (activeWorkers.length === 0) return [];
     const leads = shared("james.leads") ?? {};
-    const label = view?.label ? view.label(a) : a.tab_name || a.title || "";
+    const label = typeof view?.label === "function" ? view.label(a) : a.tab_name || a.title || "";
     const isLeadLabel = /^lead\s*[·:-]/i.test(label);
     const projects = shared("james.projects.v2")?.projects ?? [];
     const agentProj = projects.find(
-      (p) => (p.spaceIds ?? []).includes(a.space),
+      (p) => Array.isArray(p?.spaceIds) && p.spaceIds.includes(a.space),
     );
     const leadProjId = Object.keys(leads).find(
       (pid) => leads[pid]?.leadAddress && leads[pid].leadAddress === a.address,
@@ -599,12 +599,20 @@ export class Agents {
     });
   }
 
-  workerStatusColor(status, t) {
+  workerRankStatus(status) {
     const s = String(status || "").toLowerCase();
-    if (s === "needs_input" || s === "stuck" || s === "failed" || s === "quarantined") return t.blocked;
-    if (s === "done" || s === "merged") return t.done;
-    if (s === "working" || s === "spawning") return t.working;
-    return t.muted;
+    if (s === "needs_input" || s === "stuck" || s === "failed" || s === "quarantined") return "blocked";
+    if (s === "done" || s === "merged") return "done";
+    if (s === "working" || s === "spawning") return "working";
+    return "idle";
+  }
+
+  workerStatusColor(status, t) {
+    const key = this.workerRankStatus(status);
+    if (key === "blocked") return t.blocked ?? "#f14c4c";
+    if (key === "done") return t.done ?? t.accent ?? t.foreground;
+    if (key === "working") return t.working ?? t.accent ?? t.foreground;
+    return t.muted ?? t.dim ?? t.foreground;
   }
 
   runWorkerDiff(wk) {
@@ -689,8 +697,9 @@ export class Agents {
   }
 
   workerRow(t, wk) {
-    const st = wk.workerStatus || "working";
+    const st = String(wk.workerStatus || "working");
     const stColor = this.workerStatusColor(st, t);
+    const badgeBg = stColor.startsWith("#") && stColor.length === 7 ? `${stColor}22` : t.selected;
     const wtName = (wk.worktreePath || "").split("/").filter(Boolean).pop() || "";
     const actionBtn = (id, label, color, onClick) =>
       div()
@@ -751,7 +760,7 @@ export class Agents {
               .px(5)
               .py(1)
               .rounded(4)
-              .bg(stColor + "22")
+              .bg(badgeBg)
               .text_size(9.5)
               .font_weight(600)
               .text_color(stColor)
@@ -813,7 +822,7 @@ export class Agents {
             actionBtn(
               `wk-discard-${wk.workerKey}`,
               this.confirmDiscardKey === wk.workerKey ? "Confirm Discard?" : "Discard",
-              t.blocked,
+              t.blocked ?? "#f14c4c",
               (cx) => this.runWorkerDiscard(wk, cx),
             ),
           ),
@@ -870,7 +879,6 @@ export class Agents {
     const hovered = this.hovered === a.address;
     const when = this.since(a);
     const hasChildren = subs.length > 0 || workers.length > 0;
-    const childCount = subs.length + workers.length;
     // An agent on another machine (`vps/t7`) says which.
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     return h_flex()
@@ -898,7 +906,7 @@ export class Agents {
       .when(Boolean(machine), (el) =>
         el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
       )
-      .when(hasChildren, (el) => el.child(this.foldButton(a, { length: childCount }, t)))
+      .when(hasChildren, (el) => el.child(this.foldButton(a, subs, t, workers)))
       .when(hovered, (el) => el.child(this.pinButton(a, t)))
       .when(!hovered && Boolean(when), (el) =>
         el.child(
@@ -1011,9 +1019,15 @@ export class Agents {
   }
 
   // The fold chevron; folded, the count too, colored by the most urgent one.
-  foldButton(a, subs, t) {
-    const statuses = subs.map((s) => kidStatus(s.t, this.listed));
+  foldButton(a, subs, t, workers = []) {
+    const subList = Array.isArray(subs) ? subs : [];
+    const workerList = Array.isArray(workers) ? workers : [];
+    const statuses = [
+      ...subList.map((s) => kidStatus(s.t, this.listed)),
+      ...workerList.map((w) => this.workerRankStatus(w.workerStatus)),
+    ];
     const top = statuses.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    const count = subList.length + workerList.length || (typeof subs?.length === "number" ? subs.length : 0);
     const open = !this.folded.has(a.address);
     return div()
       .id(`fold-${a.address}`)
@@ -1032,7 +1046,7 @@ export class Agents {
         this.toggleFold(a.address, cx);
       })
       .child(Icon(`chevron-${open ? "down" : "right"}`, 11))
-      .when(!open, (el) => el.child(String(subs.length)));
+      .when(!open, (el) => el.child(String(count)));
   }
 
   pinButton(a, t) {
