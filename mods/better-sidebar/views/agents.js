@@ -10,6 +10,9 @@ import {
   focused,
   spaces,
   run,
+  exec,
+  home,
+  notify,
   theme,
   shared,
   setShared,
@@ -571,12 +574,263 @@ export class Agents {
     });
   }
 
+  workersForLead(a, view) {
+    const allWorkers = shared("james.workers");
+    if (!Array.isArray(allWorkers) || allWorkers.length === 0) return [];
+    const activeWorkers = allWorkers.filter(
+      (w) => w && w.workerKey && w.workerStatus !== "cleaned" && w.workerStatus !== "discarded",
+    );
+    if (activeWorkers.length === 0) return [];
+    const leads = shared("james.leads") ?? {};
+    const label = view?.label ? view.label(a) : a.tab_name || a.title || "";
+    const isLeadLabel = /^lead\s*[·:-]/i.test(label);
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const agentProj = projects.find(
+      (p) => (p.spaceIds ?? []).includes(a.space),
+    );
+    const leadProjId = Object.keys(leads).find(
+      (pid) => leads[pid]?.leadAddress && leads[pid].leadAddress === a.address,
+    );
+    const ownedProjId = leadProjId || (isLeadLabel ? agentProj?.id : null);
+    return activeWorkers.filter((w) => {
+      if (w.parentAddress && w.parentAddress === a.address) return true;
+      if (ownedProjId && w.projectId === ownedProjId && !w.parentAddress) return true;
+      return false;
+    });
+  }
+
+  workerStatusColor(status, t) {
+    const s = String(status || "").toLowerCase();
+    if (s === "needs_input" || s === "stuck" || s === "failed" || s === "quarantined") return t.blocked;
+    if (s === "done" || s === "merged") return t.done;
+    if (s === "working" || s === "spawning") return t.working;
+    return t.muted;
+  }
+
+  runWorkerDiff(wk) {
+    if (!wk?.worktreePath) return;
+    const base = wk.baseBranch || "HEAD~1";
+    const diffCmd = `git -C ${JSON.stringify(wk.worktreePath)} status -sb; echo ""; git -C ${JSON.stringify(wk.worktreePath)} diff ${JSON.stringify(base)}...HEAD`;
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("tab.new", {
+      name: `Diff · ${wk.branch || wk.workerKey}`.slice(0, 32),
+      ...(wk.spaceId ? { space: wk.spaceId } : {}),
+      folder: wk.worktreePath,
+      argv: ["sh", "-c", `${diffCmd}; echo ""; exec "\${SHELL:-bash}"`],
+    });
+  }
+
+  runWorkerMergeCleanup(wk, cx) {
+    if (!wk?.workerKey) return;
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, [
+          "--agent",
+          "agent",
+          "merge-worker",
+          wk.workerKey,
+          "--cleanup",
+        ]);
+        const parsed = res?.stdout ? JSON.parse(res.stdout) : null;
+        if (parsed?.ok) {
+          notify({ title: "Worker merged & cleaned up", body: `${wk.branch || wk.workerKey}` });
+        } else {
+          const msg = parsed?.error?.message || res?.stderr || "Merge failed";
+          notify({ title: "Merge blocked", body: String(msg).slice(0, 180) });
+        }
+      } catch (err) {
+        notify({ title: "Merge failed", body: String(err?.message || err).slice(0, 180) });
+      }
+      spawnCx.notify();
+    });
+  }
+
+  runWorkerDiscard(wk, cx) {
+    if (!wk?.workerKey) return;
+    if (this.confirmDiscardKey !== wk.workerKey) {
+      this.confirmDiscardKey = wk.workerKey;
+      cx.notify();
+      cx.timer.after(5000, (timerCx) => {
+        if (this.confirmDiscardKey === wk.workerKey) {
+          this.confirmDiscardKey = null;
+          timerCx.notify();
+        }
+      });
+      return;
+    }
+    this.confirmDiscardKey = null;
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(jhBin, [
+          "--agent",
+          "agent",
+          "discard-worker",
+          wk.workerKey,
+          "--confirm",
+        ]);
+        const parsed = res?.stdout ? JSON.parse(res.stdout) : null;
+        if (res && res.code === 0 && parsed?.ok) {
+          const bRef = parsed?.data?.backupRef;
+          notify({
+            title: "Worktree discarded",
+            body: bRef ? `Backup saved at ${bRef}` : wk.worktreePath || wk.workerKey,
+          });
+        } else {
+          const msg = parsed?.error?.message || res?.stderr || "Discard failed";
+          notify({ title: "Discard blocked", body: String(msg).slice(0, 180) });
+        }
+      } catch (err) {
+        notify({ title: "Discard failed", body: String(err?.message || err).slice(0, 180) });
+      }
+      spawnCx.notify();
+    });
+  }
+
+  workerRow(t, wk) {
+    const st = wk.workerStatus || "working";
+    const stColor = this.workerStatusColor(st, t);
+    const wtName = (wk.worktreePath || "").split("/").filter(Boolean).pop() || "";
+    const actionBtn = (id, label, color, onClick) =>
+      div()
+        .id(id)
+        .px(5)
+        .py(1)
+        .rounded(4)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.raised)
+        .text_size(9.5)
+        .font_weight(600)
+        .text_color(color)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).border_color(color))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_up("left", (_e, cx) => {
+          cx.stop_propagation();
+          onClick(cx);
+        })
+        .child(label);
+
+    const liveAddr = wk.address || wk.paneAddress || "";
+    return v_flex()
+      .id(`wk-${wk.workerKey}`)
+      .pl(28)
+      .pr(8)
+      .py(4)
+      .gap(3)
+      .rounded(7)
+      .flex_none()
+      .hover((s) => s.bg(t.hover))
+      .when(Boolean(liveAddr), (el) =>
+        el.cursor_pointer().on_click(() => {
+          run("layout.select", { stack: "center-stage", child: "work" });
+          run("pane.focus", { terminal: liveAddr });
+        }),
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .min_w(0)
+          .gap(5)
+          .items_center()
+          .child(div().size(6).rounded(3).flex_none().bg(stColor))
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(11.5)
+              .font_weight(600)
+              .text_color(t.foreground)
+              .child(wk.role ? `${wk.role} · ${wk.workerKey}` : wk.workerKey),
+          )
+          .child(
+            div()
+              .px(5)
+              .py(1)
+              .rounded(4)
+              .bg(stColor + "22")
+              .text_size(9.5)
+              .font_weight(600)
+              .text_color(stColor)
+              .child(st),
+          ),
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .min_w(0)
+          .gap(4)
+          .items_center()
+          .flex_wrap()
+          .when(Boolean(wk.branch), (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(t.selected)
+                .text_size(9.5)
+                .text_color(t.muted)
+                .truncate()
+                .child(wk.branch),
+            ),
+          )
+          .when(Boolean(wtName), (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .border_1()
+                .border_color(t.border)
+                .text_size(9.5)
+                .text_color(t.dim)
+                .truncate()
+                .child(wtName),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .min_w(0)
+          .gap(4)
+          .items_center()
+          .child(
+            actionBtn(`wk-diff-${wk.workerKey}`, "View Diff", t.foreground, () =>
+              this.runWorkerDiff(wk),
+            ),
+          )
+          .child(
+            actionBtn(`wk-merge-${wk.workerKey}`, "Merge & Cleanup", t.accent, (cx) =>
+              this.runWorkerMergeCleanup(wk, cx),
+            ),
+          )
+          .child(
+            actionBtn(
+              `wk-discard-${wk.workerKey}`,
+              this.confirmDiscardKey === wk.workerKey ? "Confirm Discard?" : "Discard",
+              t.blocked,
+              (cx) => this.runWorkerDiscard(wk, cx),
+            ),
+          ),
+      );
+  }
+
   agentWithSubs(a, i, view, t) {
     if (view.collapsed) return [this.railRow(a, i, t)];
     const subs = this.tree(view.all, a.address);
-    const row = this.agentRow(a, subs, view, t);
+    const workers = this.workersForLead(a, view);
+    const row = this.agentRow(a, subs, view, t, workers);
     if (this.folded.has(a.address)) return [row];
-    return [row, ...subs.map((s) => this.subRow(t, s, view.shown, view.byPriority))];
+    return [
+      row,
+      ...subs.map((s) => this.subRow(t, s, view.shown, view.byPriority)),
+      ...workers.map((wk) => this.workerRow(t, wk)),
+    ];
   }
 
   railRow(a, i, t) {
@@ -611,10 +865,12 @@ export class Agents {
       );
   }
 
-  agentRow(a, subs, view, t) {
+  agentRow(a, subs, view, t, workers = []) {
     const pic = icon(a.program, 16, t.foreground);
     const hovered = this.hovered === a.address;
     const when = this.since(a);
+    const hasChildren = subs.length > 0 || workers.length > 0;
+    const childCount = subs.length + workers.length;
     // An agent on another machine (`vps/t7`) says which.
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     return h_flex()
@@ -637,12 +893,12 @@ export class Agents {
         run("layout.select", { stack: "center-stage", child: "work" });
         run("pane.focus", { pane: a.pane });
       })
-      .when(Boolean(pic), (el) => el.child(this.agentIcon(a, pic, subs)))
+      .when(Boolean(pic), (el) => el.child(this.agentIcon(a, pic, hasChildren)))
       .child(this.agentName(a, view, t))
       .when(Boolean(machine), (el) =>
         el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
       )
-      .when(subs.length > 0, (el) => el.child(this.foldButton(a, subs, t)))
+      .when(hasChildren, (el) => el.child(this.foldButton(a, { length: childCount }, t)))
       .when(hovered, (el) => el.child(this.pinButton(a, t)))
       .when(!hovered && Boolean(when), (el) =>
         el.child(
@@ -705,11 +961,11 @@ export class Agents {
     return div().flex_1().min_w(0).truncate().text_size(TEXT.caption).text_color(t.dim).child(prog);
   }
 
-  // With sub-agents, clicking the icon folds them.
-  agentIcon(a, pic, subs) {
+  // With sub-agents or delegated workers, clicking the icon folds them.
+  agentIcon(a, pic, hasChildren) {
     return div()
       .id(`agent-fold-${a.address}`)
-      .when(subs.length > 0, (el) =>
+      .when(Boolean(hasChildren), (el) =>
         el.on_click((_e, cx) => {
           cx.stop_propagation();
           this.toggleFold(a.address, cx);

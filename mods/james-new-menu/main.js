@@ -707,6 +707,21 @@ export default class NewMenu extends View {
         )
         .child(
           this.row(
+            "proj-lead",
+            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
+            "Launch Project Lead",
+            () => {
+              setShared("james.projectLaunchReq", {
+                projectId: proj.id,
+                mode: "lead",
+                at: Date.now(),
+              });
+              closeOverlay();
+            },
+          ),
+        )
+        .child(
+          this.row(
             "proj-term",
             svg("icons/shell.svg").size(14),
             "New Space (Terminal only)",

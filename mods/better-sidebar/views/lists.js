@@ -280,6 +280,109 @@ export class Lists {
     return lines.join("\n");
   }
 
+  buildProjectLeadPrompt(proj) {
+    const base = this.buildProjectPrompt(proj);
+    const gate = proj?.defaultQualityGate ? `Default quality gate: \`${proj.defaultQualityGate}\`.` : "";
+    const integ = proj?.integrationBranch ? `Integration branch: \`${proj.integrationBranch}\`.` : "";
+    return [
+      base,
+      "",
+      "You are acting as the **Project Lead** (`JAMES_AGENT_ROLE=lead`).",
+      "Coordinate work by delegating isolated tasks to workers via `jh --agent agent delegate`, tracking them with `jh --agent agent workers`, integrating verified branches via `jh --agent agent merge-worker`, and keeping the lead ledger updated (`jh --agent lead status`).",
+      ...(gate ? [gate] : []),
+      ...(integ ? [integ] : []),
+    ].join("\n");
+  }
+
+  launchProjectLead(proj, cx) {
+    if (!proj) return;
+    const def = shared("james.defaultAgent");
+    const rawLeadCli = (proj.defaultLeadCli || "").trim();
+    const leadCliAlias = { antigravity: "agy" };
+    const leadCli = leadCliAlias[rawLeadCli.toLowerCase()] || rawLeadCli;
+    let baseArgv = leadCli ? [leadCli] : def?.run;
+    if (!baseArgv?.length) {
+      openOverlay({
+        mod: "james-settings",
+        kind: "dialog",
+        width: 720,
+        height: 580,
+        props: { section: "default-agent" },
+      });
+      return;
+    }
+    const leadModel = (proj.defaultLeadModel || "").trim();
+    if (leadModel) {
+      const bin = (baseArgv[0] ?? "").split("/").pop();
+      if (bin !== "opencode") {
+        const flag = bin === "codex" ? "-m" : "--model";
+        baseArgv = [...baseArgv, flag, leadModel];
+      }
+    }
+    const prompt = this.buildProjectLeadPrompt(proj);
+    const launch = this.agentLaunchArgs(baseArgv, prompt);
+    const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
+    let finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
+    finalArgv = [
+      "env",
+      "JAMES_AGENT_ROLE=lead",
+      `JAMES_PROJECT_ID=${proj.id}`,
+      `JAMES_PROJECT_NAME=${proj.name}`,
+      ...finalArgv,
+    ];
+
+    const rawFolder = proj.folders?.[0]?.path || (proj.machine ? "" : home());
+    const folder = !proj.machine
+      ? rawFolder.startsWith("~/")
+        ? `${home()}/${rawFolder.slice(2)}`
+        : rawFolder === "~"
+          ? home()
+          : rawFolder
+      : rawFolder;
+    const tabLabel = `Lead · ${proj.name}`.slice(0, 32);
+
+    const openSpaces = spaces();
+    const openSpace =
+      openSpaces.find((s) => (proj.spaceIds ?? []).includes(s.id)) ||
+      openSpaces.find((s) =>
+        (proj.folders ?? []).some((f) => {
+          const fp = (f.path || "").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
+          const sf = (s.folder || "").replace(/\/+$/, "");
+          return fp && (sf === fp || sf.startsWith(`${fp}/`));
+        }),
+      );
+
+    run("layout.select", { stack: "center-stage", child: "work" });
+    if (openSpace) {
+      run("space.select", { id: openSpace.id });
+      run("tab.new", {
+        space: openSpace.id,
+        name: tabLabel,
+        ...(folder ? { folder } : {}),
+        argv: finalArgv,
+        ...(launch.task ? { task: launch.task } : {}),
+      });
+    } else {
+      this.pendingAttachProjId = proj.id;
+      this.pendingSpaceIdsBefore = new Set(openSpaces.map((s) => s.id));
+      this.pendingLaunchSpec = null;
+      run("space.new", {
+        ...(folder ? { folder } : {}),
+        name: proj.name,
+        machine: proj.machine ?? "",
+        tab: tabLabel,
+        argv: finalArgv,
+        ...(launch.task ? { task: launch.task } : {}),
+      });
+      cx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
+      cx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
+    }
+
+    // Initialize lead ledger in background (non-blocking).
+    const jhBin = `${home()}/.local/bin/james-herdr`;
+    exec("env", ["JAMES_AGENT_ROLE=lead", jhBin, "--agent", "lead", "init", "--project", proj.id]).catch(() => null);
+  }
+
   handleProjectLaunchReq(req, cx) {
     if (!req || !req.projectId || req.at === this.lastProjectLaunchAt || req.at === shared("james.lastProjectLaunchAt")) {
       return;
@@ -291,6 +394,10 @@ export class Lists {
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = projects.find((p) => p.id === req.projectId);
     if (!proj) return;
+    if (req.mode === "lead") {
+      this.launchProjectLead(proj, cx);
+      return;
+    }
     const rawFolder = req.folder || proj.folders?.[0]?.path || (proj.machine ? "" : home());
     const folder = !proj.machine
       ? rawFolder.startsWith("~/")
@@ -619,12 +726,19 @@ export class Lists {
             runbookStr,
           ]);
         }
-        const [projRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, queueRes] = await Promise.all([
+        const [projRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, workersRaw, leadsRes, queueRes] = await Promise.all([
           readTextFile(`${dir}/projects.json`).catch(() => null),
           readTextFile(`${dir}/config.json`).catch(() => null),
           readTextFile(`${dir}/notes.json`).catch(() => null),
           readTextFile(`${dir}/routines.json`).catch(() => null),
           readTextFile(`${dir}/runbook.json`).catch(() => null),
+          readTextFile(`${dir}/workers.json`).catch(() => null),
+          exec("sh", [
+            "-c",
+            'd="$1/leads"; [ -d "$d" ] || exit 0; first=1; printf "{"; for f in "$d"/*/ledger.json; do [ -f "$f" ] || continue; k=$(basename "$(dirname "$f")"); [ $first -eq 0 ] && printf ","; first=0; printf "\"%s\":" "$k"; cat "$f"; done; printf "}"',
+            "leads",
+            dir,
+          ]).catch(() => ({ code: 1, stdout: "" })),
           exec("sh", [
             "-c",
             'q="$1/cmd-queue.jsonl"; [ -s "$q" ] || exit 0; tmp="$q.$$"; mv "$q" "$tmp" 2>/dev/null || exit 0; cat "$tmp"; rm -f "$tmp"',
@@ -632,6 +746,26 @@ export class Lists {
             dir,
           ]).catch(() => ({ code: 1, stdout: "" })),
         ]);
+        if (workersRaw && workersRaw !== this.lastWorkersRaw) {
+          this.lastWorkersRaw = workersRaw;
+          try {
+            const parsed = JSON.parse(workersRaw);
+            if (Array.isArray(parsed?.workers)) {
+              setShared("james.workers", parsed.workers);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (leadsRes?.code === 0 && leadsRes.stdout && leadsRes.stdout !== this.lastLeadsRaw) {
+          this.lastLeadsRaw = leadsRes.stdout;
+          try {
+            const parsed = JSON.parse(leadsRes.stdout);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              setShared("james.leads", parsed);
+              changed = true;
+            }
+          } catch {}
+        }
         if (projRaw && projRaw !== this.lastProjectsRaw) {
           this.lastProjectsRaw = projRaw;
           try {
@@ -763,7 +897,16 @@ export class Lists {
                       typeof cmd.memory === "boolean"
                         ? cmd.memory
                         : shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
-                    const finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
+                    let finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
+                    if (cmd.env && typeof cmd.env === "object") {
+                      const envPairs = Object.entries(cmd.env)
+                        .filter(([k, v]) => /^[A-Z_][A-Z0-9_]*$/i.test(k) && v != null && String(v) !== "")
+                        .map(([k, v]) => `${k}=${String(v)}`);
+                      if (envPairs.length > 0) {
+                        finalArgv = ["env", ...envPairs, ...finalArgv];
+                      }
+                    }
+                    const tabLabel = cmd.tabName || cmd.cli || def?.name || "Agent";
                     run("layout.select", { stack: "center-stage", child: "work" });
                     let targetSpaceId = cmd.spaceId || "";
                     const openSpaces = spaces();
@@ -798,22 +941,25 @@ export class Lists {
                         this.pendingAttachProjId = cmd.projectId;
                         this.pendingSpaceIdsBefore = new Set(openSpaces.map((s) => s.id));
                       }
+                      const launchFolder = cmd.folder || cmd.worktreePath || cmd.cwd || home();
                       run("space.new", {
                         ...(cmd.projectName ? { name: cmd.projectName } : {}),
-                        folder: cmd.folder || home(),
+                        folder: launchFolder,
                         // Explicit machine: project-local launches must not
                         // inherit a remote focused space's machine.
                         machine: cmd.machine ?? projForLaunch?.machine ?? "",
-                        tab: cmd.cli || def?.name || "Agent",
+                        tab: tabLabel,
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
                       });
                       spawnCx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
                       spawnCx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
                     } else {
+                      const launchFolder = cmd.folder || cmd.worktreePath || cmd.cwd || "";
                       run("tab.new", {
-                        name: cmd.cli || def?.name || "Agent",
+                        name: tabLabel,
                         ...(targetSpaceId ? { space: targetSpaceId } : {}),
+                        ...(launchFolder ? { folder: launchFolder } : {}),
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
                       });

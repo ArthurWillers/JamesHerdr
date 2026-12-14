@@ -633,6 +633,29 @@ export class Spaces {
             )
             .child(
               h_flex()
+                .id(`sidebar-project-lead-${p.id}`)
+                .size(18)
+                .flex_none()
+                .rounded(4)
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(t.dim)
+                .hover((s) => s.bg(t.selected).text_color(t.accent))
+                .tooltip(`Launch Project Lead for ${p.name}`)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_mouse_up("left", (_e, cx) => {
+                  cx.stop_propagation();
+                  setShared("james.projectLaunchReq", {
+                    projectId: p.id,
+                    mode: "lead",
+                    at: Date.now(),
+                  });
+                })
+                .child(svg("mods/better-sidebar/icons/layers.svg").size(11)),
+            )
+            .child(
+              h_flex()
                 .id(`sidebar-project-new-${p.id}`)
                 .size(18)
                 .flex_none()

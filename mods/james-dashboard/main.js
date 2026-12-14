@@ -3,7 +3,7 @@
 // Needs You spotlight, Projects Hub, Cross-Project Open To-dos, Apps quick-nav, Routines, and General Notes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Editor, EditorState } from "gpui-base";
-import { spaces, agents, panes, run, exec, openOverlay, theme, settings, shared, setShared, home, checking, notify as appNotify } from "herdr";
+import { spaces, agents, panes, run, exec, readTextFile, openOverlay, theme, settings, shared, setShared, home, checking, notify as appNotify } from "herdr";
 import { tr, currentLang } from "./i18n.js";
 
 const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
@@ -203,6 +203,11 @@ export default class JamesDashboard extends View {
     this.todoInput.on("submit", (_ev, icx) => this.addGeneralTodo(icx));
     this.newTodoPriority = "medium";
 
+    this.needReplyInput = InputState.new({ placeholder: "Type a reply to send via `jh agent send`..." });
+    this.needReplyTarget = "";
+    this.progressTails = {};
+    this.sendingNeedId = "";
+
     this.conversations = Array.isArray(shared("james.conversations.cache")) ? shared("james.conversations.cache") : [];
     this.convFilter = "all"; // "all" | "pinned" | "archived"
     this.convQuery = "";
@@ -222,9 +227,11 @@ export default class JamesDashboard extends View {
 
     if (!checking()) {
       this.refreshConversations(cx);
+      this.refreshProgressTails(cx);
       // The list is cheap to re-read on demand; polling slowly avoids spawning
       // `jh` (and the OpenCode CLI) every few seconds while the dashboard sits open.
       cx.timer.every(15000, (timerCx) => this.refreshConversations(timerCx, true));
+      cx.timer.every(6000, (timerCx) => this.refreshProgressTails(timerCx));
     }
 
     const t = theme();
@@ -267,6 +274,59 @@ export default class JamesDashboard extends View {
         setShared("james-notes.data", { ...all, [GLOBAL_KEY]: bucket });
         timerCx.notify();
       });
+    });
+  }
+
+  refreshProgressTails(cx) {
+    const workers = Array.isArray(shared("james.workers")) ? shared("james.workers") : [];
+    const attention = workers.filter(
+      (w) =>
+        w &&
+        (w.workerStatus === "needs_input" ||
+          w.workerStatus === "stuck" ||
+          w.workerStatus === "blocked"),
+    );
+    if (attention.length === 0) return;
+    cx.spawn(async (spawnCx) => {
+      let changed = false;
+      for (const wk of attention) {
+        const path = wk.progressPath || (wk.worktreePath ? `${wk.worktreePath}/PROGRESS.md` : "");
+        if (!path) continue;
+        const raw = await readTextFile(path).catch(() => null);
+        if (!raw) continue;
+        const tail = raw
+          .split("\n")
+          .map((l) => l.trimEnd())
+          .filter((l) => l.trim().length > 0)
+          .slice(-6)
+          .join("\n");
+        if (this.progressTails[wk.workerKey] !== tail) {
+          this.progressTails[wk.workerKey] = tail;
+          changed = true;
+        }
+      }
+      if (changed) spawnCx.notify();
+    });
+  }
+
+  sendAgentReply(targetId, address, message, clearInput, cx) {
+    const cleanMsg = String(message ?? "").trim();
+    if (!address || !cleanMsg) {
+      dashNotify({ title: "Reply skipped", body: !address ? "No live terminal address for this item." : "Message is empty." });
+      return;
+    }
+    this.sendingNeedId = targetId;
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      const res = await runJHRaw(["agent", "send", address, cleanMsg]);
+      this.sendingNeedId = "";
+      if (res?.ok) {
+        if (clearInput) this.needReplyInput.set_value("");
+        dashNotify({ title: "Sent to agent", body: `${address}: ${cleanMsg.slice(0, 100)}` });
+      } else {
+        dashNotify({ title: "Send failed", body: res?.error?.message || "Failed to send message" });
+      }
+      spawnCx.notify();
     });
   }
 
@@ -556,6 +616,20 @@ export default class JamesDashboard extends View {
     const blockedAgents = allAgents.filter((a) => a.status === "blocked");
     const doneAgents = allAgents.filter((a) => a.status === "done");
 
+    const allWorkers = Array.isArray(shared("james.workers")) ? shared("james.workers") : [];
+    const attentionWorkers = allWorkers.filter(
+      (w) =>
+        w &&
+        (w.workerStatus === "needs_input" ||
+          w.workerStatus === "stuck" ||
+          w.workerStatus === "blocked"),
+    );
+    const leadsMap = shared("james.leads") ?? {};
+    const stuckLeads = Object.entries(leadsMap)
+      .filter(([, l]) => l && l.status === "lead_stuck")
+      .map(([projectId, l]) => ({ projectId, ...l }));
+    const totalNeedsYou = blockedAgents.length + attentionWorkers.length + stuckLeads.length;
+
     const todoData = shared("james-todos.data") ?? {};
     const allOpenTodos = [];
     for (const [bucket, items] of Object.entries(todoData)) {
@@ -597,9 +671,9 @@ export default class JamesDashboard extends View {
     }
 
     const subtitle =
-      blockedAgents.length > 0 || workingAgents.length > 0
+      totalNeedsYou > 0 || workingAgents.length > 0
         ? tr("dash.summary_busy", {
-            blocked: blockedAgents.length,
+            blocked: totalNeedsYou,
             working: workingAgents.length,
           })
         : `${projects.length} projects · ${allSpaces.length} spaces · ${allOpenTodos.length} open to-dos`;
@@ -823,14 +897,14 @@ export default class JamesDashboard extends View {
                   "dash-kpi-agents",
                   ICON.sparkles,
                   tr("dash.agents_section"),
-                  blockedAgents.length > 0
-                    ? `${blockedAgents.length} ${tr("dash.needs_you").toLowerCase()}`
+                  totalNeedsYou > 0
+                    ? `${totalNeedsYou} ${tr("dash.needs_you").toLowerCase()}`
                     : `${workingAgents.length} ${tr("dash.working").toLowerCase()}`,
                   tr("dash.total_sub", {
                     total: allAgents.length,
                     done: doneAgents.length,
                   }),
-                  blockedAgents.length > 0
+                  totalNeedsYou > 0
                     ? t.blocked
                     : workingAgents.length > 0
                       ? t.working
@@ -875,8 +949,8 @@ export default class JamesDashboard extends View {
                   .flex_grow(2)
                   .min_w(0)
                   .gap(16)
-                  // Needs You Spotlight (only when agents are blocked)
-                  .when(blockedAgents.length > 0, (col) =>
+                  // Needs You Spotlight (blocked agents + needs_input/stuck workers + lead_stuck)
+                  .when(totalNeedsYou > 0, (col) =>
                     col.child(
                       v_flex()
                         .w_full()
@@ -902,7 +976,7 @@ export default class JamesDashboard extends View {
                                     .text_size(11)
                                     .font_weight(700)
                                     .text_color(t.blocked)
-                                    .child(`${tr("dash.needs_you_section")} (${blockedAgents.length})`)
+                                    .child(`${tr("dash.needs_you_section")} (${totalNeedsYou})`)
                                 )
                             )
                         )
@@ -910,6 +984,296 @@ export default class JamesDashboard extends View {
                           v_flex()
                             .p(10)
                             .gap(6)
+                            .children(
+                              attentionWorkers.map((wk) => {
+                                const proj = projById.get(wk.projectId);
+                                const tail = this.progressTails[wk.workerKey] || "";
+                                const addr = wk.address || wk.paneAddress || "";
+                                const liveAg = addr ? allAgents.find((a) => a.address === addr) : null;
+                                const liveHarnessStatus = liveAg?.status || "";
+                                const busy = this.sendingNeedId === wk.workerKey;
+                                return v_flex()
+                                  .id(`dash-wk-need-${wk.workerKey}`)
+                                  .px(12)
+                                  .py(9)
+                                  .gap(6)
+                                  .rounded(8)
+                                  .bg(t.raised)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .child(
+                                    h_flex()
+                                      .w_full()
+                                      .min_w(0)
+                                      .gap(8)
+                                      .items_center()
+                                      .child(div().size(8).rounded(4).flex_none().bg(t.blocked))
+                                      .child(
+                                        div()
+                                          .flex_1()
+                                          .min_w(0)
+                                          .truncate()
+                                          .text_size(12)
+                                          .font_weight(600)
+                                          .text_color(t.foreground)
+                                          .child(`${wk.role || "worker"} · ${wk.workerKey}${proj ? ` (${proj.name})` : ""}`)
+                                      )
+                                      .child(
+                                        div()
+                                          .px(6)
+                                          .py(2)
+                                          .rounded(4)
+                                          .bg(t.blocked + "22")
+                                          .text_size(10)
+                                          .font_weight(600)
+                                          .text_color(t.blocked)
+                                          .child(wk.workerStatus)
+                                      )
+                                      .when(Boolean(liveHarnessStatus), (el) =>
+                                        el.child(
+                                          div()
+                                            .px(6)
+                                            .py(2)
+                                            .rounded(4)
+                                            .bg(t.selected)
+                                            .text_size(10)
+                                            .text_color(t.muted)
+                                            .child(`harness: ${liveHarnessStatus}`)
+                                        )
+                                      )
+                                      .when(Boolean(wk.branch), (el) =>
+                                        el.child(
+                                          div()
+                                            .px(6)
+                                            .py(2)
+                                            .rounded(4)
+                                            .bg(t.selected)
+                                            .text_size(10)
+                                            .text_color(t.muted)
+                                            .child(wk.branch)
+                                        )
+                                      )
+                                  )
+                                  .when(Boolean(tail), (el) =>
+                                    el.child(
+                                      div()
+                                        .w_full()
+                                        .p(8)
+                                        .rounded(6)
+                                        .bg(t.background)
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .text_size(10.5)
+                                        .text_color(t.muted)
+                                        .child(tail)
+                                    )
+                                  )
+                                  .child(
+                                    h_flex()
+                                      .w_full()
+                                      .min_w(0)
+                                      .gap(6)
+                                      .items_center()
+                                      .child(
+                                        div()
+                                          .id(`dash-wk-approve-${wk.workerKey}`)
+                                          .px(9)
+                                          .py(4)
+                                          .rounded(5)
+                                          .border_1()
+                                          .border_color(t.accent)
+                                          .bg(t.accent + "22")
+                                          .text_size(10.5)
+                                          .font_weight(600)
+                                          .text_color(t.accent)
+                                          .cursor_pointer()
+                                          .hover((s) => s.bg(t.hover))
+                                          .on_mouse_down("left", (_ev, cx) => {
+                                            cx.stop_propagation();
+                                            this.sendAgentReply(wk.workerKey, addr, "Approved. Please proceed.", false, cx);
+                                          })
+                                          .child(busy ? "Sending..." : "Approve")
+                                      )
+                                      .child(
+                                        div()
+                                          .id(`dash-wk-send-${wk.workerKey}`)
+                                          .px(9)
+                                          .py(4)
+                                          .rounded(5)
+                                          .border_1()
+                                          .border_color(t.border)
+                                          .bg(t.selected)
+                                          .text_size(10.5)
+                                          .font_weight(600)
+                                          .text_color(t.foreground)
+                                          .cursor_pointer()
+                                          .hover((s) => s.bg(t.hover))
+                                          .on_mouse_down("left", (_ev, cx) => {
+                                            cx.stop_propagation();
+                                            this.sendAgentReply(wk.workerKey, addr, this.needReplyInput.value(), true, cx);
+                                          })
+                                          .child("Send Reply")
+                                      )
+                                      .when(Boolean(addr), (el) =>
+                                        el.child(
+                                          div()
+                                            .id(`dash-wk-focus-${wk.workerKey}`)
+                                            .px(9)
+                                            .py(4)
+                                            .rounded(5)
+                                            .border_1()
+                                            .border_color(t.border)
+                                            .bg(t.background)
+                                            .text_size(10.5)
+                                            .text_color(t.muted)
+                                            .cursor_pointer()
+                                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                                            .on_mouse_down("left", (_ev, cx) => {
+                                              cx.stop_propagation();
+                                              run("layout.select", { stack: "center-stage", child: "work" });
+                                              run("pane.focus", { terminal: addr });
+                                            })
+                                            .child(tr("dash.go_to_agent"))
+                                        )
+                                      )
+                                  );
+                              })
+                            )
+                            .children(
+                              stuckLeads.map((ld) => {
+                                const proj = projById.get(ld.projectId);
+                                const addr = ld.leadAddress || "";
+                                const leadId = `lead-${ld.projectId}`;
+                                const busy = this.sendingNeedId === leadId;
+                                return v_flex()
+                                  .id(`dash-lead-stuck-${ld.projectId}`)
+                                  .px(12)
+                                  .py(9)
+                                  .gap(6)
+                                  .rounded(8)
+                                  .bg(t.raised)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .child(
+                                    h_flex()
+                                      .w_full()
+                                      .min_w(0)
+                                      .gap(8)
+                                      .items_center()
+                                      .child(div().size(8).rounded(4).flex_none().bg(t.blocked))
+                                      .child(
+                                        div()
+                                          .flex_1()
+                                          .min_w(0)
+                                          .truncate()
+                                          .text_size(12)
+                                          .font_weight(600)
+                                          .text_color(t.foreground)
+                                          .child(`Project Lead · ${proj?.name || ld.projectId}`)
+                                      )
+                                      .child(
+                                        div()
+                                          .px(6)
+                                          .py(2)
+                                          .rounded(4)
+                                          .bg(t.blocked + "22")
+                                          .text_size(10)
+                                          .font_weight(600)
+                                          .text_color(t.blocked)
+                                          .child("lead_stuck")
+                                      )
+                                  )
+                                  .child(
+                                    h_flex()
+                                      .w_full()
+                                      .min_w(0)
+                                      .gap(6)
+                                      .items_center()
+                                      .child(
+                                        div()
+                                          .id(`dash-lead-approve-${ld.projectId}`)
+                                          .px(9)
+                                          .py(4)
+                                          .rounded(5)
+                                          .border_1()
+                                          .border_color(t.accent)
+                                          .bg(t.accent + "22")
+                                          .text_size(10.5)
+                                          .font_weight(600)
+                                          .text_color(t.accent)
+                                          .cursor_pointer()
+                                          .hover((s) => s.bg(t.hover))
+                                          .on_mouse_down("left", (_ev, cx) => {
+                                            cx.stop_propagation();
+                                            this.sendAgentReply(leadId, addr, "Approved. Please continue.", false, cx);
+                                          })
+                                          .child(busy ? "Sending..." : "Approve")
+                                      )
+                                      .child(
+                                        div()
+                                          .id(`dash-lead-send-${ld.projectId}`)
+                                          .px(9)
+                                          .py(4)
+                                          .rounded(5)
+                                          .border_1()
+                                          .border_color(t.border)
+                                          .bg(t.selected)
+                                          .text_size(10.5)
+                                          .font_weight(600)
+                                          .text_color(t.foreground)
+                                          .cursor_pointer()
+                                          .hover((s) => s.bg(t.hover))
+                                          .on_mouse_down("left", (_ev, cx) => {
+                                            cx.stop_propagation();
+                                            this.sendAgentReply(leadId, addr, this.needReplyInput.value(), true, cx);
+                                          })
+                                          .child("Send Reply")
+                                      )
+                                      .when(Boolean(addr), (el) =>
+                                        el.child(
+                                          div()
+                                            .id(`dash-lead-focus-${ld.projectId}`)
+                                            .px(9)
+                                            .py(4)
+                                            .rounded(5)
+                                            .border_1()
+                                            .border_color(t.border)
+                                            .bg(t.background)
+                                            .text_size(10.5)
+                                            .text_color(t.muted)
+                                            .cursor_pointer()
+                                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                                            .on_mouse_down("left", (_ev, cx) => {
+                                              cx.stop_propagation();
+                                              run("layout.select", { stack: "center-stage", child: "work" });
+                                              run("pane.focus", { terminal: addr });
+                                            })
+                                            .child(tr("dash.go_to_agent"))
+                                        )
+                                      )
+                                  );
+                              })
+                            )
+                            .when(attentionWorkers.length > 0 || stuckLeads.length > 0, (box) =>
+                              box.child(
+                                div()
+                                  .w_full()
+                                  .min_w(0)
+                                  .rounded(6)
+                                  .border_1()
+                                  .border_color(t.border)
+                                  .bg(t.raised)
+                                  .px(8)
+                                  .py(4)
+                                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                                  .child(
+                                    Input.new(this.needReplyInput)
+                                      .w_full()
+                                      .text_size(11)
+                                      .text_color(t.foreground)
+                                  )
+                              )
+                            )
                             .children(
                               blockedAgents.map((a) => {
                                 const sp = spaceById.get(a.space);
