@@ -646,10 +646,12 @@ export class Spaces {
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_mouse_up("left", (_e, cx) => {
                   cx.stop_propagation();
-                  setShared("james.projectLaunchReq", {
-                    projectId: p.id,
-                    mode: "lead",
-                    at: Date.now(),
+                  openOverlay({
+                    mod: "james-new-menu",
+                    kind: "popup",
+                    width: 280,
+                    height: 460,
+                    props: { projectId: p.id, lead: true },
                   });
                 })
                 .child(svg("mods/better-sidebar/icons/layers.svg").size(11)),

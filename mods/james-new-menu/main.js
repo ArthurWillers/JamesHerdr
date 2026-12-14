@@ -76,6 +76,8 @@ export default class NewMenu extends View {
     // a harness + model, then launch in the local Central space. The normal
     // space "+" menu no longer carries a Central entry.
     this.central = !!p.central;
+    this.leadMode = !!p.lead;
+    this.leadOpenedDirectly = !!p.lead;
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = this.projectId ? projects.find((x) => x.id === this.projectId) : null;
     const targetSpace = this.targetSpaceId
@@ -184,6 +186,108 @@ export default class NewMenu extends View {
       : space?.id
         ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
         : null;
+    if (this.leadMode && proj) {
+      const configuredLabel = proj.defaultLeadCli || proj.defaultLeadModel
+        ? `Project Default (${[proj.defaultLeadCli || defaultAgent?.name || "default", proj.defaultLeadModel].filter(Boolean).join(" · ")})`
+        : "Project Default";
+      const rows = installedAll;
+      return v_flex()
+        .min_h(0)
+        .w_full()
+        .h(Math.min(460, 110 + Math.max(2, rows.length + 1) * 31))
+        .bg(t.popover)
+        .p(5)
+        .text_size(12.8)
+        .id("new-menu-lead-picker")
+        .track_focus(this.handle)
+        .child(
+          h_flex()
+            .px(6)
+            .py(6)
+            .gap(8)
+            .items_center()
+            .when(!this.leadOpenedDirectly, (el) =>
+              el.child(
+                h_flex()
+                  .id("lead-picker-back")
+                  .px(7)
+                  .py(2)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .border_1()
+                  .border_color(t.border)
+                  .hover((s) => s.bg(t.hover))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    this.leadMode = false;
+                    cx.notify();
+                  })
+                  .child(div().text_size(11).text_color(t.muted).child("← Back")),
+              ),
+            )
+            .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Project Lead · ${proj.name}`)),
+        )
+        .child(div().h(1).mx(4).mb(4).bg(t.border))
+        .child(
+          this.row(
+            "lead-project-default",
+            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
+            configuredLabel,
+            () => {
+              setShared("james.projectLaunchReq", {
+                projectId: proj.id,
+                mode: "lead",
+                at: Date.now(),
+              });
+            },
+          ),
+        )
+        .child(
+          v_flex()
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .children(
+              rows.map((a) =>
+                h_flex()
+                  .id(`lead-agent-${a.key}`)
+                  .h(31)
+                  .px(9)
+                  .gap(10)
+                  .rounded(7)
+                  .items_center()
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.selected))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    if (supportsModelFlag(a)) {
+                      this.leadPickForLaunch = true;
+                      this.openModelPicker(a, cx);
+                    } else {
+                      setShared("james.projectLaunchReq", {
+                        projectId: proj.id,
+                        mode: "lead",
+                        cli: agentBin(a),
+                        model: "__default__",
+                        at: Date.now(),
+                      });
+                      closeOverlay(props().overlay);
+                    }
+                  })
+                  .child(
+                    a.tint
+                      ? svg(a.icon).size(14).flex_none().text_color(t.accent)
+                      : image(a.icon).w(14).h(14).flex_none(),
+                  )
+                  .child(div().flex_1().min_w(0).truncate().child(a.name))
+                  .when(supportsModelFlag(a), (el) =>
+                    el.child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
+                  ),
+              ),
+            ),
+        );
+    }
+
     if (proj) {
       const md = `${dir}/projects/${proj.id}.md`;
       const folders = (proj.folders ?? []).map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`).join("\n");
@@ -222,6 +326,108 @@ export default class NewMenu extends View {
     const baseArgv = withPresetArgs(this.lastResumeSpec.argv, this.launchPreset);
     const argv = this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
     const label = this.lastConv.title ? `Resume: ${this.lastConv.title.slice(0, 24)}` : "Resume session";
+    if (this.leadMode && proj) {
+      const configuredLabel = proj.defaultLeadCli || proj.defaultLeadModel
+        ? `Project Default (${[proj.defaultLeadCli || defaultAgent?.name || "default", proj.defaultLeadModel].filter(Boolean).join(" · ")})`
+        : "Project Default";
+      const rows = installedAll;
+      return v_flex()
+        .min_h(0)
+        .w_full()
+        .h(Math.min(460, 110 + Math.max(2, rows.length + 1) * 31))
+        .bg(t.popover)
+        .p(5)
+        .text_size(12.8)
+        .id("new-menu-lead-picker")
+        .track_focus(this.handle)
+        .child(
+          h_flex()
+            .px(6)
+            .py(6)
+            .gap(8)
+            .items_center()
+            .when(!this.leadOpenedDirectly, (el) =>
+              el.child(
+                h_flex()
+                  .id("lead-picker-back")
+                  .px(7)
+                  .py(2)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .border_1()
+                  .border_color(t.border)
+                  .hover((s) => s.bg(t.hover))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    this.leadMode = false;
+                    cx.notify();
+                  })
+                  .child(div().text_size(11).text_color(t.muted).child("← Back")),
+              ),
+            )
+            .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Project Lead · ${proj.name}`)),
+        )
+        .child(div().h(1).mx(4).mb(4).bg(t.border))
+        .child(
+          this.row(
+            "lead-project-default",
+            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
+            configuredLabel,
+            () => {
+              setShared("james.projectLaunchReq", {
+                projectId: proj.id,
+                mode: "lead",
+                at: Date.now(),
+              });
+            },
+          ),
+        )
+        .child(
+          v_flex()
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .children(
+              rows.map((a) =>
+                h_flex()
+                  .id(`lead-agent-${a.key}`)
+                  .h(31)
+                  .px(9)
+                  .gap(10)
+                  .rounded(7)
+                  .items_center()
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.selected))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    if (supportsModelFlag(a)) {
+                      this.leadPickForLaunch = true;
+                      this.openModelPicker(a, cx);
+                    } else {
+                      setShared("james.projectLaunchReq", {
+                        projectId: proj.id,
+                        mode: "lead",
+                        cli: agentBin(a),
+                        model: "__default__",
+                        at: Date.now(),
+                      });
+                      closeOverlay(props().overlay);
+                    }
+                  })
+                  .child(
+                    a.tint
+                      ? svg(a.icon).size(14).flex_none().text_color(t.accent)
+                      : image(a.icon).w(14).h(14).flex_none(),
+                  )
+                  .child(div().flex_1().min_w(0).truncate().child(a.name))
+                  .when(supportsModelFlag(a), (el) =>
+                    el.child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
+                  ),
+              ),
+            ),
+        );
+    }
+
     if (proj) {
       setShared("james.projectLaunchReq", {
         projectId: proj.id,
@@ -314,7 +520,7 @@ export default class NewMenu extends View {
               const parsed = JSON.parse(jhRes.stdout);
               const items = parsed?.data?.models;
               if (Array.isArray(items) && items.length > 0) {
-                const list = items.map((m) => m.label || m.id).filter(Boolean);
+                const list = items.map((m) => m.id || m.label).filter(Boolean);
                 setShared(cacheKey, list);
                 this.loadingModels = false;
                 spawnCx.notify();
@@ -359,16 +565,14 @@ export default class NewMenu extends View {
     if (!agent?.installed || !supportsModelFlag(agent)) return null;
     const t = theme();
     const picked = this.selectedModels[agent.key] || "";
-    const label = picked ? (picked.length > 18 ? picked.slice(0, 17) + "…" : picked) : "Model";
+    const label = picked ? (picked.length > 18 ? picked.slice(0, 17) + "…" : picked) : "Choose model →";
     return h_flex()
       .id(`pick-model-${agent.key}${idSuffix ? `-${idSuffix}` : ""}`)
       .px(6)
       .py(1)
       .rounded(4)
       .cursor_pointer()
-      .border_1()
-      .border_color(picked ? t.accent : t.border)
-      .when(Boolean(picked), (el) => el.bg(t.accent + "22"))
+      .when(Boolean(picked), (el) => el.border_1().border_color(t.accent).bg(t.accent + "22"))
       .hover((s) => s.bg(t.hover))
       .tooltip(picked ? `Model: ${picked}` : "Choose model")
       .on_mouse_down("left", (_ev, cx) => {
@@ -377,7 +581,7 @@ export default class NewMenu extends View {
       })
       .child(
         div()
-          .text_size(10)
+          .text_size(10.5)
           .text_color(picked ? t.accent : t.dim)
           .child(label),
       );
@@ -480,11 +684,12 @@ export default class NewMenu extends View {
               .on_mouse_down("left", (_ev, cx) => {
                 cx.stop_propagation();
                 this.modelPickerAgent = null;
+                this.leadPickForLaunch = false;
                 cx.notify();
               })
               .child(div().text_size(11).text_color(t.muted).child("← Back")),
           )
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Model for ${agent.name}`)),
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(this.leadPickForLaunch ? `Lead Model · ${agent.name}` : `Model for ${agent.name}`)),
       )
       .child(div().h(1).mx(4).mb(4).bg(t.border))
       .child(
@@ -499,6 +704,17 @@ export default class NewMenu extends View {
           .hover((s) => s.bg(t.selected))
           .on_mouse_down("left", (_ev, cx) => {
             cx.stop_propagation();
+            if (this.leadPickForLaunch && this.projectId) {
+              setShared("james.projectLaunchReq", {
+                projectId: this.projectId,
+                mode: "lead",
+                cli: agentBin(agent),
+                model: "__default__",
+                at: Date.now(),
+              });
+              closeOverlay(props().overlay);
+              return;
+            }
             delete this.selectedModels[agent.key];
             this.modelPickerAgent = null;
             cx.notify();
@@ -531,6 +747,17 @@ export default class NewMenu extends View {
                 .hover((s) => s.bg(t.selected))
                 .on_mouse_down("left", (_ev, cx) => {
                   cx.stop_propagation();
+                  if (this.leadPickForLaunch && this.projectId) {
+                    setShared("james.projectLaunchReq", {
+                      projectId: this.projectId,
+                      mode: "lead",
+                      cli: agentBin(agent),
+                      model: m,
+                      at: Date.now(),
+                    });
+                    closeOverlay(props().overlay);
+                    return;
+                  }
                   this.selectedModels[agent.key] = m;
                   this.modelPickerAgent = null;
                   cx.notify();
@@ -565,6 +792,108 @@ export default class NewMenu extends View {
     const defaultAgent = defKey ? installedAll.find(a => a.key === defKey) : null;
     const installed = defaultAgent ? installedAll.filter(a => a.key !== defaultAgent.key) : installedAll;
     const choices = installed;
+
+    if (this.leadMode && proj) {
+      const configuredLabel = proj.defaultLeadCli || proj.defaultLeadModel
+        ? `Project Default (${[proj.defaultLeadCli || defaultAgent?.name || "default", proj.defaultLeadModel].filter(Boolean).join(" · ")})`
+        : "Project Default";
+      const rows = installedAll;
+      return v_flex()
+        .min_h(0)
+        .w_full()
+        .h(Math.min(460, 110 + Math.max(2, rows.length + 1) * 31))
+        .bg(t.popover)
+        .p(5)
+        .text_size(12.8)
+        .id("new-menu-lead-picker")
+        .track_focus(this.handle)
+        .child(
+          h_flex()
+            .px(6)
+            .py(6)
+            .gap(8)
+            .items_center()
+            .when(!this.leadOpenedDirectly, (el) =>
+              el.child(
+                h_flex()
+                  .id("lead-picker-back")
+                  .px(7)
+                  .py(2)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .border_1()
+                  .border_color(t.border)
+                  .hover((s) => s.bg(t.hover))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    this.leadMode = false;
+                    cx.notify();
+                  })
+                  .child(div().text_size(11).text_color(t.muted).child("← Back")),
+              ),
+            )
+            .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Project Lead · ${proj.name}`)),
+        )
+        .child(div().h(1).mx(4).mb(4).bg(t.border))
+        .child(
+          this.row(
+            "lead-project-default",
+            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
+            configuredLabel,
+            () => {
+              setShared("james.projectLaunchReq", {
+                projectId: proj.id,
+                mode: "lead",
+                at: Date.now(),
+              });
+            },
+          ),
+        )
+        .child(
+          v_flex()
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .children(
+              rows.map((a) =>
+                h_flex()
+                  .id(`lead-agent-${a.key}`)
+                  .h(31)
+                  .px(9)
+                  .gap(10)
+                  .rounded(7)
+                  .items_center()
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.selected))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    if (supportsModelFlag(a)) {
+                      this.leadPickForLaunch = true;
+                      this.openModelPicker(a, cx);
+                    } else {
+                      setShared("james.projectLaunchReq", {
+                        projectId: proj.id,
+                        mode: "lead",
+                        cli: agentBin(a),
+                        model: "__default__",
+                        at: Date.now(),
+                      });
+                      closeOverlay(props().overlay);
+                    }
+                  })
+                  .child(
+                    a.tint
+                      ? svg(a.icon).size(14).flex_none().text_color(t.accent)
+                      : image(a.icon).w(14).h(14).flex_none(),
+                  )
+                  .child(div().flex_1().min_w(0).truncate().child(a.name))
+                  .when(supportsModelFlag(a), (el) =>
+                    el.child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
+                  ),
+              ),
+            ),
+        );
+    }
 
     if (proj) {
       const folders = proj.folders ?? [];
@@ -706,19 +1035,23 @@ export default class NewMenu extends View {
           el.child(this.resumeLastRow(space, proj)),
         )
         .child(
-          this.row(
-            "proj-lead",
-            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
-            "Launch Project Lead",
-            () => {
-              setShared("james.projectLaunchReq", {
-                projectId: proj.id,
-                mode: "lead",
-                at: Date.now(),
-              });
-              closeOverlay();
-            },
-          ),
+          h_flex()
+            .id("proj-lead")
+            .h(31)
+            .px(9)
+            .gap(10)
+            .rounded(7)
+            .items_center()
+            .cursor_pointer()
+            .hover((s) => s.bg(t.selected))
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              this.leadMode = true;
+              cx.notify();
+            })
+            .child(svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent))
+            .child(div().flex_1().min_w(0).truncate().child("Launch Project Lead"))
+            .child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
         )
         .child(
           this.row(

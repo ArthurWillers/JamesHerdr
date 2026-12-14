@@ -294,10 +294,10 @@ export class Lists {
     ].join("\n");
   }
 
-  launchProjectLead(proj, cx) {
+  launchProjectLead(proj, cx, opts = {}) {
     if (!proj) return;
     const def = shared("james.defaultAgent");
-    const rawLeadCli = (proj.defaultLeadCli || "").trim();
+    const rawLeadCli = (opts.cli ?? proj.defaultLeadCli ?? "").trim();
     const leadCliAlias = { antigravity: "agy" };
     const leadCli = leadCliAlias[rawLeadCli.toLowerCase()] || rawLeadCli;
     let baseArgv = leadCli ? [leadCli] : def?.run;
@@ -311,7 +311,7 @@ export class Lists {
       });
       return;
     }
-    const leadModel = (proj.defaultLeadModel || "").trim();
+    const leadModel = opts.model === "__default__" ? "" : (opts.model ?? proj.defaultLeadModel ?? "").trim();
     if (leadModel) {
       const bin = (baseArgv[0] ?? "").split("/").pop();
       if (bin !== "opencode") {
@@ -395,7 +395,7 @@ export class Lists {
     const proj = projects.find((p) => p.id === req.projectId);
     if (!proj) return;
     if (req.mode === "lead") {
-      this.launchProjectLead(proj, cx);
+      this.launchProjectLead(proj, cx, { cli: req.cli, model: req.model });
       return;
     }
     const rawFolder = req.folder || proj.folders?.[0]?.path || (proj.machine ? "" : home());
