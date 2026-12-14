@@ -106,6 +106,29 @@ Prefer these `jh --agent` commands over raw shell/git/file dumps to save 60%–9
 - `jh --agent search <pattern> [dir] [--glob G] [--fixed] [-i]` — ripgrep wrapper that skips lockfiles/generated/minified files and caps matches per file
 - `jh --agent to-md <file-or-url> [--max-chars N] [--out <file>]` — converts PDF/DOCX/XLSX/PPTX/HTML/URLs via Microsoft `markitdown` (or `defuddle`), summarizes large JSON schemas, and formats CSVs as compact Markdown tables
 - `jh --agent tokens status` — check installed token-saving tools (`rtk`, `markitdown`, `rg`, `fd`, `jq`, `tree-sitter`) and `useRtk` setting
+
+## 9. Three-Level Orchestration (`JAMES_AGENT_ROLE=lead`)
+When running with `JAMES_AGENT_ROLE=lead` (launched via **Launch Project Lead** in `better-sidebar` or `env JAMES_AGENT_ROLE=lead ...`), you act as the **Project Lead** for `$JAMES_PROJECT_ID` (`$JAMES_PROJECT_NAME`):
+- **Scope & Discipline**: Always resolve project context via `jh --agent project context` (honors `$JAMES_PROJECT_ID` automatically). Do not edit application code directly when delegating; decompose work into 2–7 atomic subtasks in the Lead DAG (`tasks.json`) and delegate isolated workers.
+- **Lead Ledgers & DAG (`jh lead`)**:
+  - `jh --agent lead init [--project P]` — initialize Lead ledger under `~/.local/share/james-herdr/leads/<project>/` (0700/0600)
+  - `jh --agent lead status [--project P]` — inspect Lead status, active workers, circuit-breaker counters, and DAG progress
+  - `jh --agent lead tasks <set|list|update> ...` — manage `tasks.json` subtasks (`depends_on` is validated acyclic; downstream tasks cannot integrate before dependencies are merged)
+  - `jh --agent lead record-error` / `checkpoint` / `check` — deterministic circuit breakers (default caps: max 4 concurrent workers, 3× same error, 15min no-progress -> `stuck`, 60min worker / 90min lead, checkpoint at 60% context or 2 compactions, `lead_stuck` detection)
+- **Delegation (`jh agent delegate`)**:
+  - `jh --agent agent delegate --task "<desc>" [--role implementer|reviewer|tester|researcher] [--mode assign|handoff] [--no-worktree] [--wait] [--gate "<cmd>"] [--cli <bin>] [--model <m>] [--env-allow ".env.example"] [--target-branch <branch>] [--request-id <id>] [--dry-run]`
+  - Creates an isolated git worktree **outside** the repo (`WorktreeBase`), branch `jh/<slug>`, copies allowlisted `.env` files with `0600`, allocates disjoint port blocks (`ports.json`), writes `PROGRESS.md`, and requires `--gate` or project `DefaultQualityGate` for write roles.
+  - Always pass `--request-id <id>` on write operations (`delegate`, `merge-worker`, `send`, `resume`, `handoff`) for atomic idempotency.
+- **Monitoring, Review & Safe Integration**:
+  - `jh --agent agent workers [--project P]` — list workers and reconcile `workers.json` against `git worktree list --porcelain -z` (quarantines divergences without destructive sweeps)
+  - `jh --agent agent merge-worker <worker-key> [--integration <branch>] [--cleanup] [--approve-main] [--request-id <id>]` — runs pre-merge checklist (green gate on HEAD, independent reviewer harness when available, `merge --no-commit --no-ff`, secret scan on `base..HEAD`, `git diff --check`), FIFO integration branch, 2-gate safe cleanup (never `git worktree remove --force`), rollback via `git revert` only.
+  - `jh --agent agent resume <worker-key>` — resume on the same worktree/branch (max 2 resumes, preserves commits & artifacts)
+  - `jh --agent agent handoff <worker-key> --to <harness>` — structured handoff package with verbatim user request (automatic manual fallback for stub harnesses)
+
+## 10. MCP Server (`jh mcp`) & Harness Registration
+`jh mcp` runs a stdlib-only stdio JSON-RPC 2.0 MCP server (`james-herdr`) over the same CLI core, exposing `herdr_project_context`, `herdr_delegate`, `herdr_workers`, `herdr_merge_worker`, `herdr_send`, `herdr_resume`, `herdr_handoff`, and `herdr_batch` (max 32 steps, 30s/step, 60s total, 512KB cap; `wait`/`merge`/`resume`/`handoff` excluded from batch). Note: `jh mcp` runs the server, while `jh harness mcp` manages external harness MCP configs.
+- `jh --agent harness mcp register [--harness <id> | --all] [--dry-run]` — register `james-herdr` stdio MCP server in installed harnesses (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `qwen`, `kimi`; `pi` outputs a manual snippet) without auto-enabling trust/auto-approve
+- `jh --agent harness mcp unregister [--harness <id> | --all] [--dry-run]` — cleanly remove `james-herdr` from harness MCP configs
 EOF
 
 ln -sf "$DATA_DIR/HERDR_AGENT.md" "$DATA_DIR/AGENTS.md"
