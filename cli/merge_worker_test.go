@@ -492,3 +492,108 @@ func TestMergeWorkerIntegrationBranchFIFOAndTwoGateCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeWorkerGateInheritsSanitizedHostEnv(t *testing.T) {
+	tmp := setupTestEnv(t)
+	agentMode = true
+	defer func() { agentMode = false }()
+
+	repo := filepath.Join(tmp, "repo-gate-env")
+	initTempGitRepo(t, repo)
+	configureTestGitIdentity(t, repo)
+
+	expectedHome := filepath.Join(tmp, "host-home")
+	if err := os.MkdirAll(expectedHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", expectedHome)
+
+	expectedPath := os.Getenv("PATH")
+	if expectedPath == "" || !filepath.IsAbs(strings.Split(expectedPath, string(os.PathListSeparator))[0]) {
+		expectedPath = "/usr/bin:/bin"
+		t.Setenv("PATH", expectedPath)
+	}
+
+	const sentinelSecretVal = "do-not-leak-secret-123"
+	const sentinelTokenVal = "ghp_sentinel_token_456"
+	t.Setenv("SENTINEL_API_SECRET", sentinelSecretVal)
+	t.Setenv("GITHUB_TOKEN", sentinelTokenVal)
+
+	gateCmd := `set -e
+echo "GATE_HOME=$HOME"
+echo "GATE_PATH=$PATH"
+echo "GATE_SECRET=$SENTINEL_API_SECRET"
+echo "GATE_TOKEN=$GITHUB_TOKEN"
+[ -n "$HOME" ] && [ "${HOME#/}" != "$HOME" ]
+[ -n "$PATH" ] && [ "${PATH#/}" != "$PATH" ]
+[ -z "$SENTINEL_API_SECRET" ]
+[ -z "$GITHUB_TOKEN" ]`
+
+	wk, wtPath, _ := delegateTestWorker(t, repo, "gate-env", "Verify gate host env", "claude", gateCmd, "")
+
+	if err := os.WriteFile(filepath.Join(wtPath, "env-ok.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRunTest(t, wtPath, "add", "env-ok.txt")
+	gitRunTest(t, wtPath, "commit", "-m", "add env-ok.txt")
+
+	origLookPath := secretScanLookPath
+	defer func() { secretScanLookPath = origLookPath }()
+	fakeBin := makeFakeGitleaks(t, tmp, 0, "no leaks found")
+	secretScanLookPath = func(file string) (string, error) {
+		if file == "gitleaks" {
+			return fakeBin, nil
+		}
+		return "", errors.New("not found")
+	}
+
+	code, out := captureStdout(t, func() int {
+		return runAgent([]string{
+			"merge-worker", wk,
+			"--reviewer-cli", "codex",
+			"--reviewer-verdict", "approved",
+		})
+	})
+	if code != 0 {
+		t.Fatalf("expected merge-worker to pass gate with host HOME/PATH, got code=%d: %s", code, out)
+	}
+
+	var resp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Checklist []MergeCheckItem `json:"checklist"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil || !resp.OK {
+		t.Fatalf("invalid merge-worker response: %s", out)
+	}
+
+	var logPath string
+	for _, it := range resp.Data.Checklist {
+		if it.Name == "gate_green_on_head" {
+			if it.Status != "pass" {
+				t.Fatalf("expected gate_green_on_head=pass, got %q (%s)", it.Status, it.Message)
+			}
+			if lp, ok := it.Details["logPath"].(string); ok {
+				logPath = lp
+			}
+		}
+	}
+	if logPath == "" {
+		t.Fatalf("expected gate_green_on_head logPath in checklist: %+v", resp.Data.Checklist)
+	}
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("failed to read gate log %s: %v", logPath, err)
+	}
+	logStr := string(logBytes)
+	if !strings.Contains(logStr, "GATE_HOME="+expectedHome) {
+		t.Fatalf("expected GATE_HOME=%s in gate log, got:\n%s", expectedHome, logStr)
+	}
+	if !strings.Contains(logStr, "GATE_PATH="+expectedPath) {
+		t.Fatalf("expected GATE_PATH=%s in gate log, got:\n%s", expectedPath, logStr)
+	}
+	if strings.Contains(logStr, sentinelSecretVal) || strings.Contains(logStr, sentinelTokenVal) {
+		t.Fatalf("sentinel secret leaked into merge gate env:\n%s", logStr)
+	}
+}
