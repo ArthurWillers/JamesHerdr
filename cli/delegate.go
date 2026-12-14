@@ -268,6 +268,31 @@ func sanitizeWorkerEnv(in map[string]string) map[string]string {
 	return out
 }
 
+// mergeSanitizedHostEnv builds a worker environment by copying non-secret
+// variables from environ (filtered via isSecretEnvKey) and applying base
+// overrides on top.
+func mergeSanitizedHostEnv(base map[string]string, environ []string) map[string]string {
+	out := make(map[string]string, len(environ)+len(base))
+	for _, kv := range environ {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := kv[:eq]
+		if isSecretEnvKey(k) {
+			continue
+		}
+		out[k] = kv[eq+1:]
+	}
+	for k, v := range base {
+		if isSecretEnvKey(k) {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func buildSandboxPlan(worktreePath, progressPath string, workerEnv map[string]string, cliArg string) SandboxPlan {
 	mounts := []SandboxMount{}
 	for _, roDir := range []string{"/usr", "/bin", "/lib", "/lib64", "/etc"} {

@@ -503,16 +503,17 @@ func checkGateGreenOnHead(rec WorkerRecord, workerHeadSHA string, gateTimeout ti
 		}, nil
 	}
 
-	workerEnv := map[string]string{
+	workerOverrides := map[string]string{
 		"JAMES_WORKER_KEY": rec.WorkerKey,
 		"JAMES_PROJECT_ID": rec.ProjectID,
 	}
 	if rec.PortStart > 0 && rec.PortEnd >= rec.PortStart {
-		workerEnv["JAMES_PORT_BASE"] = fmt.Sprintf("%d", rec.PortStart)
-		workerEnv["JAMES_PORT_END"] = fmt.Sprintf("%d", rec.PortEnd)
-		workerEnv["JAMES_PORT_RANGE"] = fmt.Sprintf("%d-%d", rec.PortStart, rec.PortEnd)
-		workerEnv["PORT"] = fmt.Sprintf("%d", rec.PortStart)
+		workerOverrides["JAMES_PORT_BASE"] = fmt.Sprintf("%d", rec.PortStart)
+		workerOverrides["JAMES_PORT_END"] = fmt.Sprintf("%d", rec.PortEnd)
+		workerOverrides["JAMES_PORT_RANGE"] = fmt.Sprintf("%d-%d", rec.PortStart, rec.PortEnd)
+		workerOverrides["PORT"] = fmt.Sprintf("%d", rec.PortStart)
 	}
+	workerEnv := mergeSanitizedHostEnv(workerOverrides, os.Environ())
 	res := runQualityGate(rec, workerEnv, gateTimeout)
 	if !res.Passed {
 		return MergeCheckItem{
