@@ -95,8 +95,7 @@ const ICON = {
 export const DEFAULT_PROMPT =
   "Analyze the git diff below and write a git commit message following the Conventional Commits specification:\n" +
   "1. First line: <type>(<optional scope>): <concise summary in imperative mood, max 72 chars>\n" +
-  "2. Second line: blank\n" +
-  "3. Body: concise bullet points (- ...) explaining the key changes and why they were made.";
+  "2. Body: ONLY include a blank line followed by concise bullet points (- ...) if the diff is large, complex, or needs extra context/why. For small or straightforward changes, output ONLY the single first line (no blank line, no body).";
 
 const PATH_EXPORT =
   'export PATH="$HOME/.local/share/mise/installs/antigravity-cli/latest:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:$PATH"; ';
