@@ -401,9 +401,94 @@ export default class JamesSettings extends View {
       rows: 5,
     });
     this.projInstrInput.on("change", (_ev, cx) => {
-      if (!this.projectId) return;
+      if (!this.projectId || this.syncingProjInputs) return;
       this.mutateProject(this.projectId, (p) => ({ ...p, instructions: this.projInstrInput.value() }), cx);
     });
+
+    this.syncingProjInputs = false;
+    const mkProjOrchInput = (placeholder, initVal, patchFn) => {
+      const st = InputState.new({ placeholder, value: initVal ?? "" });
+      st.on("change", (_ev, cx) => {
+        if (!this.projectId || this.syncingProjInputs) return;
+        this.mutateProject(this.projectId, (p) => patchFn(p, st.value()), cx);
+      });
+      return st;
+    };
+    const parsePosInt = (raw) => {
+      const n = parseInt(String(raw ?? "").trim(), 10);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    const parseCsv = (raw) =>
+      String(raw ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const setOptStr = (p, key, val) => {
+      const clean = String(val ?? "").trim();
+      const next = { ...p };
+      if (clean) next[key] = clean;
+      else delete next[key];
+      return next;
+    };
+    const setOptInt = (p, key, raw) => {
+      const n = parsePosInt(raw);
+      const next = { ...p };
+      if (n) next[key] = n;
+      else delete next[key];
+      return next;
+    };
+
+    this.projLeadModelInput = mkProjOrchInput(
+      "e.g. opus, gpt-5, sonnet (optional)",
+      curProj?.defaultLeadModel ?? "",
+      (p, v) => setOptStr(p, "defaultLeadModel", v),
+    );
+    this.projWorkerModelInput = mkProjOrchInput(
+      "e.g. sonnet, gpt-5-mini (optional)",
+      curProj?.defaultWorkerModel ?? "",
+      (p, v) => setOptStr(p, "defaultWorkerModel", v),
+    );
+    this.projWorktreeBaseInput = mkProjOrchInput(
+      "~/.local/share/james-herdr/worktrees (outside repo)",
+      curProj?.worktreeBase ?? "",
+      (p, v) => setOptStr(p, "worktreeBase", v),
+    );
+    this.projEnvPatternsInput = mkProjOrchInput(
+      ".env.example, .env.local, .env.test",
+      Array.isArray(curProj?.envPatterns) ? curProj.envPatterns.join(", ") : "",
+      (p, v) => {
+        const list = parseCsv(v);
+        const next = { ...p };
+        if (list.length > 0) next.envPatterns = list;
+        else delete next.envPatterns;
+        return next;
+      },
+    );
+    this.projQualityGateInput = mkProjOrchInput(
+      "e.g. go test ./... or npm test",
+      curProj?.defaultQualityGate ?? "",
+      (p, v) => setOptStr(p, "defaultQualityGate", v),
+    );
+    this.projIntegrationBranchInput = mkProjOrchInput(
+      "e.g. jh/integration (default: auto)",
+      curProj?.integrationBranch ?? "",
+      (p, v) => setOptStr(p, "integrationBranch", v),
+    );
+    this.projMaxConcurrentInput = mkProjOrchInput(
+      "4",
+      curProj?.maxConcurrentWorkers ? String(curProj.maxConcurrentWorkers) : "",
+      (p, v) => setOptInt(p, "maxConcurrentWorkers", v),
+    );
+    this.projStuckTimeoutInput = mkProjOrchInput(
+      "15",
+      curProj?.stuckTimeoutMinutes ? String(curProj.stuckTimeoutMinutes) : "",
+      (p, v) => setOptInt(p, "stuckTimeoutMinutes", v),
+    );
+    this.projWorkerTimeoutInput = mkProjOrchInput(
+      "60",
+      curProj?.workerTimeoutMinutes ? String(curProj.workerTimeoutMinutes) : "",
+      (p, v) => setOptInt(p, "workerTimeoutMinutes", v),
+    );
 
     if (checking()) return;
     const agentsAt = Number(shared("james-settings.agentsAt") ?? 0);
@@ -427,7 +512,7 @@ export default class JamesSettings extends View {
     } else if (id === "tokens") {
       if (!this.tokenTools) this.loadTokenToolsStatus(cx);
       if (!this.tokenGain && !this.tokenGainLoading) this.loadTokenGain(cx);
-    } else if ((id === "default-agent" || id === "ai-commit") && this.allInstalledAgents.length === 0) {
+    } else if ((id === "default-agent" || id === "ai-commit" || id === "projects") && this.allInstalledAgents.length === 0) {
       this.discoverAgents(cx);
     }
     if (id === "projects" && !this.projectsHydrated) {
@@ -542,18 +627,48 @@ export default class JamesSettings extends View {
     this.saveProjects(cx);
   }
 
+  syncProjectOrchInputs(proj) {
+    this.syncingProjInputs = true;
+    try {
+      this.projInstrInput.set_value(proj?.instructions ?? "");
+      this.projLeadModelInput.set_value(proj?.defaultLeadModel ?? "");
+      this.projWorkerModelInput.set_value(proj?.defaultWorkerModel ?? "");
+      this.projWorktreeBaseInput.set_value(proj?.worktreeBase ?? "");
+      this.projEnvPatternsInput.set_value(
+        Array.isArray(proj?.envPatterns) ? proj.envPatterns.join(", ") : "",
+      );
+      this.projQualityGateInput.set_value(proj?.defaultQualityGate ?? "");
+      this.projIntegrationBranchInput.set_value(proj?.integrationBranch ?? "");
+      this.projMaxConcurrentInput.set_value(
+        proj?.maxConcurrentWorkers ? String(proj.maxConcurrentWorkers) : "",
+      );
+      this.projStuckTimeoutInput.set_value(
+        proj?.stuckTimeoutMinutes ? String(proj.stuckTimeoutMinutes) : "",
+      );
+      this.projWorkerTimeoutInput.set_value(
+        proj?.workerTimeoutMinutes ? String(proj.workerTimeoutMinutes) : "",
+      );
+    } finally {
+      this.syncingProjInputs = false;
+    }
+  }
+
   hydrateProjectsFromDisk(cx) {
     cx.spawn(async (spawnCx) => {
       try {
         const raw = await readTextFile(PROJECTS_FILE()).catch(() => null);
         if (!raw) return;
         const parsed = JSON.parse(raw);
-        if (parsed?.version === 2 && Array.isArray(parsed.projects) && this.projectsList.length === 0) {
+        if (parsed?.version >= 2 && Array.isArray(parsed.projects)) {
           this.projectsList = parsed.projects;
-          setShared(PROJECTS_KEY, { version: 2, projects: this.projectsList });
+          setShared(PROJECTS_KEY, { version: parsed.version, projects: this.projectsList });
           if (!this.projectId && this.projectsList[0]) {
             this.projectId = this.projectsList[0].id;
-            this.projInstrInput.set_value(this.projectsList[0].instructions ?? "");
+          }
+          const cur = this.getProject(this.projectId) ?? this.projectsList[0] ?? null;
+          if (cur) {
+            this.projectId = cur.id;
+            this.syncProjectOrchInputs(cur);
           }
           spawnCx.notify();
         }
@@ -566,7 +681,7 @@ export default class JamesSettings extends View {
     this.projSubfolders = [];
     this.projSyncStatus = "";
     const cur = this.getProject(projId);
-    this.projInstrInput.set_value(cur?.instructions ?? "");
+    this.syncProjectOrchInputs(cur);
     cx.notify();
   }
 
@@ -587,7 +702,7 @@ export default class JamesSettings extends View {
     this.projectsList = [...this.projectsList, next];
     this.newProjNameInput.set_value("");
     this.projectId = id;
-    this.projInstrInput.set_value("");
+    this.syncProjectOrchInputs(next);
     this.projSubfolders = [];
     this.projSyncStatus = `Created project "${clean}".`;
     this.saveProjects(cx);
@@ -598,7 +713,7 @@ export default class JamesSettings extends View {
     this.projectsList = this.projectsList.filter((p) => p.id !== projId);
     this.projectId = this.projectsList[0]?.id ?? "";
     const cur = this.getProject(this.projectId);
-    this.projInstrInput.set_value(cur?.instructions ?? "");
+    this.syncProjectOrchInputs(cur);
     this.projSubfolders = [];
     this.projSyncStatus = "";
     this.saveProjects(cx);
@@ -5022,6 +5137,211 @@ export default class JamesSettings extends View {
                                 .text_color(t.foreground)
                             )
                         )
+                    )
+                    .child(
+                      (() => {
+                        const fieldBox = (label, inputState, hint = "") =>
+                          v_flex()
+                            .flex_1()
+                            .min_w(0)
+                            .gap(4)
+                            .child(
+                              div()
+                                .text_size(10.5)
+                                .font_weight(600)
+                                .text_color(t.muted)
+                                .child(label)
+                            )
+                            .child(
+                              div()
+                                .w_full()
+                                .min_w(0)
+                                .rounded(6)
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.background)
+                                .px(8)
+                                .py(4)
+                                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                                .child(
+                                  Input.new(inputState)
+                                    .w_full()
+                                    .text_size(11)
+                                    .text_color(t.foreground)
+                                )
+                            )
+                            .when(Boolean(hint), (e) =>
+                              e.child(div().text_size(9.5).text_color(t.dim).child(hint))
+                            );
+                        const leadCliOptions = [
+                          { key: "", label: "Default Agent" },
+                          ...(this.allInstalledAgents ?? []).map((a) => ({
+                            key: (a.run?.[0] ?? "").split("/").pop() || a.key || a.name,
+                            label: a.name || a.key,
+                          })),
+                        ];
+                        const curLeadCli = proj.defaultLeadCli || "";
+                        const requireMainApproval = proj.requireApprovalForMain !== false;
+                        return v_flex()
+                          .w_full()
+                          .min_w(0)
+                          .gap(10)
+                          .p(12)
+                          .rounded(8)
+                          .border_1()
+                          .border_color(t.border)
+                          .bg(t.raised)
+                          .child(
+                            v_flex()
+                              .gap(2)
+                              .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Orchestration Defaults"))
+                              .child(
+                                div()
+                                  .text_size(10.5)
+                                  .text_color(t.dim)
+                                  .child("Per-project Lead/Worker CLI, worktree isolation, quality gate, integration branch, and safety limits.")
+                              )
+                          )
+                          .child(
+                            v_flex()
+                              .gap(5)
+                              .child(div().text_size(10.5).font_weight(600).text_color(t.muted).child("Default Lead CLI"))
+                              .child(
+                                h_flex()
+                                  .w_full()
+                                  .min_w(0)
+                                  .gap(5)
+                                  .flex_wrap()
+                                  .children(
+                                    leadCliOptions.map((opt) => {
+                                      const active = curLeadCli === opt.key;
+                                      return h_flex()
+                                        .id(`proj-lead-cli-${opt.key || "default"}`)
+                                        .h(24)
+                                        .px(9)
+                                        .rounded(5)
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(active ? t.accent : t.border)
+                                        .when(active, (el) => el.bg(t.accent + "22"))
+                                        .hover((s) => s.bg(t.hover))
+                                        .on_mouse_down("left", (_ev, cx) => {
+                                          cx.stop_propagation();
+                                          this.mutateProject(
+                                            proj.id,
+                                            (p) => {
+                                              const next = { ...p };
+                                              if (opt.key) next.defaultLeadCli = opt.key;
+                                              else delete next.defaultLeadCli;
+                                              return next;
+                                            },
+                                            cx,
+                                          );
+                                          cx.notify();
+                                        })
+                                        .child(
+                                          div()
+                                            .text_size(10.5)
+                                            .font_weight(active ? 600 : 400)
+                                            .text_color(active ? t.accent : t.muted)
+                                            .child(opt.label)
+                                        );
+                                    })
+                                  )
+                              )
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .gap(8)
+                              .child(fieldBox("Default Lead Model", this.projLeadModelInput))
+                              .child(fieldBox("Default Worker Model", this.projWorkerModelInput))
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .gap(8)
+                              .child(fieldBox("Default Quality Gate", this.projQualityGateInput))
+                              .child(fieldBox("Integration Branch", this.projIntegrationBranchInput))
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .gap(8)
+                              .child(fieldBox("Worktree Base Directory", this.projWorktreeBaseInput))
+                              .child(fieldBox(".env Allowlist Patterns (comma-separated)", this.projEnvPatternsInput))
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .gap(8)
+                              .child(fieldBox("Max Concurrent Workers", this.projMaxConcurrentInput, "Default: 4"))
+                              .child(fieldBox("Stuck Timeout (min)", this.projStuckTimeoutInput, "Default: 15"))
+                              .child(fieldBox("Worker Timeout (min)", this.projWorkerTimeoutInput, "Default: 60"))
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .items_center()
+                              .justify_between()
+                              .pt(4)
+                              .border_t(1)
+                              .border_color(t.border)
+                              .child(
+                                v_flex()
+                                  .gap(1)
+                                  .child(
+                                    div()
+                                      .text_size(11)
+                                      .font_weight(600)
+                                      .text_color(t.foreground)
+                                      .child("Require human approval before merging into main")
+                                  )
+                                  .child(
+                                    div()
+                                      .text_size(10)
+                                      .text_color(t.dim)
+                                      .child("Blocks direct merge-worker calls targeting main/master unless --approve-main is passed.")
+                                  )
+                              )
+                              .child(
+                                h_flex()
+                                  .id("proj-require-main-approval")
+                                  .flex_none()
+                                  .h(24)
+                                  .px(10)
+                                  .rounded(5)
+                                  .items_center()
+                                  .cursor_pointer()
+                                  .border_1()
+                                  .border_color(requireMainApproval ? t.accent : t.border)
+                                  .when(requireMainApproval, (el) => el.bg(t.accent + "22"))
+                                  .hover((s) => s.bg(t.hover))
+                                  .on_mouse_down("left", (_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.mutateProject(
+                                      proj.id,
+                                      (p) => ({ ...p, requireApprovalForMain: !requireMainApproval }),
+                                      cx,
+                                    );
+                                    cx.notify();
+                                  })
+                                  .child(
+                                    div()
+                                      .text_size(10.5)
+                                      .font_weight(600)
+                                      .text_color(requireMainApproval ? t.accent : t.muted)
+                                      .child(requireMainApproval ? "On" : "Off")
+                                  )
+                              )
+                          );
+                      })()
                     )
                     .child(
                       h_flex()
