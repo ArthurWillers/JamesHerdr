@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_THEMES="${HOME}/Code/JamesHerdr/themes"
-HERDR_THEMES="${HOME}/.config/herdr-app/themes"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_THEMES="${REPO_ROOT}/themes"
+HERDR_APP_HOME="${HERDR_APP_HOME:-${HOME}/.config/herdr-app}"
+HERDR_THEMES="${HERDR_APP_HOME}/themes"
 CURRENT_THEME_LINK="${HOME}/.config/omarchy/current/theme"
 
 resolve_slug() {

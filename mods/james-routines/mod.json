@@ -1,1 +1,15 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Open Routines Page",
+      "command": "layout.select",
+      "args": {
+        "stack": "center-stage",
+        "child": "routines-page"
+      },
+      "group": "JamesHerdr",
+      "words": "routines schedules cron"
+    }
+  ]
+}

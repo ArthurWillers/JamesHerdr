@@ -35,15 +35,28 @@ done
 ln -sfn "$REPO_DIR/scripts/omarchy-theme-sync.sh" "$HERDR_DIR/scripts/omarchy-theme-sync.sh"
 chmod +x "$HERDR_DIR/scripts/omarchy-theme-sync.sh" "$REPO_DIR/scripts/update.sh"
 
-# Install external prerequisite better-icons if missing
-if [ ! -e "$HERDR_DIR/mods/better-icons" ] && command -v git >/dev/null 2>&1; then
+# Install/repair external prerequisite better-icons (must be the mod folder itself,
+# with icons.json at its root — not the upstream repo wrapper containing mods/better-icons).
+ICONS_DIR="$HERDR_DIR/mods/better-icons"
+if [ ! -f "$ICONS_DIR/icons.json" ] && [ -f "$ICONS_DIR/mods/better-icons/icons.json" ]; then
+  echo "Repairing nested better-icons installation..."
+  TMP_ICONS_FIX=$(mktemp -d)
+  cp -a "$ICONS_DIR/mods/better-icons/." "$TMP_ICONS_FIX/"
+  rm -rf "$ICONS_DIR"
+  mkdir -p "$ICONS_DIR"
+  cp -a "$TMP_ICONS_FIX/." "$ICONS_DIR/"
+  rm -rf "$TMP_ICONS_FIX"
+fi
+if [ ! -f "$ICONS_DIR/icons.json" ] && command -v git >/dev/null 2>&1; then
   echo "Installing external mod better-icons..."
   TMP_ICONS=$(mktemp -d)
   if git clone --depth 1 https://github.com/munza/herdr-mods "$TMP_ICONS" >/dev/null 2>&1; then
-    if [ -d "$TMP_ICONS/better-icons" ]; then
-      cp -a "$TMP_ICONS/better-icons" "$HERDR_DIR/mods/better-icons"
+    if [ -d "$TMP_ICONS/better-icons/mods/better-icons" ]; then
+      cp -a "$TMP_ICONS/better-icons/mods/better-icons" "$ICONS_DIR"
     elif [ -d "$TMP_ICONS/mods/better-icons" ]; then
-      cp -a "$TMP_ICONS/mods/better-icons" "$HERDR_DIR/mods/better-icons"
+      cp -a "$TMP_ICONS/mods/better-icons" "$ICONS_DIR"
+    elif [ -f "$TMP_ICONS/better-icons/mod.json" ]; then
+      cp -a "$TMP_ICONS/better-icons" "$ICONS_DIR"
     fi
   fi
   rm -rf "$TMP_ICONS"

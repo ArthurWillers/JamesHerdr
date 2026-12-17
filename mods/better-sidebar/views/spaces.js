@@ -649,7 +649,7 @@ export class Spaces {
                   openOverlay({
                     mod: "james-new-menu",
                     kind: "popup",
-                    width: 280,
+                    width: 340,
                     height: 460,
                     props: { projectId: p.id, lead: true },
                   });
@@ -674,8 +674,8 @@ export class Spaces {
                   openOverlay({
                     mod: "james-new-menu",
                     kind: "popup",
-                    width: 270,
-                    height: 540,
+                    width: 360,
+                    height: 560,
                     props: { projectId: p.id },
                   });
                 })
@@ -1321,8 +1321,8 @@ export class Spaces {
               openOverlay({
                 mod: "james-new-menu",
                 kind: "popup",
-                width: 260,
-                height: 530,
+                width: 320,
+                height: 560,
                 props: { spaceId: w.id },
               });
             })

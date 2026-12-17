@@ -1,1 +1,15 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Open GitHub Page",
+      "command": "layout.select",
+      "args": {
+        "stack": "center-stage",
+        "child": "github-page"
+      },
+      "group": "JamesHerdr",
+      "words": "github pull requests issues actions"
+    }
+  ]
+}

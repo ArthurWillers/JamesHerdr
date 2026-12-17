@@ -1,1 +1,15 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Open Notes Page",
+      "command": "layout.select",
+      "args": {
+        "stack": "center-stage",
+        "child": "notes-page"
+      },
+      "group": "JamesHerdr",
+      "words": "notes markdown scratchpad"
+    }
+  ]
+}

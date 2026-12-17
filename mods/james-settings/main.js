@@ -1201,7 +1201,7 @@ export default class JamesSettings extends View {
       try {
         const cmd = install
           ? 'SCRIPT=""; ' +
-            'for s in "$HOME/Code/JamesHerdr/scripts/omarchy-theme-sync.sh" "$HOME/.config/herdr-app/scripts/omarchy-theme-sync.sh"; do ' +
+            'for s in "$HOME/Projects/JamesHerdr/scripts/omarchy-theme-sync.sh" "$HOME/.config/herdr-app/scripts/omarchy-theme-sync.sh"; do ' +
             '  if [ -f "$s" ]; then SCRIPT="$s"; break; fi; ' +
             'done; ' +
             'if [ -z "$SCRIPT" ]; then echo "omarchy-theme-sync.sh not found" >&2; exit 1; fi; ' +
@@ -1249,7 +1249,7 @@ export default class JamesSettings extends View {
       try {
         const cmd =
           'SCRIPT=""; ' +
-          'for s in "$HOME/Code/JamesHerdr/scripts/omarchy-theme-sync.sh" "$HOME/.config/herdr-app/scripts/omarchy-theme-sync.sh"; do ' +
+          'for s in "$HOME/Projects/JamesHerdr/scripts/omarchy-theme-sync.sh" "$HOME/.config/herdr-app/scripts/omarchy-theme-sync.sh"; do ' +
           '  if [ -f "$s" ]; then SCRIPT="$s"; break; fi; ' +
           'done; ' +
           'if [ -z "$SCRIPT" ]; then echo "omarchy-theme-sync.sh not found" >&2; exit 1; fi; ' +

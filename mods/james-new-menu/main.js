@@ -186,108 +186,6 @@ export default class NewMenu extends View {
       : space?.id
         ? projects.find((p) => (p.spaceIds ?? []).includes(space.id))
         : null;
-    if (this.leadMode && proj) {
-      const configuredLabel = proj.defaultLeadCli || proj.defaultLeadModel
-        ? `Project Default (${[proj.defaultLeadCli || defaultAgent?.name || "default", proj.defaultLeadModel].filter(Boolean).join(" · ")})`
-        : "Project Default";
-      const rows = installedAll;
-      return v_flex()
-        .min_h(0)
-        .w_full()
-        .h(Math.min(460, 110 + Math.max(2, rows.length + 1) * 31))
-        .bg(t.popover)
-        .p(5)
-        .text_size(12.8)
-        .id("new-menu-lead-picker")
-        .track_focus(this.handle)
-        .child(
-          h_flex()
-            .px(6)
-            .py(6)
-            .gap(8)
-            .items_center()
-            .when(!this.leadOpenedDirectly, (el) =>
-              el.child(
-                h_flex()
-                  .id("lead-picker-back")
-                  .px(7)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .border_1()
-                  .border_color(t.border)
-                  .hover((s) => s.bg(t.hover))
-                  .on_mouse_down("left", (_ev, cx) => {
-                    cx.stop_propagation();
-                    this.leadMode = false;
-                    cx.notify();
-                  })
-                  .child(div().text_size(11).text_color(t.muted).child("← Back")),
-              ),
-            )
-            .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Project Lead · ${proj.name}`)),
-        )
-        .child(div().h(1).mx(4).mb(4).bg(t.border))
-        .child(
-          this.row(
-            "lead-project-default",
-            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
-            configuredLabel,
-            () => {
-              setShared("james.projectLaunchReq", {
-                projectId: proj.id,
-                mode: "lead",
-                at: Date.now(),
-              });
-            },
-          ),
-        )
-        .child(
-          v_flex()
-            .flex_1()
-            .min_h(0)
-            .overflow_y_scrollbar()
-            .children(
-              rows.map((a) =>
-                h_flex()
-                  .id(`lead-agent-${a.key}`)
-                  .h(31)
-                  .px(9)
-                  .gap(10)
-                  .rounded(7)
-                  .items_center()
-                  .cursor_pointer()
-                  .hover((s) => s.bg(t.selected))
-                  .on_mouse_down("left", (_ev, cx) => {
-                    cx.stop_propagation();
-                    if (supportsModelFlag(a)) {
-                      this.leadPickForLaunch = true;
-                      this.openModelPicker(a, cx);
-                    } else {
-                      setShared("james.projectLaunchReq", {
-                        projectId: proj.id,
-                        mode: "lead",
-                        cli: agentBin(a),
-                        model: "__default__",
-                        at: Date.now(),
-                      });
-                      closeOverlay(props().overlay);
-                    }
-                  })
-                  .child(
-                    a.tint
-                      ? svg(a.icon).size(14).flex_none().text_color(t.accent)
-                      : image(a.icon).w(14).h(14).flex_none(),
-                  )
-                  .child(div().flex_1().min_w(0).truncate().child(a.name))
-                  .when(supportsModelFlag(a), (el) =>
-                    el.child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
-                  ),
-              ),
-            ),
-        );
-    }
-
     if (proj) {
       const md = `${dir}/projects/${proj.id}.md`;
       const folders = (proj.folders ?? []).map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`).join("\n");
@@ -326,108 +224,6 @@ export default class NewMenu extends View {
     const baseArgv = withPresetArgs(this.lastResumeSpec.argv, this.launchPreset);
     const argv = this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
     const label = this.lastConv.title ? `Resume: ${this.lastConv.title.slice(0, 24)}` : "Resume session";
-    if (this.leadMode && proj) {
-      const configuredLabel = proj.defaultLeadCli || proj.defaultLeadModel
-        ? `Project Default (${[proj.defaultLeadCli || defaultAgent?.name || "default", proj.defaultLeadModel].filter(Boolean).join(" · ")})`
-        : "Project Default";
-      const rows = installedAll;
-      return v_flex()
-        .min_h(0)
-        .w_full()
-        .h(Math.min(460, 110 + Math.max(2, rows.length + 1) * 31))
-        .bg(t.popover)
-        .p(5)
-        .text_size(12.8)
-        .id("new-menu-lead-picker")
-        .track_focus(this.handle)
-        .child(
-          h_flex()
-            .px(6)
-            .py(6)
-            .gap(8)
-            .items_center()
-            .when(!this.leadOpenedDirectly, (el) =>
-              el.child(
-                h_flex()
-                  .id("lead-picker-back")
-                  .px(7)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .border_1()
-                  .border_color(t.border)
-                  .hover((s) => s.bg(t.hover))
-                  .on_mouse_down("left", (_ev, cx) => {
-                    cx.stop_propagation();
-                    this.leadMode = false;
-                    cx.notify();
-                  })
-                  .child(div().text_size(11).text_color(t.muted).child("← Back")),
-              ),
-            )
-            .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Project Lead · ${proj.name}`)),
-        )
-        .child(div().h(1).mx(4).mb(4).bg(t.border))
-        .child(
-          this.row(
-            "lead-project-default",
-            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
-            configuredLabel,
-            () => {
-              setShared("james.projectLaunchReq", {
-                projectId: proj.id,
-                mode: "lead",
-                at: Date.now(),
-              });
-            },
-          ),
-        )
-        .child(
-          v_flex()
-            .flex_1()
-            .min_h(0)
-            .overflow_y_scrollbar()
-            .children(
-              rows.map((a) =>
-                h_flex()
-                  .id(`lead-agent-${a.key}`)
-                  .h(31)
-                  .px(9)
-                  .gap(10)
-                  .rounded(7)
-                  .items_center()
-                  .cursor_pointer()
-                  .hover((s) => s.bg(t.selected))
-                  .on_mouse_down("left", (_ev, cx) => {
-                    cx.stop_propagation();
-                    if (supportsModelFlag(a)) {
-                      this.leadPickForLaunch = true;
-                      this.openModelPicker(a, cx);
-                    } else {
-                      setShared("james.projectLaunchReq", {
-                        projectId: proj.id,
-                        mode: "lead",
-                        cli: agentBin(a),
-                        model: "__default__",
-                        at: Date.now(),
-                      });
-                      closeOverlay(props().overlay);
-                    }
-                  })
-                  .child(
-                    a.tint
-                      ? svg(a.icon).size(14).flex_none().text_color(t.accent)
-                      : image(a.icon).w(14).h(14).flex_none(),
-                  )
-                  .child(div().flex_1().min_w(0).truncate().child(a.name))
-                  .when(supportsModelFlag(a), (el) =>
-                    el.child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
-                  ),
-              ),
-            ),
-        );
-    }
-
     if (proj) {
       setShared("james.projectLaunchReq", {
         projectId: proj.id,
@@ -481,13 +277,23 @@ export default class NewMenu extends View {
         ...finalArgv,
       ];
       run("layout.select", { stack: "center-stage", child: "work" });
-      if (existing) run("space.select", { id: existing.id });
-      // No Central space yet: create it explicitly on THIS machine first —
-      // a bare tab.new would start a space inheriting the focused machine.
-      if (!existing) run("space.new", { folder: centralDir, name: "Central", machine: "" });
-      run("tab.new", {
-        name: "Central Agent",
-        ...(existing ? { space: existing.id } : {}),
+      if (existing) {
+        run("space.select", { id: existing.id });
+        run("tab.new", {
+          name: "Central Agent",
+          space: existing.id,
+          argv: wrappedArgv,
+          ...(finalTask ? { task: finalTask } : {}),
+        });
+        return;
+      }
+      // No Central space yet: create it explicitly on THIS machine with the
+      // Central Agent as its first tab — no extra default terminal tab.
+      run("space.new", {
+        folder: centralDir,
+        name: "Central",
+        machine: "",
+        tab: "Central Agent",
         argv: wrappedArgv,
         ...(finalTask ? { task: finalTask } : {}),
       });
@@ -590,6 +396,7 @@ export default class NewMenu extends View {
   presetBar(idPrefix) {
     const t = theme();
     return h_flex()
+      .flex_none()
       .px(9)
       .pb(5)
       .gap(4)
@@ -659,7 +466,8 @@ export default class NewMenu extends View {
     return v_flex()
       .min_h(0)
       .w_full()
-      .h(Math.min(440, 110 + Math.max(2, models.length + 1) * 31))
+      .max_h(440)
+      .overflow_y_scrollbar()
       .bg(t.popover)
       .p(5)
       .text_size(12.8)
@@ -667,6 +475,7 @@ export default class NewMenu extends View {
       .track_focus(this.handle)
       .child(
         h_flex()
+          .flex_none()
           .px(6)
           .py(6)
           .gap(8)
@@ -695,6 +504,7 @@ export default class NewMenu extends View {
       .child(
         h_flex()
           .id("model-opt-default")
+          .flex_none()
           .h(31)
           .px(9)
           .gap(8)
@@ -724,9 +534,7 @@ export default class NewMenu extends View {
       )
       .child(
         v_flex()
-          .flex_1()
-          .min_h(0)
-          .overflow_y_scrollbar()
+          .flex_none()
           .when(this.loadingModels && models.length === 0, (el) =>
             el.child(div().px(9).py(8).text_size(11.5).text_color(t.dim).child("Loading models…")),
           )
@@ -801,7 +609,8 @@ export default class NewMenu extends View {
       return v_flex()
         .min_h(0)
         .w_full()
-        .h(Math.min(460, 110 + Math.max(2, rows.length + 1) * 31))
+        .max_h(460)
+        .overflow_y_scrollbar()
         .bg(t.popover)
         .p(5)
         .text_size(12.8)
@@ -809,6 +618,7 @@ export default class NewMenu extends View {
         .track_focus(this.handle)
         .child(
           h_flex()
+            .flex_none()
             .px(6)
             .py(6)
             .gap(8)
@@ -851,9 +661,7 @@ export default class NewMenu extends View {
         )
         .child(
           v_flex()
-            .flex_1()
-            .min_h(0)
-            .overflow_y_scrollbar()
+            .flex_none()
             .children(
               rows.map((a) =>
                 h_flex()
@@ -897,12 +705,11 @@ export default class NewMenu extends View {
 
     if (proj) {
       const folders = proj.folders ?? [];
-      const folderBarH = folders.length > 0 ? 44 : 0;
-      const extraH = defaultAgent ? 40 : 0;
       return v_flex()
         .min_h(0)
         .w_full()
-        .h(Math.min(540, 130 + folderBarH + extraH + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31))
+        .max_h(560)
+        .overflow_y_scrollbar()
         .bg(t.popover)
         .p(5)
         .text_size(12.8)
@@ -910,6 +717,7 @@ export default class NewMenu extends View {
         .track_focus(this.handle)
         .child(
           h_flex()
+            .flex_none()
             .px(9)
             .py(6)
             .items_center()
@@ -995,6 +803,7 @@ export default class NewMenu extends View {
         .when(folders.length > 0, (el) =>
           el.child(
             h_flex()
+              .flex_none()
               .px(9)
               .pb(6)
               .gap(4)
@@ -1030,7 +839,7 @@ export default class NewMenu extends View {
           ),
         )
         .child(this.presetBar("proj"))
-        .child(div().h(1).mx(4).mb(4).bg(t.border))
+        .child(div().flex_none().h(1).mx(4).mb(4).bg(t.border))
         .when(Boolean(this.lastConv && this.lastResumeSpec?.argv?.length), (el) =>
           el.child(this.resumeLastRow(space, proj)),
         )
@@ -1076,12 +885,10 @@ export default class NewMenu extends View {
             ),
           ),
         )
-        .child(div().px(9).pt(6).pb(3).text_size(11).text_color(t.dim).child("Or start with another agent"))
+        .child(div().flex_none().px(9).pt(6).pb(3).text_size(11).text_color(t.dim).child("Or start with another agent"))
         .child(
           v_flex()
-            .flex_1()
-            .min_h(0)
-            .overflow_y_scrollbar()
+            .flex_none()
             .children(
               choices.map((a) =>
                 this.row(
@@ -1100,8 +907,6 @@ export default class NewMenu extends View {
         );
     }
 
-    const resumeH = this.lastConv && this.lastResumeSpec?.argv?.length ? 32 : 0;
-    const extraH = (defaultAgent ? 78 : 0) + 28 + resumeH;
     // Central mode (dock sparkles button): every pick launches the Central
     // Agent in the local Central space with the chosen harness + model.
     const central = !!this.central;
@@ -1112,8 +917,7 @@ export default class NewMenu extends View {
     const centralOpenTab =
       centralSpace?.tabs?.find((tb) => tb.name === "Central Agent" && !tb.settled) ?? null;
     const launchTarget = (agent) => this.launchAgent(agent, central ? null : space, central);
-    const centralH = central ? 62 + (centralOpenTab ? 31 : 0) : 0;
-    return v_flex().min_h(0).w_full().h(Math.min(600, 178 + centralH + extraH + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().max_h(560).overflow_y_scrollbar().bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -1175,6 +979,7 @@ export default class NewMenu extends View {
       .when(choices.length > 0 || this.failed || this.agents.length === 0, el => el
         .child(
           h_flex()
+            .flex_none()
             .px(9)
             .pt(8)
             .pb(4)
@@ -1259,7 +1064,8 @@ export default class NewMenu extends View {
             )
         )
         .child(this.presetBar("space"))
-        .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
+        .child(v_flex()
+          .flex_none()
           .children(choices.map((a, i) => {
             const num = defaultAgent ? i + 2 : i + 1;
             return this.row(a.key, a.tint ? svg(a.icon).size(14).flex_none().text_color(t.foreground) : image(a.icon).w(14).h(14).flex_none(), a.name,

@@ -1,1 +1,15 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Open To-dos Page",
+      "command": "layout.select",
+      "args": {
+        "stack": "center-stage",
+        "child": "todos-page"
+      },
+      "group": "JamesHerdr",
+      "words": "todos tasks general"
+    }
+  ]
+}

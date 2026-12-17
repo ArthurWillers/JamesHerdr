@@ -19,6 +19,7 @@ import {
   setShared,
   setAgentOrder,
   checking,
+  nextCommand,
 } from "herdr";
 import { Spaces } from "./spaces.js";
 import { Agents } from "./agents.js";
@@ -244,6 +245,21 @@ export class Lists {
         const req = shared("james.projectLaunchReq");
         if (req && req.at !== this.lastProjectLaunchAt) {
           this.handleProjectLaunchReq(req, timerCx);
+        }
+      });
+      cx.spawn(async (spawnCx) => {
+        for (;;) {
+          const cmd = await nextCommand();
+          if (cmd === "launch-central") {
+            this.launchCentralAgent("", spawnCx);
+          } else if (cmd === "focus-work") {
+            run("layout.select", { stack: "center-stage", child: "work" });
+          } else if (cmd === "toggle-right-panel") {
+            run("layout.toggle", { id: "panel" });
+          } else if (cmd.startsWith("show-panel-")) {
+            run("layout.select", { stack: "panel-body", child: cmd.slice("show-panel-".length) });
+            run("layout.show", { id: "panel" });
+          }
         }
       });
     }
@@ -501,17 +517,16 @@ export class Lists {
       return;
     }
     run("layout.select", { stack: "center-stage", child: "work" });
-    run("space.new", { folder: centralDir, name: "Central", machine: "" });
-    if (cx) {
-      cx.timer.after(450, () => {
-        const created = spaces().find(
-          (s) => s.name === "Central" || (s.folder ?? "").replace(/\/+$/, "") === centralDir,
-        );
-        openInSpace(created?.id);
-      });
-    } else {
-      openInSpace(null);
-    }
+    // Create the space already with the Central Agent as its first tab, so no
+    // extra default terminal tab is opened alongside it.
+    run("space.new", {
+      folder: centralDir,
+      name: "Central",
+      machine: "",
+      tab: "Central Agent",
+      argv: wrappedArgv,
+      ...(launch.task ? { task: launch.task } : {}),
+    });
   }
 
   pollCliBridge(cx) {
@@ -1264,8 +1279,8 @@ export class Lists {
                 openOverlay({
                   mod: "james-new-menu",
                   kind: "popup",
-                  width: 270,
-                  height: 540,
+                  width: 320,
+                  height: 560,
                   props: { central: true },
                 });
               })

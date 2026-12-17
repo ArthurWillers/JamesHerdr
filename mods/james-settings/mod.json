@@ -4,5 +4,16 @@
   "overlay": {
     "width": 940,
     "height": 660
-  }
+  },
+  "palette": [
+    {
+      "title": "JamesHerdr Settings",
+      "command": "mod.open",
+      "args": {
+        "name": "james-settings"
+      },
+      "group": "JamesHerdr",
+      "words": "settings preferences default agent projects ai commit omarchy"
+    }
+  ]
 }

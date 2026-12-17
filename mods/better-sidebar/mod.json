@@ -6,5 +6,76 @@
   "settings": {
     "combined": true,
     "agent_name": "tab"
-  }
+  },
+  "palette": [
+    {
+      "title": "Launch Central Agent",
+      "command": "better-sidebar.launch-central",
+      "group": "JamesHerdr",
+      "words": "central workspace agent"
+    },
+    {
+      "title": "Focus Work Area",
+      "command": "better-sidebar.focus-work",
+      "group": "JamesHerdr",
+      "words": "work editor terminal tabs"
+    },
+    {
+      "title": "Toggle Right Panel",
+      "command": "better-sidebar.toggle-right-panel",
+      "group": "JamesHerdr",
+      "words": "panel sidebar hide show"
+    },
+    {
+      "title": "Show Files Panel",
+      "command": "better-sidebar.show-panel-files",
+      "group": "JamesHerdr",
+      "words": "files explorer"
+    },
+    {
+      "title": "Show Source Control Panel",
+      "command": "better-sidebar.show-panel-source-control",
+      "group": "JamesHerdr",
+      "words": "git source control"
+    },
+    {
+      "title": "Show To-dos Panel",
+      "command": "better-sidebar.show-panel-todos",
+      "group": "JamesHerdr",
+      "words": "todos tasks"
+    },
+    {
+      "title": "Show Runbook Panel",
+      "command": "better-sidebar.show-panel-runbook",
+      "group": "JamesHerdr",
+      "words": "runbook scripts commands"
+    },
+    {
+      "title": "Show Notes Panel",
+      "command": "better-sidebar.show-panel-notes",
+      "group": "JamesHerdr",
+      "words": "notes markdown"
+    },
+    {
+      "title": "Show Artifacts Panel",
+      "command": "better-sidebar.show-panel-artifacts",
+      "group": "JamesHerdr",
+      "words": "artifacts"
+    },
+    {
+      "title": "Show Tasks Panel",
+      "command": "better-sidebar.show-panel-tasks",
+      "group": "JamesHerdr",
+      "words": "tasks workers agents"
+    },
+    {
+      "title": "Toggle Sidebar",
+      "command": "layout.toggle",
+      "args": {
+        "id": "sidebar"
+      },
+      "group": "JamesHerdr",
+      "words": "sidebar hide show"
+    }
+  ]
 }
