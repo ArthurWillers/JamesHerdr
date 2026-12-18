@@ -24,6 +24,11 @@ mkdir -p "$HERDR_DIR/layouts" "$HERDR_DIR/mods" "$HERDR_DIR/themes" "$HERDR_DIR/
 
 ln -sfn "$REPO_DIR/layouts/JamesHerdr.json" "$HERDR_DIR/layouts/JamesHerdr.json"
 
+# Keybindings: versioned so removals (e.g. Alt+[/] tab.prev/next, which collide
+# with agy's Agent View keys) survive a Herdr reset/reinstall. Tab switching
+# remains on Alt+Left/Right, Ctrl+Tab/Ctrl+Shift+Tab, and Ctrl+PageUp/PageDown.
+ln -sfn "$REPO_DIR/keys.json" "$HERDR_DIR/keys.json"
+
 for mod in "$REPO_DIR"/mods/*; do
   [ -d "$mod" ] && ln -sfn "$mod" "$HERDR_DIR/mods/$(basename "$mod")"
 done

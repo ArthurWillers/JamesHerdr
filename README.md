@@ -54,6 +54,7 @@ rm -rf /tmp/herdr-mods
 mkdir -p ~/.config/herdr-app/{layouts,mods,themes,scripts}
 
 ln -sfn ~/.config/james-herdr/layouts/JamesHerdr.json ~/.config/herdr-app/layouts/JamesHerdr.json
+ln -sfn ~/.config/james-herdr/keys.json ~/.config/herdr-app/keys.json
 
 for mod in ~/.config/james-herdr/mods/*; do
   ln -sfn "$mod" ~/.config/herdr-app/mods/"$(basename "$mod")"
