@@ -3967,7 +3967,7 @@ Usage:
   james-herdr [--agent] project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status|sync-agents>
   james-herdr [--agent] space <list|current|new|select|close|prune>
   james-herdr [--agent] agent <list|launch|delegate|workers|merge-worker|discard-worker|resume|handoff|send|focus>
-  james-herdr [--agent] lead <init|status|tasks|record-error|checkpoint|check> [args...]
+  james-herdr [--agent] lead <init|status|tasks|record-error|checkpoint|check> [args...]  (DAG shortcut over unified delegation)
   james-herdr [--agent] reconcile [--dry-run] [--project <id>]
   james-herdr mcp                  (run Herdr's own stdio JSON-RPC 2.0 MCP server; distinct from 'harness mcp')
   james-herdr [--agent] tool <list|add|run|rm> [args...]

@@ -29,7 +29,7 @@ const (
 	defaultCheckpointCtxPct  = 60
 	defaultCheckpointCompact = 2
 
-	leadUsage = "Usage: james-herdr lead <init|status|tasks|record-error|checkpoint|check> [args...]"
+	leadUsage = "Usage: james-herdr lead <init|status|tasks|record-error|checkpoint|check> [args...] (DAG shortcut over unified delegation)"
 )
 
 type BreakerConfig struct {
