@@ -282,8 +282,8 @@ export default class NewMenu extends View {
       });
       return;
     }
+    run("layout.select", { stack: "center-stage", child: "work" });
     if (space?.id) {
-      run("layout.select", { stack: "center-stage", child: "work" });
       run("space.select", { id: space.id });
     }
     run("tab.new", {
@@ -347,8 +347,8 @@ export default class NewMenu extends View {
       });
       return;
     }
+    run("layout.select", { stack: "center-stage", child: "work" });
     if (space?.id) {
-      run("layout.select", { stack: "center-stage", child: "work" });
       run("space.select", { id: space.id });
     }
     run("tab.new", {
@@ -1071,8 +1071,8 @@ export default class NewMenu extends View {
         .child(div().h(1).mx(4).my(4).bg(t.border))
       )
       .when(Boolean(!central), (el) => el.child(this.row("terminal", svg("icons/shell.svg").size(14), tr("menu.terminal"), () => {
+        run("layout.select", { stack: "center-stage", child: "work" });
         if (space?.id) {
-          run("layout.select", { stack: "center-stage", child: "work" });
           run("space.select", { id: space.id });
         }
         run("tab.new", { space: space?.id });
@@ -1175,7 +1175,10 @@ export default class NewMenu extends View {
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? tr("menu.check_failed") : tr("menu.checking_agents"))))))
       .when(Boolean(!central), (el) => el
         .child(div().h(1).mx(4).my(5).bg(t.border))
-        .child(this.row("space", div().w(14).child("+"), tr("menu.new_space"), () => run("space.new", { folder: home(), machine: "" }), shortcut("space.new")))
+        .child(this.row("space", div().w(14).child("+"), tr("menu.new_space"), () => {
+          run("layout.select", { stack: "center-stage", child: "work" });
+          run("space.new", { folder: home(), machine: "" });
+        }, shortcut("space.new")))
         .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.new_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
         .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.open_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space))));
   }

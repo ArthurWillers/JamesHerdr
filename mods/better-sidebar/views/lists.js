@@ -570,6 +570,7 @@ export class Lists {
       } else {
         this.queuePendingAttach(proj.id, folder, proj.machine ?? null, openSpaces.map((s) => s.id), spawnCx);
         this.pendingLaunchSpec = null;
+        run("layout.select", { stack: "center-stage", child: "work" });
         run("space.new", {
           ...(folder ? { folder } : {}),
           name: proj.name,
@@ -768,6 +769,7 @@ export class Lists {
       if (existing) {
         openInSpace(existing.id);
       } else {
+        run("layout.select", { stack: "center-stage", child: "work" });
         run("space.new", {
           folder: centralDir,
           name: "Central",
