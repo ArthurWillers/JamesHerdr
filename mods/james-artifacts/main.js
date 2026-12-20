@@ -14,6 +14,7 @@ import {
   exec,
   hc,
   home,
+  readTextFile,
   shared,
   setShared,
   notify as appNotify,
@@ -99,6 +100,8 @@ export default class JamesArtifacts extends View {
     this.copied = false;
     this.lastTargetAt = 0;
     this.lastSpaceKey = "";
+    this.externalFilePath = "";
+    this.externalTitle = "";
 
     this.feedbackInput = InputState.new({ placeholder: "Send feedback to agent..." });
     this.feedbackInput.on("submit", (_ev, icx) => this.sendCustomFeedback(icx));
@@ -110,6 +113,9 @@ export default class JamesArtifacts extends View {
 
   syncFromSnapshot(cx) {
     const explicit = shared("james.artifacts.target");
+    if (explicit?.filePath && explicit.at === this.lastTargetAt && this.externalFilePath === explicit.filePath) {
+      return;
+    }
     if (explicit?.conversationId && explicit.at === this.lastTargetAt && this.convId === explicit.conversationId) {
       return;
     }
@@ -146,7 +152,66 @@ export default class JamesArtifacts extends View {
   resolveAndRefresh(cx, silent = false) {
     if (this.loading && silent) return;
     const explicit = shared("james.artifacts.target");
+    if (explicit?.filePath && explicit.at !== this.lastTargetAt) {
+      this.lastTargetAt = explicit.at;
+      this.externalFilePath = explicit.filePath;
+      this.externalTitle = explicit.title || explicit.filePath.split("/").pop() || "Review Guide";
+      this.loading = true;
+      cx.notify();
+      cx.spawn(async (spawnCx) => {
+        const text = await readTextFile(explicit.filePath).catch(() => null);
+        this.loading = false;
+        if (text !== null && text !== undefined) {
+          this.selectedPath = explicit.filePath;
+          this.selectedUpdatedAt = String(explicit.at || Date.now());
+          this.selectedContent = {
+            name: this.externalTitle,
+            relPath: explicit.filePath,
+            absPath: explicit.filePath,
+            kind: "markdown",
+            content: String(text),
+            sizeBytes: String(text).length,
+            isBinary: false,
+          };
+        } else {
+          this.selectedContent = {
+            name: this.externalTitle,
+            relPath: explicit.filePath,
+            absPath: explicit.filePath,
+            kind: "markdown",
+            content: `Could not read artifact file:\n\n\`${explicit.filePath}\``,
+            sizeBytes: 0,
+            isBinary: false,
+          };
+        }
+        spawnCx.notify();
+      });
+      return;
+    }
+    if (this.externalFilePath && !silent && explicit?.filePath === this.externalFilePath) {
+      this.loading = true;
+      cx.notify();
+      cx.spawn(async (spawnCx) => {
+        const text = await readTextFile(this.externalFilePath).catch(() => null);
+        this.loading = false;
+        if (text !== null && text !== undefined) {
+          this.selectedContent = {
+            name: this.externalTitle,
+            relPath: this.externalFilePath,
+            absPath: this.externalFilePath,
+            kind: "markdown",
+            content: String(text),
+            sizeBytes: String(text).length,
+            isBinary: false,
+          };
+        }
+        spawnCx.notify();
+      });
+      return;
+    }
     if (explicit?.conversationId && explicit.at !== this.lastTargetAt) {
+      this.externalFilePath = "";
+      this.externalTitle = "";
       this.lastTargetAt = explicit.at;
       this.convId = explicit.conversationId;
       this.convTitle = explicit.title || "";
@@ -519,7 +584,7 @@ export default class JamesArtifacts extends View {
     const t = theme();
     const explicit = shared("james.artifacts.target");
     if (!checking()) {
-      if (explicit?.conversationId && explicit.at !== this.lastTargetAt) {
+      if ((explicit?.conversationId || explicit?.filePath) && explicit.at !== this.lastTargetAt) {
         cx.timer.after(10, (timerCx) => this.resolveAndRefresh(timerCx));
       } else {
         this.syncFromSnapshot(cx);
@@ -680,7 +745,7 @@ export default class JamesArtifacts extends View {
           .when(this.loading && !cur, (el) =>
             el.child(div().text_size(12).text_color(t.dim).child("Loading artifacts...")),
           )
-          .when(!this.loading && this.artifacts.length === 0, (el) =>
+          .when(!this.loading && !cur && this.artifacts.length === 0, (el) =>
             el.child(
               v_flex()
                 .p(14)

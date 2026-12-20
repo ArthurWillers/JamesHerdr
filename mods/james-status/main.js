@@ -372,11 +372,15 @@ export default class WorkspaceStatus extends View {
             progressTails: d.progressTails ?? {},
             ports: d.ports ?? {},
           });
+          if (d.tokens !== undefined) {
+            setShared("james.snapshot.tokens", d.tokens ?? null);
+          }
           spawnCx.notify();
         } else if (machine) {
           this.harnessStatus = null;
           setShared("james.harness.status", null);
           setShared("james.snapshot.harness", null);
+          setShared("james.snapshot.tokens", null);
           spawnCx.notify();
         }
       } catch {

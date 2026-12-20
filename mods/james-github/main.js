@@ -9,6 +9,8 @@ import {
   spaces,
   exec,
   run,
+  home,
+  writeTextFile,
   openOverlay,
   closeOverlay,
   props,
@@ -182,6 +184,7 @@ export default class JamesGithub extends View {
     this.search = "";
     this.loading = false;
     this.error = "";
+    this.reviewGuideBusyId = "";
 
     this.searchInput = InputState.new({ placeholder: tr("gh.search_placeholder") });
     this.searchInput.on("change", (_ev, cx) => {
@@ -366,6 +369,145 @@ export default class JamesGithub extends View {
 
   sendPrToAgent(pr) {
     this.launchWithAgent(pr.repo, `PR #${pr.number}`, this.prPrompt(pr));
+  }
+
+  generateReviewGuide(pr, cx) {
+    if (this.reviewGuideBusyId) return;
+    const def = shared("james.defaultAgent");
+    if (!def?.key) {
+      openOverlay({
+        mod: "james-settings",
+        kind: "dialog",
+        width: 600,
+        height: 500,
+        props: { section: "default-agent" },
+      });
+      return;
+    }
+
+    const provider = String(def.key || "").toLowerCase();
+    const model = def.model ? String(def.model) : "";
+    this.reviewGuideBusyId = pr.id;
+    this.error = "";
+    cx.notify();
+
+    cx.spawn(async (spawnCx) => {
+      try {
+        const viewRes = await exec(
+          "gh",
+          ["pr", "view", String(pr.number), "--repo", pr.repo, "--json", "title,body,author,baseRefName,headRefName,files,additions,deletions,url"],
+          { timeout: 20000 }
+        );
+        if (viewRes.code !== 0) {
+          throw new Error((viewRes.stderr || viewRes.stdout || "gh pr view failed").trim());
+        }
+        const diffRes = await exec(
+          "gh",
+          ["pr", "diff", String(pr.number), "--repo", pr.repo],
+          { timeout: 30000 }
+        );
+        if (diffRes.code !== 0) {
+          throw new Error((diffRes.stderr || diffRes.stdout || "gh pr diff failed").trim());
+        }
+        const rawDiff = String(diffRes.stdout || "");
+        const maxDiff = 40000;
+        const diffText =
+          rawDiff.length > maxDiff
+            ? `${rawDiff.slice(0, maxDiff)}\n\n... (diff truncated at ${maxDiff} chars)`
+            : rawDiff;
+
+        const fullPrompt = [
+          "You are a senior code reviewer operating in STRICT READ-ONLY mode.",
+          "Do NOT modify files or run shell commands. Use only the PR metadata and diff below.",
+          `Generate a concise, risk-ordered Markdown Review Guide for PR #${pr.number} in ${pr.repo}: "${pr.title}".`,
+          "Structure strictly as:",
+          "## Summary",
+          "## Risk-Ordered Review Areas",
+          "Group findings under ### High Risk, ### Medium Risk, and ### Low Risk, listing exact file paths and what to verify.",
+          "## Edge Cases & Questions",
+          "## Suggested Verification",
+          "",
+          "PR Metadata (JSON):",
+          String(viewRes.stdout || "").slice(0, 8000),
+          "",
+          "PR Diff:",
+          diffText,
+        ].join("\n");
+
+        const pathPrefix = 'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; ';
+        let cmd = "";
+        if (provider === "agy" || provider === "antigravity" || provider === "antigravity-cli") {
+          cmd =
+            pathPrefix +
+            'REAL_HOME="$HOME"; ' +
+            'TMP_HOME=$(mktemp -d); trap \'rm -rf "$TMP_HOME"\' EXIT; ' +
+            'mkdir -p "$TMP_HOME/.gemini/antigravity-cli"; ' +
+            'ln -s "$REAL_HOME/.gemini/config" "$TMP_HOME/.gemini/config" 2>/dev/null || true; ' +
+            'ln -s "$REAL_HOME/.gemini/oauth_creds.json" "$TMP_HOME/.gemini/oauth_creds.json" 2>/dev/null || true; ' +
+            'ln -s "$REAL_HOME/.gemini/google_accounts.json" "$TMP_HOME/.gemini/google_accounts.json" 2>/dev/null || true; ' +
+            'ln -s "$REAL_HOME/.gemini/antigravity-cli/settings.json" "$TMP_HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null || true; ' +
+            'HOME="$TMP_HOME" agy -p "$AI_PROMPT" --disable-slash-commands --effort low --log-file "$TMP_HOME/run.log"' +
+            (model ? ' --model "$AI_MODEL"' : "");
+        } else if (provider === "claude" || provider === "claude-code") {
+          cmd =
+            pathPrefix +
+            'claude -p "$AI_PROMPT" --no-session-persistence --strict-mcp-config --mcp-config \'{}\' --allowedTools \'\' --effort low' +
+            (model ? ' --model "$AI_MODEL"' : "");
+        } else if (provider === "codex") {
+          cmd =
+            pathPrefix +
+            'codex exec --ephemeral --sandbox read-only -c \'model_reasoning_effort="low"\' "$AI_PROMPT"' +
+            (model ? ' -m "$AI_MODEL"' : "");
+        } else if (provider === "gemini") {
+          cmd =
+            pathPrefix +
+            'gemini -p "$AI_PROMPT"' +
+            (model ? ' -m "$AI_MODEL"' : "");
+        } else if (provider === "opencode" || provider === "open-code") {
+          cmd =
+            pathPrefix +
+            'opencode run --archived' +
+            (model ? ' -m "$AI_MODEL"' : "") +
+            ' "$AI_PROMPT"';
+        } else {
+          throw new Error(`Read-only headless Review Guide is not supported for default agent "${provider}".`);
+        }
+
+        const aiRes = await exec(
+          "env",
+          [`AI_PROMPT=${fullPrompt}`, `AI_MODEL=${model}`, "sh", "-c", cmd],
+          { timeout: 120000 }
+        );
+        if (aiRes.code !== 0) {
+          throw new Error((aiRes.stderr || aiRes.stdout || `${provider} failed`).trim());
+        }
+        const guide = String(aiRes.stdout || "").trim();
+        if (!guide) {
+          throw new Error("Default agent returned an empty review guide.");
+        }
+
+        const dir = `${home()}/.local/share/james-herdr/review-guides`;
+        await exec("mkdir", ["-p", dir]).catch(() => null);
+        const safeRepo = String(pr.repo || "repo").replace(/[^a-zA-Z0-9._-]+/g, "-");
+        const filePath = `${dir}/${safeRepo}-pr-${pr.number}.md`;
+        const doc = `# Review Guide — ${pr.repo} #${pr.number}\n\n> ${pr.title} (${pr.url})\n\n${guide}\n`;
+        await writeTextFile(filePath, doc);
+
+        setShared("james.artifacts.target", {
+          filePath,
+          title: `Review Guide · ${pr.repo}#${pr.number}`,
+          at: Date.now(),
+        });
+        run("layout.select", { stack: "panel-body", child: "artifacts" });
+        run("layout.show", { id: "panel" });
+        this.error = "";
+      } catch (err) {
+        this.error = String(err?.message || err || "Failed to generate Review Guide").slice(0, 220);
+      } finally {
+        this.reviewGuideBusyId = "";
+        spawnCx.notify();
+      }
+    });
   }
 
   sendIssueToAgent(issue) {
@@ -1003,6 +1145,34 @@ export default class JamesGithub extends View {
                                   : tr("gh.ask_agent")
                             )
                           )
+                      )
+                      .child(
+                        (() => {
+                          const busy = this.reviewGuideBusyId === pr.id;
+                          return h_flex()
+                            .id(`gh-guide-${pr.id}`)
+                            .h(28)
+                            .px(9)
+                            .gap(5)
+                            .rounded(6)
+                            .items_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(busy ? t.accent : t.border)
+                            .bg(busy ? t.selected : t.background)
+                            .text_size(11)
+                            .text_color(busy ? t.foreground : t.muted)
+                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                            .tooltip("Generate read-only risk-ordered Review Guide in Artifacts")
+                            .on_mouse_down("left", (_ev, cx) => {
+                              cx.stop_propagation();
+                              this.generateReviewGuide(pr, cx);
+                            })
+                            .when(busy, (el) =>
+                              el.child(svg(ICON.spinner).size(11).text_color(t.accent).spin(900))
+                            )
+                            .child(div().child(busy ? "Guiding..." : "Review Guide"));
+                        })()
                       )
                       .child(this.renderCopyPromptBtn(`pr-${pr.id}`, this.prPrompt(pr), t))
                       .child(

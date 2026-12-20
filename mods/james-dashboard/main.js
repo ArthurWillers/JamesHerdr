@@ -191,6 +191,13 @@ function agentTitle(a) {
   return prog;
 }
 
+function formatTokens(n) {
+  const num = Number(n) || 0;
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+  return String(num);
+}
+
 function prioColor(priority, t) {
   if (priority === "high") return t.blocked ?? t.ansi1;
   if (priority === "low") return t.done ?? t.ansi2;
@@ -630,6 +637,34 @@ export default class JamesDashboard extends View {
           w.workerStatus === "blocked"),
     );
     const leadsMap = shared("james.leads") ?? {};
+    const tokenSnap = shared("james.snapshot.tokens") ?? null;
+    const harnessSnap = shared("james.snapshot.harness") ?? shared("james.harness.status") ?? null;
+    const hasHarnessTok = Boolean(
+      harnessSnap &&
+        harnessSnap.status !== "none" &&
+        ((harnessSnap.inputTokens ?? 0) > 0 ||
+          (harnessSnap.outputTokens ?? 0) > 0 ||
+          (harnessSnap.contextUsedTokens ?? 0) > 0)
+    );
+    const ctxUsed = hasHarnessTok ? Number(harnessSnap.contextUsedTokens) || 0 : 0;
+    const ctxWin = hasHarnessTok ? Number(harnessSnap.contextWindowTokens) || 0 : 0;
+    const ctxPct =
+      ctxWin > 0 && ctxUsed > 0
+        ? Math.min(100, Math.round(Number(harnessSnap.contextPercent) || (ctxUsed / ctxWin) * 100))
+        : null;
+    const ctxColor =
+      ctxPct === null
+        ? t.muted
+        : ctxPct >= 92
+          ? t.blocked
+          : ctxPct >= 80
+            ? (t.working ?? t.accent)
+            : t.accent;
+    const rtk = tokenSnap?.rtk ?? null;
+    const rtkPct = rtk?.available ? Math.max(0, Math.min(100, Number(rtk.savedPct) || 0)) : 0;
+    const rtkTop = Array.isArray(rtk?.topCommands) ? rtk.topCommands.slice(0, 3) : [];
+    const tokenInstalled = Array.isArray(tokenSnap?.installed) ? tokenSnap.installed : [];
+    const tokenMissing = Array.isArray(tokenSnap?.missing) ? tokenSnap.missing : [];
     const stuckLeads = Object.entries(leadsMap)
       .filter(([, l]) => l && l.status === "lead_stuck")
       .map(([projectId, l]) => ({ projectId, ...l }));
@@ -1028,6 +1063,260 @@ export default class JamesDashboard extends View {
                   `${routines.length} total · ${totalRunbookCount} runbooks`,
                   failedRoutines.length > 0 ? (t.blocked ?? t.ansi1) : activeRoutines.length > 0 ? t.accent : t.dim,
                   () => this.openGeneralPage("routines-page")
+                )
+              )
+          )
+          // Row 1b: Tokens, Context & RTK Savings (from coordinator snapshot)
+          .child(
+            v_flex()
+              .id("dash-tokens-rtk-card")
+              .w_full()
+              .p(12)
+              .gap(10)
+              .rounded(10)
+              .border_1()
+              .border_color(t.border)
+              .bg(t.background)
+              .child(
+                h_flex()
+                  .w_full()
+                  .items_center()
+                  .justify_between()
+                  .gap(8)
+                  .child(
+                    h_flex()
+                      .gap(8)
+                      .items_center()
+                      .child(svg(ICON.sliders).size(12).text_color(t.accent))
+                      .child(
+                        div()
+                          .text_size(11)
+                          .font_weight(700)
+                          .text_color(t.dim)
+                          .child("TOKENS & RTK SAVINGS")
+                      )
+                      .when(Boolean(tokenSnap), (el) =>
+                        el.child(
+                          div()
+                            .px(6)
+                            .py(1)
+                            .rounded(4)
+                            .border_1()
+                            .border_color(tokenSnap.useRtk ? t.accent : t.border)
+                            .bg(tokenSnap.useRtk ? t.selected : t.raised)
+                            .text_size(10)
+                            .font_weight(600)
+                            .text_color(tokenSnap.useRtk ? t.accent : t.muted)
+                            .child(tokenSnap.useRtk ? "RTK ON" : "RTK OFF")
+                        )
+                      )
+                  )
+                  .child(
+                    div()
+                      .id("dash-tokens-settings")
+                      .px(7)
+                      .py(2)
+                      .rounded(4)
+                      .cursor_pointer()
+                      .text_size(11)
+                      .text_color(t.accent)
+                      .hover((s) => s.bg(t.hover))
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        openOverlay({
+                          mod: "james-settings",
+                          kind: "dialog",
+                          width: 940,
+                          height: 660,
+                          props: { section: "tokens" },
+                        });
+                      })
+                      .child("Token Settings")
+                  )
+              )
+              .when(!tokenSnap && !hasHarnessTok, (el) =>
+                el.child(
+                  div()
+                    .text_size(11.5)
+                    .text_color(t.dim)
+                    .child("Waiting for coordinator snapshot (session tokens and RTK savings)...")
+                )
+              )
+              .when(Boolean(tokenSnap || hasHarnessTok), (el) =>
+                el.child(
+                  h_flex()
+                    .w_full()
+                    .gap(12)
+                    .items_start()
+                    // Session Tokens & Context Window
+                    .child(
+                      v_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .p(10)
+                        .gap(4)
+                        .rounded(7)
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().text_size(10.5).font_weight(600).text_color(t.dim).child("ACTIVE SESSION"))
+                        .when(hasHarnessTok, (s) =>
+                          s
+                            .child(
+                              h_flex()
+                                .gap(8)
+                                .items_baseline()
+                                .child(
+                                  div()
+                                    .text_size(16)
+                                    .font_weight(700)
+                                    .text_color(t.foreground)
+                                    .child(`${formatTokens(harnessSnap.inputTokens)} in · ${formatTokens(harnessSnap.outputTokens)} out`)
+                                )
+                                .when((harnessSnap.cacheReadTokens ?? 0) > 0, (c) =>
+                                  c.child(
+                                    div()
+                                      .text_size(11)
+                                      .text_color(t.muted)
+                                      .child(`${formatTokens(harnessSnap.cacheReadTokens)} cache`)
+                                  )
+                                )
+                            )
+                            .child(
+                              div()
+                                .text_size(11)
+                                .text_color(ctxColor)
+                                .child(
+                                  ctxUsed > 0
+                                    ? ctxWin > 0
+                                      ? `Context ${formatTokens(ctxUsed)} / ${formatTokens(ctxWin)} (${ctxPct}%)`
+                                      : `Context ${formatTokens(ctxUsed)} tokens`
+                                    : harnessSnap.model || "No context window reported"
+                                )
+                            )
+                            .when(ctxPct !== null, (c) =>
+                              c.child(
+                                div()
+                                  .w_full()
+                                  .h(4)
+                                  .rounded(2)
+                                  .bg(t.background)
+                                  .overflow_hidden()
+                                  .child(
+                                    div()
+                                      .h(4)
+                                      .w(`${ctxPct}%`)
+                                      .rounded(2)
+                                      .bg(ctxColor)
+                                  )
+                              )
+                            )
+                        )
+                        .when(!hasHarnessTok, (s) =>
+                          s.child(div().text_size(11.5).text_color(t.muted).child("No active harness token telemetry"))
+                        )
+                    )
+                    // RTK Compression Savings
+                    .child(
+                      v_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .p(10)
+                        .gap(4)
+                        .rounded(7)
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().text_size(10.5).font_weight(600).text_color(t.dim).child("RTK SAVINGS"))
+                        .when(Boolean(rtk?.available), (s) =>
+                          s
+                            .child(
+                              h_flex()
+                                .gap(8)
+                                .items_baseline()
+                                .child(
+                                  div()
+                                    .text_size(16)
+                                    .font_weight(700)
+                                    .text_color(t.accent)
+                                    .child(`${formatTokens(rtk.savedTokens)} saved`)
+                                )
+                                .child(
+                                  div()
+                                    .text_size(11.5)
+                                    .font_weight(600)
+                                    .text_color(t.foreground)
+                                    .child(`${rtkPct.toFixed(1)}%`)
+                                )
+                            )
+                            .child(
+                              div()
+                                .text_size(11)
+                                .text_color(t.muted)
+                                .child(
+                                  `${rtk.totalCommands ?? 0} cmds · ${formatTokens(rtk.inputTokens)} raw → ${formatTokens(rtk.outputTokens)} out`
+                                )
+                            )
+                            .when(rtkTop.length > 0, (c) =>
+                              c.child(
+                                h_flex()
+                                  .gap(6)
+                                  .flex_wrap()
+                                  .pt(2)
+                                  .children(
+                                    rtkTop.map((cmd) =>
+                                      div()
+                                        .px(6)
+                                        .py(1)
+                                        .rounded(4)
+                                        .bg(t.background)
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .text_size(10)
+                                        .text_color(t.muted)
+                                        .child(`${cmd.command} · ${cmd.savedDisplay} (${Number(cmd.savedPct || 0).toFixed(0)}%)`)
+                                    )
+                                  )
+                              )
+                            )
+                        )
+                        .when(!rtk?.available, (s) =>
+                          s.child(div().text_size(11.5).text_color(t.muted).child("RTK not installed on PATH"))
+                        )
+                    )
+                    // Tools & Quota Availability Note
+                    .child(
+                      v_flex()
+                        .w(210)
+                        .flex_none()
+                        .p(10)
+                        .gap(4)
+                        .rounded(7)
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().text_size(10.5).font_weight(600).text_color(t.dim).child("TOKEN TOOLS"))
+                        .child(
+                          div()
+                            .text_size(11.5)
+                            .font_weight(600)
+                            .text_color(t.foreground)
+                            .child(`${tokenInstalled.length} installed · ${tokenMissing.length} missing`)
+                        )
+                        .child(
+                          div()
+                            .text_size(10.5)
+                            .text_color(t.muted)
+                            .truncate()
+                            .child(tokenInstalled.length > 0 ? tokenInstalled.join(", ") : "None detected")
+                        )
+                        .child(
+                          div()
+                            .text_size(10)
+                            .text_color(t.dim)
+                            .child("Provider billing quota not reported by harness")
+                        )
+                    )
                 )
               )
           )

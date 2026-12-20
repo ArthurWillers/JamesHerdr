@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -50,15 +51,23 @@ type snapshotPorts struct {
 	End   int `json:"end"`
 }
 
+type snapshotTokens struct {
+	UseRtk    bool           `json:"useRtk"`
+	Installed []string       `json:"installed"`
+	Missing   []string       `json:"missing"`
+	Rtk       *rtkGainResult `json:"rtk,omitempty"`
+}
+
 type snapshotData struct {
-	Harness       *harness.SessionStatus `json:"harness"`
-	Subagents     snapshotSubagents      `json:"subagents"`
-	Artifacts     snapshotArtifacts      `json:"artifacts"`
-	Conversations []harness.Conversation `json:"conversations"`
-	Workers       []WorkerRecord         `json:"workers"`
-	Lead          *snapshotLead          `json:"lead,omitempty"`
-	ProgressTails map[string][]string    `json:"progressTails,omitempty"`
+	Harness       *harness.SessionStatus   `json:"harness"`
+	Subagents     snapshotSubagents        `json:"subagents"`
+	Artifacts     snapshotArtifacts        `json:"artifacts"`
+	Conversations []harness.Conversation   `json:"conversations"`
+	Workers       []WorkerRecord           `json:"workers"`
+	Lead          *snapshotLead            `json:"lead,omitempty"`
+	ProgressTails map[string][]string      `json:"progressTails,omitempty"`
 	Ports         map[string]snapshotPorts `json:"ports,omitempty"`
+	Tokens        *snapshotTokens          `json:"tokens,omitempty"`
 }
 
 type snapshotResponse struct {
@@ -168,6 +177,28 @@ func buildWorkerMeta(workers []WorkerRecord) (map[string][]string, map[string]sn
 		ports = nil
 	}
 	return tails, ports
+}
+
+func buildTokensSnapshot() *snapshotTokens {
+	info := detectTokenTools()
+	useRtk, _ := info["useRtk"].(bool)
+	instMap, _ := info["installed"].(map[string]string)
+	installed := make([]string, 0, len(instMap))
+	for k := range instMap {
+		installed = append(installed, k)
+	}
+	sort.Strings(installed)
+	missing, _ := info["missing"].([]string)
+	if missing == nil {
+		missing = []string{}
+	}
+	rtk := collectRtkGain()
+	return &snapshotTokens{
+		UseRtk:    useRtk,
+		Installed: installed,
+		Missing:   missing,
+		Rtk:       &rtk,
+	}
 }
 
 func buildSnapshotResponse(d *snapshotData, since string) snapshotResponse {
@@ -313,6 +344,7 @@ func runSnapshot(args []string) int {
 		data.Lead = buildLeadSnapshot(pid)
 	}
 	data.ProgressTails, data.Ports = buildWorkerMeta(workers)
+	data.Tokens = buildTokensSnapshot()
 	resp := buildSnapshotResponse(data, req.Since)
 	if agentMode {
 		return outOK(resp, "")
