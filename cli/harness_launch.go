@@ -236,6 +236,73 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 	}, nil
 }
 
+type knownAgentBin struct {
+	Bin      string
+	Harness  string
+	MiseTool string
+}
+
+var knownAgentBins = []knownAgentBin{
+	{Bin: "agy", Harness: "antigravity", MiseTool: "antigravity-cli"},
+	{Bin: "claude", Harness: "claude", MiseTool: "claude"},
+	{Bin: "codex", Harness: "codex", MiseTool: "codex"},
+	{Bin: "opencode", Harness: "opencode", MiseTool: "opencode"},
+	{Bin: "pi", Harness: "pi", MiseTool: "pi"},
+	{Bin: "cursor-agent", Harness: "cursor-agent", MiseTool: "cursor-agent"},
+	{Bin: "kimi", Harness: "kimi", MiseTool: "kimi-code"},
+	{Bin: "qwen", Harness: "qwen", MiseTool: "qwen-code"},
+}
+
+type installedAgent struct {
+	Bin      string `json:"bin"`
+	Harness  string `json:"harness"`
+	MiseTool string `json:"miseTool,omitempty"`
+	Path     string `json:"path"`
+}
+
+func detectInstalledAgents(envPath, homeDir string) []installedAgent {
+	out := make([]installedAgent, 0, len(knownAgentBins))
+	for _, entry := range knownAgentBins {
+		if path, ok := resolveRealBinary(entry.Bin, entry.MiseTool, envPath, homeDir); ok {
+			out = append(out, installedAgent{
+				Bin:      entry.Bin,
+				Harness:  entry.Harness,
+				MiseTool: entry.MiseTool,
+				Path:     path,
+			})
+		}
+	}
+	return out
+}
+
+func runHarnessInstalled() int {
+	homeDir, _ := os.UserHomeDir()
+	searchPath := os.Getenv("PATH")
+	extras := []string{"/usr/local/bin", "/usr/bin", "/usr/sbin", "/sbin"}
+	if homeDir != "" {
+		extras = append([]string{filepath.Join(homeDir, ".local", "bin")}, extras...)
+	}
+	if searchPath != "" {
+		searchPath += string(os.PathListSeparator)
+	}
+	searchPath += strings.Join(extras, string(os.PathListSeparator))
+	items := detectInstalledAgents(searchPath, homeDir)
+	bins := make([]string, 0, len(items))
+	for _, it := range items {
+		bins = append(bins, it.Bin)
+	}
+	if agentMode {
+		return outOK(map[string]any{
+			"installed": items,
+			"bins":      bins,
+		}, strings.Join(bins, "\n"))
+	}
+	for _, b := range bins {
+		fmt.Println(b)
+	}
+	return 0
+}
+
 func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 	var req launchSpecRequest
 	execNow := false

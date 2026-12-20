@@ -444,39 +444,26 @@ export default class JamesRoutines extends View {
     this.installedAgents = [];
     cx.spawn(async (spawnCx) => {
       try {
-        const checkScript =
-          'CLEAN_PATH=$(printf "%s" "$PATH" | tr ":" "\\n" | grep -vE "mise/(shims|command-wrappers)" | tr "\\n" ":"); ' +
-          "check_one() { " +
-          '  bin="$1"; mdir="$2"; ' +
-          '  if [ -e "$HOME/.local/share/mise/installs/$mdir/latest" ]; then printf "%s\\n" "$bin"; return; fi; ' +
-          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin" command -v "$bin" 2>/dev/null || true); ' +
-          '  if [ -n "$p" ] && ! { head -c 2 "$p" 2>/dev/null | grep -q "^#!" && grep -q "mise" "$p" 2>/dev/null; }; then ' +
-          '    printf "%s\\n" "$bin"; ' +
-          "  fi; " +
-          "}; " +
-          "check_one agy antigravity-cli; " +
-          "check_one claude claude; " +
-          "check_one codex codex; " +
-          "check_one opencode opencode; " +
-          "check_one pi pi; " +
-          "check_one cursor-agent cursor-agent; " +
-          "check_one kimi kimi-code; " +
-          "check_one qwen qwen-code;";
         const opts = mKey ? { on: mKey } : undefined;
         const [list, realRes] = await Promise.all([
           knownAgents(opts),
-          exec("sh", ["-c", checkScript], opts).catch(() => ({ code: 1, stdout: "" })),
+          exec("jh", ["--agent", "harness", "installed"], opts).catch(() => ({ code: 1, stdout: "" })),
         ]);
-        const realBins = new Set(
-          (realRes.code === 0 ? realRes.stdout : "")
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        );
+        let realBins = null;
+        if (realRes.code === 0 && realRes.stdout) {
+          try {
+            const parsed = JSON.parse(realRes.stdout);
+            if (parsed?.ok && Array.isArray(parsed.data?.bins)) {
+              realBins = new Set(parsed.data.bins);
+            }
+          } catch {
+            // ignore
+          }
+        }
         if (this.agentsMachine === mKey) {
           this.installedAgents = (list ?? []).filter((a) => {
             if (!a.installed) return false;
-            if (realRes.code === 0) {
+            if (realBins) {
               const bin = a.run?.[0] ?? "";
               return realBins.has(bin) || realBins.has(a.key);
             }

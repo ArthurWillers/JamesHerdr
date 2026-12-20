@@ -88,6 +88,9 @@ func runHarness(args []string) int {
 	case "launch-spec":
 		return runHarnessLaunchSpec(reg, rest)
 
+	case "installed":
+		return runHarnessInstalled()
+
 	case "conversations", "conv", "convs":
 		return runHarnessConversations(reg, rest)
 

@@ -239,6 +239,28 @@ func TestBuildLaunchSpecHeadlessAndExec(t *testing.T) {
 	}
 }
 
+func TestDetectInstalledAgentsSkipsMiseShims(t *testing.T) {
+	tmp := t.TempDir()
+	shimDir := filepath.Join(tmp, "mise", "shims")
+	realDir := filepath.Join(tmp, "bin")
+
+	makeExec(t, filepath.Join(shimDir, "codex"))
+	makeExec(t, filepath.Join(realDir, "claude"))
+	makeExec(t, filepath.Join(tmp, ".local", "share", "mise", "installs", "antigravity-cli", "latest", "agy"))
+
+	items := detectInstalledAgents(shimDir+string(os.PathListSeparator)+realDir, tmp)
+	got := map[string]bool{}
+	for _, it := range items {
+		got[it.Bin] = true
+	}
+	if got["codex"] {
+		t.Fatalf("expected mise shim codex to be skipped, got %+v", items)
+	}
+	if !got["claude"] || !got["agy"] {
+		t.Fatalf("expected claude and agy to be detected, got %+v", items)
+	}
+}
+
 func containsPair(argv []string, flag, val string) bool {
 	for i := 0; i+1 < len(argv); i++ {
 		if argv[i] == flag && argv[i+1] == val {
