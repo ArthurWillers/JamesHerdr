@@ -356,15 +356,10 @@ export default class WorkspaceStatus extends View {
           : contextPct >= 80
             ? (t.working ?? t.accent)
             : t.dim;
-    const contextLabel = hasContext
-      ? contextPct !== null
-        ? `ctx ${contextPct}%`
-        : `ctx ${formatTokens(contextUsed)}`
-      : "";
-    const contextEstimated = Boolean(hasHarness && st.contextWindowEstimated);
+    const contextLabel = hasContext ? `ctx ${formatTokens(contextUsed)}` : "";
     const contextTooltip = hasContext
       ? contextWindow > 0
-        ? `Context: ${contextUsed.toLocaleString()} / ${contextEstimated ? "~" : ""}${contextWindow.toLocaleString()} (${((contextUsed / contextWindow) * 100).toFixed(1)}%${contextEstimated ? " · estimated" : ""})`
+        ? `Context: ${contextUsed.toLocaleString()} / ${contextWindow.toLocaleString()} (${((contextUsed / contextWindow) * 100).toFixed(1)}%)`
         : `Context: ${contextUsed.toLocaleString()} tokens`
       : "";
 

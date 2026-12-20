@@ -139,9 +139,6 @@ func TestClaudeStatusFromTranscriptIdle(t *testing.T) {
 	if st.ContextUsedTokens != 1053 {
 		t.Errorf("contextUsedTokens = %d, want 1053", st.ContextUsedTokens)
 	}
-	if !st.ContextWindowEstimated || st.ContextWindowTokens != 200_000 {
-		t.Errorf("expected estimated 200k window, got %d (estimated=%v)", st.ContextWindowTokens, st.ContextWindowEstimated)
-	}
 }
 
 func TestParseOpenCodeContextTokens(t *testing.T) {
@@ -166,23 +163,6 @@ func TestFinalizeContextUsageClamp(t *testing.T) {
 	finalizeContextUsage(st)
 	if st.ContextPercent != 100 {
 		t.Errorf("contextPercent = %f, want 100", st.ContextPercent)
-	}
-}
-
-func TestFinalizeContextUsageFallback(t *testing.T) {
-	st := &SessionStatus{Harness: "antigravity", Model: "gemini-helium-medium", ContextUsedTokens: 107400}
-	finalizeContextUsage(st)
-	if !st.ContextWindowEstimated || st.ContextWindowTokens != 500_000 {
-		t.Errorf("agy window = %d (estimated=%v), want 500000/true", st.ContextWindowTokens, st.ContextWindowEstimated)
-	}
-	if st.ContextPercent < 21.0 || st.ContextPercent > 22.0 {
-		t.Errorf("agy percent = %f, want ~21.48", st.ContextPercent)
-	}
-
-	oc := &SessionStatus{Harness: "opencode", Model: "deepseek-v4.1-flash-free", ContextUsedTokens: 9511}
-	finalizeContextUsage(oc)
-	if !oc.ContextWindowEstimated || oc.ContextWindowTokens != 128_000 {
-		t.Errorf("opencode window = %d (estimated=%v), want 128000/true", oc.ContextWindowTokens, oc.ContextWindowEstimated)
 	}
 }
 
