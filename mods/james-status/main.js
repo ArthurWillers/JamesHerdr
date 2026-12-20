@@ -3,6 +3,8 @@ import { h_flex } from "gpui-base";
 import {
   spaces,
   agents,
+  panes,
+  focused,
   theme,
   run,
   window,
@@ -49,6 +51,17 @@ function formatHarnessName(id) {
   if (!id) return "";
   const k = String(id).toLowerCase();
   return HARNESS_NAMES[k] ?? (k.charAt(0).toUpperCase() + k.slice(1));
+}
+
+function normalizeHarnessId(app) {
+  if (!app) return "";
+  const k = String(app).toLowerCase().trim();
+  if (!k) return "";
+  if (k === "agy" || k === "antigravity-cli") return "antigravity";
+  if (k === "claude-code" || k === "claude_code") return "claude";
+  if (k === "open-code" || k === "open_code") return "opencode";
+  if (HARNESS_NAMES[k]) return k;
+  return "";
 }
 
 function formatModelBadge(model) {
@@ -163,6 +176,7 @@ export default class WorkspaceStatus extends View {
     this.copied = false;
     this.harnessStatus = shared("james.harness.status") ?? null;
     this.inFlight = false;
+    this.pendingRefresh = false;
     this.lastSpaceKey = "";
     if (checking()) return;
     this.refreshHarnessStatus(cx);
@@ -177,6 +191,28 @@ export default class WorkspaceStatus extends View {
     return projects.find((p) => (p.spaceIds ?? []).includes(space.id)) ?? null;
   }
 
+  resolveActiveTarget(space) {
+    const foc = focused();
+    const allPanes = panes();
+    const focPane = foc?.pane ? allPanes.find((p) => p.pane === foc.pane) : null;
+    const direct = normalizeHarnessId(foc?.agent ?? focPane?.app);
+    const cwd = foc?.cwd || focPane?.cwd || space?.folder || "";
+    if (direct) return { harness: direct, cwd };
+    if (space?.id) {
+      const spaceAgent = agents().find((a) => a.space === space.id && normalizeHarnessId(a.app));
+      if (spaceAgent) {
+        return { harness: normalizeHarnessId(spaceAgent.app), cwd };
+      }
+    }
+    return { harness: "", cwd };
+  }
+
+  targetKeyForSpace(space) {
+    const proj = this.activeProjectForSpace(space);
+    const { harness, cwd } = this.resolveActiveTarget(space);
+    return `${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
+  }
+
   refreshHarnessStatus(cx) {
     if (this.inFlight) return;
     const space = spaces().find((s) => s.active);
@@ -189,14 +225,19 @@ export default class WorkspaceStatus extends View {
       return;
     }
     const proj = this.activeProjectForSpace(space);
+    const { harness, cwd } = this.resolveActiveTarget(space);
     const args = ["--agent", "harness", "status"];
+    if (harness) {
+      args.push("--harness", harness);
+    }
     if (proj?.id) {
       args.push("--project", proj.id);
-    } else if (space?.folder) {
-      args.push("--cwd", space.folder);
+    } else if (cwd) {
+      args.push("--cwd", cwd);
     }
+    const reqKey = `${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
     this.inFlight = true;
-    this.lastSpaceKey = `${space?.id ?? ""}:${space?.folder ?? ""}`;
+    this.lastSpaceKey = reqKey;
     cx.spawn(async (spawnCx) => {
       try {
         const res = await exec(JH_BIN(), args);
@@ -207,7 +248,7 @@ export default class WorkspaceStatus extends View {
               ...parsed.data,
               spaceId: space?.id ?? "",
               spaceName: space?.name ?? "",
-              folder: space?.folder ?? "",
+              folder: cwd,
               projectName: proj?.name ?? "",
               fetchedAt: Date.now(),
             };
@@ -220,6 +261,10 @@ export default class WorkspaceStatus extends View {
         // Ignore transient CLI errors
       } finally {
         this.inFlight = false;
+        const nextSpace = spaces().find((s) => s.active);
+        if (nextSpace && !nextSpace.machine && this.targetKeyForSpace(nextSpace) !== this.lastSpaceKey) {
+          this.refreshHarnessStatus(spawnCx);
+        }
       }
     });
   }
@@ -279,9 +324,16 @@ export default class WorkspaceStatus extends View {
     });
   }
 
-  render(_cx) {
+  render(cx) {
     const t = theme();
     const space = spaces().find((s) => s.active);
+    if (!checking() && space && !space.machine && this.targetKeyForSpace(space) !== this.lastSpaceKey && !this.pendingRefresh && !this.inFlight) {
+      this.pendingRefresh = true;
+      cx.timer.after(10, (timerCx) => {
+        this.pendingRefresh = false;
+        this.refreshHarnessStatus(timerCx);
+      });
+    }
     const list = agents();
     const needs = list.filter((a) => a.status === "blocked").length;
     const st = this.harnessStatus;
