@@ -335,6 +335,12 @@ export default class JamesRoutines extends View {
     this.modelInput = InputState.new({ placeholder: "Model (optional)" });
     this.cwdInput = InputState.new({ placeholder: "Working directory (optional)" });
     this.cmdInput.on("submit", (_ev, cx) => this.saveForm(cx));
+    this.searchQuery = "";
+    this.searchInput = InputState.new({ placeholder: "Filter routines… (/)" });
+    this.searchInput.on("change", (_ev, cx) => {
+      this.searchQuery = this.searchInput.value() ?? "";
+      cx.notify();
+    });
 
     if (!checking()) {
       this.loadAgents(null, cx);
@@ -850,6 +856,18 @@ export default class JamesRoutines extends View {
     const projects = shared("james.projects.v2")?.projects ?? [];
     const selectedProj = this.targetProjectId ? projects.find((p) => p.id === this.targetProjectId) : null;
     const enabledCount = list.filter((r) => r.enabled).length;
+    const failedCount = list.filter((r) => r.lastStatus === "error" || r.osSyncError).length;
+    const q = (this.searchQuery ?? "").trim().toLowerCase();
+    const visibleList = list
+      .filter((r) => {
+        if (!q) return true;
+        return `${r.name ?? ""} ${r.cmd ?? ""} ${r.mode ?? ""} ${r.engine ?? ""}`.toLowerCase().includes(q);
+      })
+      .sort((a, b) => {
+        const af = a.lastStatus === "error" || a.osSyncError ? 0 : 1;
+        const bf = b.lastStatus === "error" || b.osSyncError ? 0 : 1;
+        return af - bf;
+      });
     const machineSpaces = allSpaces.filter((s) => (s.machine ?? null) === this.targetMachine);
 
     const pillBtn = (id, label, active, onClick) =>
@@ -889,45 +907,62 @@ export default class JamesRoutines extends View {
       .bg(t.background)
       .text_color(t.foreground)
       .text_size(13)
-      // Header
+      .on_key_down((e, cx) => {
+        if (e.key === "/") {
+          this.searchInput.focus();
+          cx.stop_propagation();
+          return;
+        }
+        if (e.key === "escape" && this.searchQuery) {
+          this.searchQuery = "";
+          this.searchInput.set_value("");
+          cx.stop_propagation();
+          cx.notify();
+        }
+      })
+      // Consistent Panel Header
       .child(
         h_flex()
-          .h(46)
+          .h(44)
           .flex_none()
-          .px(18)
-          .gap(10)
+          .px(16)
+          .gap(8)
           .items_center()
           .border_b(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(svg(ICON.clock).size(15).text_color(t.accent))
           .child(div().font_semibold().text_size(14).child(tr("routines.title")))
           .child(
             div()
-              .px(7)
-              .py(2)
-              .rounded(6)
-              .bg(t.raised)
+              .px(6)
+              .py(1)
+              .rounded(999)
+              .bg(t.background)
               .border_1()
               .border_color(t.border)
-              .text_size(11)
-              .text_color(t.muted)
-              .child(tr("routines.active_count", { count: enabledCount }))
+              .text_size(10.5)
+              .text_color(failedCount > 0 ? (t.blocked ?? t.ansi1) : t.muted)
+              .child(
+                failedCount > 0
+                  ? `${failedCount} failed · ${enabledCount} active`
+                  : tr("routines.active_count", { count: enabledCount })
+              )
           )
           .child(div().flex_1())
+          .child(div().text_size(11).text_color(t.dim).child("/ search"))
           .child(
             h_flex()
               .id("rt-new-btn")
-              .h(28)
-              .px(11)
-              .gap(6)
+              .h(26)
+              .px(10)
+              .gap(5)
               .rounded(6)
               .items_center()
               .cursor_pointer()
               .border_1()
               .border_color(this.adding ? t.accent : t.border)
               .bg(this.adding ? t.selected : t.raised)
-              .text_size(12)
+              .text_size(11.5)
               .font_weight(500)
               .text_color(t.foreground)
               .hover((s) => s.bg(t.hover))
@@ -943,6 +978,52 @@ export default class JamesRoutines extends View {
               })
               .child(svg(ICON.plus).size(12).text_color(t.accent))
               .child(div().child(tr("routines.new")))
+          )
+      )
+      // Instant Search Strip
+      .child(
+        h_flex()
+          .flex_none()
+          .px(10)
+          .py(6)
+          .gap(8)
+          .items_center()
+          .border_b(1)
+          .border_color(t.border)
+          .child(
+            h_flex()
+              .flex_1()
+              .h(30)
+              .px(8)
+              .gap(6)
+              .rounded(7)
+              .items_center()
+              .bg(t.raised)
+              .border_1()
+              .border_color(t.border)
+              .child(
+                Input.new(this.searchInput)
+                  .flex_1()
+                  .text_size(12)
+                  .text_color(t.foreground)
+              )
+              .when(Boolean(q), (c) =>
+                c.child(
+                  div()
+                    .id("rt-search-clear")
+                    .text_size(11)
+                    .text_color(t.dim)
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.searchQuery = "";
+                      this.searchInput.set_value("");
+                      cx.notify();
+                    })
+                    .child("×")
+                )
+              )
           )
       )
       // Body
@@ -1400,35 +1481,37 @@ export default class JamesRoutines extends View {
             )
           )
           // Empty state
-          .when(list.length === 0 && !this.adding, (col) =>
+          .when(visibleList.length === 0 && !this.adding, (col) =>
             col.child(
               v_flex()
-                .p(28)
-                .gap(8)
-                .rounded(10)
+                .p(16)
+                .gap(6)
+                .rounded(8)
                 .border_1()
                 .border_color(t.border)
                 .bg(t.raised)
-                .items_center()
-                .child(svg(ICON.clock).size(26).text_color(t.dim))
                 .child(
                   div()
                     .text_size(13)
-                    .font_weight(500)
+                    .font_weight(600)
                     .text_color(t.foreground)
-                    .child(tr("routines.empty_title"))
+                    .child(q ? "No matching routines" : tr("routines.empty_title"))
                 )
                 .child(
                   div()
                     .text_size(12)
-                    .text_color(t.dim)
-                    .child(tr("routines.empty_desc"))
+                    .text_color(t.muted)
+                    .child(
+                      q
+                        ? `Nothing matches "${this.searchQuery.trim()}". Press Esc to clear.`
+                        : tr("routines.empty_desc")
+                    )
                 )
             )
           )
-          // Routine Cards
+          // Routine Cards (failures sorted first)
           .children(
-            list.map((r) => {
+            visibleList.map((r) => {
               const sp = r.spaceId ? allSpaces.find((s) => s.id === r.spaceId) : null;
               const proj = r.projectId ? projects.find((p) => p.id === r.projectId) : null;
               const cwdVal = resolveRoutineCwd(r);
@@ -1441,9 +1524,9 @@ export default class JamesRoutines extends View {
               const statusColor = isRunning
                 ? t.working ?? t.accent
                 : r.lastStatus === "error" || r.osSyncError
-                  ? "#f14c4c"
+                  ? t.blocked ?? t.ansi1
                   : r.lastStatus === "ok"
-                    ? "#73c991"
+                    ? t.done ?? t.ansi2
                     : t.dim;
 
               return v_flex()
@@ -1451,7 +1534,7 @@ export default class JamesRoutines extends View {
                 .w_full()
                 .rounded(10)
                 .border_1()
-                .border_color(r.lastStatus === "error" || r.osSyncError ? "#f14c4c55" : t.border)
+                .border_color(r.lastStatus === "error" || r.osSyncError ? (t.blocked ?? t.ansi1) : t.border)
                 .bg(t.raised)
                 .child(
                   h_flex()
