@@ -50,16 +50,16 @@ const interactiveShellArgv = (cmd, cwd = "") =>
   cwd
     ? [
         "sh",
-        "-c",
-        'cd "$1" 2>/dev/null || true; shift; S="${SHELL:-bash}"; exec "$S" -ic \'eval "$1"; echo ""; exec "${SHELL:-bash}"\' _ "$1"',
+        "-lc",
+        'cd "$1" 2>/dev/null || true; sh -lc "$2"; echo ""; exec "${SHELL:-bash}"',
         "_",
         cwd,
         cmd,
       ]
     : [
         "sh",
-        "-c",
-        'S="${SHELL:-bash}"; exec "$S" -ic \'eval "$1"; echo ""; exec "${SHELL:-bash}"\' _ "$1"',
+        "-lc",
+        'sh -lc "$1"; echo ""; exec "${SHELL:-bash}"',
         "_",
         cmd,
       ];
