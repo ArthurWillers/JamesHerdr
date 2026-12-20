@@ -226,11 +226,8 @@ export default class JamesDashboard extends View {
     });
 
     if (!checking()) {
-      this.refreshConversations(cx);
       this.refreshProgressTails(cx);
-      // The list is cheap to re-read on demand; polling slowly avoids spawning
-      // `jh` (and the OpenCode CLI) every few seconds while the dashboard sits open.
-      cx.timer.every(15000, (timerCx) => this.refreshConversations(timerCx, true));
+      // Conversations come reactively from the coordinator snapshot (james.snapshot.conversations).
       cx.timer.every(6000, (timerCx) => this.refreshProgressTails(timerCx));
     }
 
@@ -593,6 +590,12 @@ export default class JamesDashboard extends View {
 
   render(cx) {
     const t = theme();
+    if (!checking() && !this.convQuery) {
+      const snapConvs = shared("james.snapshot.conversations");
+      if (Array.isArray(snapConvs)) {
+        this.conversations = snapConvs;
+      }
+    }
     if (!checking()) {
       const sig = `${panes().length}|${agents().map((a) => `${a.address}:${a.status}`).join(",")}`;
       if (sig !== this.lastConvLiveSig && !this.convLiveTimerSet) {

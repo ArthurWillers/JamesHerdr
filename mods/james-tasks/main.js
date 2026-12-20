@@ -142,13 +142,28 @@ export default class JamesTasks extends View {
     this.copiedKey = "";
 
     if (!checking()) {
-      this.resolveAndRefresh(cx, false);
-      cx.timer.every(3500, (timerCx) => {
-        this.resolveAndRefresh(timerCx, true);
-        if (this.inspectItem && (this.inspectItem.status === "running" || this.inspectItem.status === "scheduled")) {
-          this.loadMessages(this.inspectItem, timerCx, true);
-        }
-      });
+      this.syncFromSnapshot();
+    }
+  }
+
+  syncFromSnapshot() {
+    const snap = shared("james.snapshot.subagents");
+    if (!snap || typeof snap !== "object") return;
+    const explicit = shared("james.tasks.target");
+    if (explicit?.conversationId && explicit.at === this.lastTargetAt && this.convId === explicit.conversationId) {
+      return;
+    }
+    this.loading = false;
+    this.unsupported = false;
+    this.convId = snap.conversationId || this.convId || "";
+    this.convTitle = snap.title || this.convTitle || "";
+    this.convStatus = snap.status || "";
+    this.convModel = snap.model || "";
+    this.harness = snap.harness || this.harness || "antigravity";
+    this.items = Array.isArray(snap.items) ? snap.items : [];
+    if (this.inspectItem) {
+      const updated = this.items.find((it) => it.id === this.inspectItem.id);
+      if (updated) this.inspectItem = updated;
     }
   }
 
@@ -798,6 +813,9 @@ export default class JamesTasks extends View {
   }
 
   render() {
+    if (!checking()) {
+      this.syncFromSnapshot();
+    }
     const t = theme();
     if (this.inspectItem) {
       return this.renderInspector(t);

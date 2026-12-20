@@ -222,8 +222,37 @@ export default class JamesArtifacts extends View {
     this.feedbackInput.on("submit", (_ev, icx) => this.sendCustomFeedback(icx));
 
     if (!checking()) {
-      this.resolveAndRefresh(cx);
-      cx.timer.every(4000, (timerCx) => this.resolveAndRefresh(timerCx, true));
+      this.syncFromSnapshot(cx);
+    }
+  }
+
+  syncFromSnapshot(cx) {
+    const explicit = shared("james.artifacts.target");
+    if (explicit?.conversationId && explicit.at === this.lastTargetAt && this.convId === explicit.conversationId) {
+      return;
+    }
+    const snap = shared("james.snapshot.artifacts");
+    if (!snap || typeof snap !== "object") return;
+    const hSnap = shared("james.snapshot.harness");
+    const nextConvId = snap.conversationId || hSnap?.conversationId || "";
+    if (!nextConvId) return;
+    const changed = nextConvId !== this.convId;
+    this.convId = nextConvId;
+    this.convTitle = hSnap?.title || this.convTitle || "";
+    this.harness = snap.harness || hSnap?.harness || this.harness || "antigravity";
+    const list = Array.isArray(snap.artifacts) ? snap.artifacts : [];
+    this.artifacts = list;
+    this.loading = false;
+    if (changed) {
+      this.selectedPath = "";
+      this.selectedContent = null;
+      this.selectedUpdatedAt = "";
+    }
+    const current = list.find((a) => a.relPath === this.selectedPath) || list[0];
+    if (current && (current.relPath !== this.selectedPath || current.updatedAt !== this.selectedUpdatedAt)) {
+      this.selectedPath = current.relPath;
+      this.selectedUpdatedAt = current.updatedAt;
+      cx.timer.after(0, (timerCx) => this.selectArtifact(current.relPath, timerCx));
     }
   }
 
@@ -607,8 +636,12 @@ export default class JamesArtifacts extends View {
   render(cx) {
     const t = theme();
     const explicit = shared("james.artifacts.target");
-    if (!checking() && explicit?.conversationId && explicit.at !== this.lastTargetAt) {
-      cx.timer.after(10, (timerCx) => this.resolveAndRefresh(timerCx));
+    if (!checking()) {
+      if (explicit?.conversationId && explicit.at !== this.lastTargetAt) {
+        cx.timer.after(10, (timerCx) => this.resolveAndRefresh(timerCx));
+      } else {
+        this.syncFromSnapshot(cx);
+      }
     }
 
     const cur = this.selectedContent;
