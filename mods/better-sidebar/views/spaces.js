@@ -24,6 +24,7 @@ import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { findNode } from "./find-node.js";
 import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption } from "./ui.js";
+import { writeJsonAtomic } from "../state-io.js";
 
 // How the spaces list is ordered, picked from the menu beside New space and kept in shared
 // state like the agents' sort. Manual is Herdr's own order, the one dragging changes.
@@ -572,11 +573,15 @@ export class Spaces {
   }
 
   toggleProjectCollapse(projId, cx) {
-    const doc = shared("james.projects.v2");
-    if (!doc || !Array.isArray(doc.projects)) return;
-    setShared("james.projects.v2", {
-      ...doc,
-      projects: doc.projects.map((p) => (p.id === projId ? { ...p, collapsed: !p.collapsed } : p)),
+    const prefs = shared("james.projectPrefs") ?? { collapsed: {} };
+    const curMap = prefs.collapsed && typeof prefs.collapsed === "object" ? prefs.collapsed : {};
+    const next = { ...prefs, collapsed: { ...curMap, [projId]: !curMap[projId] } };
+    setShared("james.projectPrefs", next);
+    const dir = `${home()}/.local/share/james-herdr`;
+    cx.spawn(async () => {
+      try {
+        await writeJsonAtomic(`${dir}/project-prefs.json`, next);
+      } catch {}
     });
     cx.notify();
   }
@@ -597,9 +602,10 @@ export class Spaces {
 
   renderMachineProjects(m, rows, draw, t) {
     const allProjects = shared("james.projects.v2")?.projects ?? [];
+    const collapsedMap = shared("james.projectPrefs")?.collapsed ?? {};
     const projects = allProjects.filter((p) => (p.machine ?? null) === m);
     return projects.map((p) => {
-      const isFolded = Boolean(p.collapsed);
+      const isFolded = Boolean(collapsedMap[p.id]);
       const memberRows = rows.filter((r) => spaceProjectId(r.w, allProjects) === p.id);
       return v_flex()
         .id(`sidebar-project-${p.id}`)

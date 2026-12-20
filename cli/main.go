@@ -35,7 +35,6 @@ type Project struct {
 	Folders                []Folder `json:"folders"`
 	SpaceIDs               []string `json:"spaceIds"`
 	AutoScanSubrepos       bool     `json:"autoScanSubrepos"`
-	Collapsed              bool     `json:"collapsed"`
 	DefaultLeadCLI         string   `json:"defaultLeadCli,omitempty"`
 	DefaultLeadModel       string   `json:"defaultLeadModel,omitempty"`
 	DefaultWorkerModel     string   `json:"defaultWorkerModel,omitempty"`
@@ -247,7 +246,8 @@ func homeDir() string {
 }
 
 func dataDir() string       { return filepath.Join(homeDir(), ".local", "share", "james-herdr") }
-func projectsFile() string  { return filepath.Join(dataDir(), "projects.json") }
+func projectsFile() string     { return filepath.Join(dataDir(), "projects.json") }
+func projectPrefsFile() string { return filepath.Join(dataDir(), "project-prefs.json") }
 func projectsMDDir() string { return filepath.Join(dataDir(), "projects") }
 func configFile() string    { return filepath.Join(dataDir(), "config.json") }
 func stateFile() string     { return filepath.Join(dataDir(), "state.json") }
@@ -343,6 +343,45 @@ func enqueueCmd(payload map[string]any) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
+type ProjectPrefs struct {
+	Collapsed map[string]bool `json:"collapsed,omitempty"`
+}
+
+func loadProjectPrefs() ProjectPrefs {
+	ensureDirs()
+	var raw []byte
+	var err error
+	_ = withFileLock(projectPrefsFile()+".lock", func() error {
+		raw, err = os.ReadFile(projectPrefsFile())
+		return nil
+	})
+	if err != nil {
+		return ProjectPrefs{Collapsed: map[string]bool{}}
+	}
+	var prefs ProjectPrefs
+	if err := json.Unmarshal(raw, &prefs); err != nil {
+		return ProjectPrefs{Collapsed: map[string]bool{}}
+	}
+	if prefs.Collapsed == nil {
+		prefs.Collapsed = map[string]bool{}
+	}
+	return prefs
+}
+
+func saveProjectPrefs(prefs ProjectPrefs) error {
+	ensureDirs()
+	if prefs.Collapsed == nil {
+		prefs.Collapsed = map[string]bool{}
+	}
+	b, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return withFileLock(projectPrefsFile()+".lock", func() error {
+		return writeAtomic(projectPrefsFile(), append(b, '\n'))
+	})
+}
+
 func loadProjects() ProjectsDoc {
 	ensureDirs()
 	var raw []byte
@@ -365,6 +404,32 @@ func loadProjects() ProjectsDoc {
 	}
 	if doc.Projects == nil {
 		doc.Projects = []Project{}
+	}
+	// Migrate legacy per-project collapsed flags out of projects.json on first read.
+	var rawDoc struct {
+		Projects []struct {
+			ID        string `json:"id"`
+			Collapsed *bool  `json:"collapsed"`
+		} `json:"projects"`
+	}
+	if json.Unmarshal(raw, &rawDoc) == nil {
+		migrated := map[string]bool{}
+		for _, rp := range rawDoc.Projects {
+			if rp.ID != "" && rp.Collapsed != nil {
+				migrated[rp.ID] = *rp.Collapsed
+			}
+		}
+		if len(migrated) > 0 {
+			prefs := loadProjectPrefs()
+			for id, val := range migrated {
+				if _, exists := prefs.Collapsed[id]; !exists {
+					prefs.Collapsed[id] = val
+				}
+			}
+			if err := saveProjectPrefs(prefs); err == nil {
+				saveProjects(doc, false)
+			}
+		}
 	}
 	return doc
 }

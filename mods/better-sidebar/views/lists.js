@@ -27,6 +27,7 @@ import { Conversations } from "./conversations.js";
 import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
+import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
 import {
   UNDO_TTL_MS,
@@ -229,6 +230,7 @@ export class Lists {
     const saved = localStorage.getItem("lists.tab");
     this.tab = TABS.includes(saved) ? saved : "spaces";
     this.lastProjectsRaw = "";
+    this.lastProjectPrefsRaw = "";
     this.lastConfigRaw = "";
     this.lastStateRaw = "";
     this.lastNotesDisk = "";
@@ -664,17 +666,27 @@ export class Lists {
     const cur = shared("james.projects.v2") ?? { version: 2, projects: [] };
     const next = {
       version: 2,
-      projects: (cur.projects ?? []).map((p) =>
-        p.id === pa.projId
-          ? { ...p, collapsed: false, spaceIds: [...new Set([...(p.spaceIds ?? []), added.id])] }
-          : p,
-      ),
+      projects: (cur.projects ?? []).map((p) => {
+        const { collapsed: _c, ...rest } = p;
+        return p.id === pa.projId
+          ? { ...rest, spaceIds: [...new Set([...(p.spaceIds ?? []), added.id])] }
+          : rest;
+      }),
     };
     setShared("james.projects.v2", next);
+    const curPrefs = shared("james.projectPrefs") ?? { collapsed: {} };
+    const nextPrefs = {
+      ...curPrefs,
+      collapsed: { ...(curPrefs.collapsed ?? {}), [pa.projId]: false },
+    };
+    setShared("james.projectPrefs", nextPrefs);
     const dir = `${home()}/.local/share/james-herdr`;
     cx.spawn(async () => {
       try {
-        await writeJsonAtomic(`${dir}/projects.json`, next);
+        await Promise.all([
+          writeJsonAtomic(`${dir}/projects.json`, next),
+          writeJsonAtomic(`${dir}/project-prefs.json`, nextPrefs),
+        ]);
       } catch {}
     });
   }
@@ -922,8 +934,9 @@ export class Lists {
         if (needRunbookWrite) {
           await writeJsonAtomic(`${dir}/runbook.json`, runbookObj);
         }
-        const [projRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, workersRaw, leadsRes, queueRes] = await Promise.all([
+        const [projRaw, projPrefsRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, workersRaw, leadsRes, queueRes] = await Promise.all([
           readTextFile(`${dir}/projects.json`).catch(() => null),
+          readTextFile(`${dir}/project-prefs.json`).catch(() => null),
           readTextFile(`${dir}/config.json`).catch(() => null),
           readTextFile(`${dir}/notes.json`).catch(() => null),
           readTextFile(`${dir}/routines.json`).catch(() => null),
@@ -962,12 +975,41 @@ export class Lists {
             }
           } catch {}
         }
+        if (projPrefsRaw && projPrefsRaw !== this.lastProjectPrefsRaw) {
+          this.lastProjectPrefsRaw = projPrefsRaw;
+          try {
+            const parsed = JSON.parse(projPrefsRaw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const collapsed =
+                parsed.collapsed && typeof parsed.collapsed === "object" && !Array.isArray(parsed.collapsed)
+                  ? parsed.collapsed
+                  : {};
+              setShared("james.projectPrefs", { ...parsed, collapsed });
+              changed = true;
+            }
+          } catch {}
+        }
         if (projRaw && projRaw !== this.lastProjectsRaw) {
           this.lastProjectsRaw = projRaw;
           try {
             const parsed = JSON.parse(projRaw);
             if (parsed?.version === 2 && Array.isArray(parsed.projects)) {
-              setShared("james.projects.v2", parsed);
+              const { doc: cleaned, migrated, hadCollapsed } = stripProjectCollapsed(parsed);
+              if (hadCollapsed) {
+                const { prefs: nextPrefs, prefsChanged } = mergeMigratedPrefs(
+                  shared("james.projectPrefs") ?? { collapsed: {} },
+                  migrated,
+                );
+                // Persist prefs first so a failed write never loses collapsed state.
+                if (prefsChanged || !projPrefsRaw) {
+                  await writeJsonAtomic(`${dir}/project-prefs.json`, nextPrefs);
+                  this.lastProjectPrefsRaw = JSON.stringify(nextPrefs, null, 2);
+                }
+                await writeJsonAtomic(`${dir}/projects.json`, cleaned);
+                this.lastProjectsRaw = JSON.stringify(cleaned, null, 2);
+                setShared("james.projectPrefs", nextPrefs);
+              }
+              setShared("james.projects.v2", cleaned);
               changed = true;
             }
           } catch {}
@@ -1013,13 +1055,16 @@ export class Lists {
           Array.isArray(curDoc.projects)
         ) {
           const activeId = spList.find((s) => s.active)?.id ?? null;
-          setShared("james.projects.v2", {
-            ...curDoc,
-            projects: curDoc.projects.map((p) => ({
-              ...p,
-              collapsed: activeId ? !(p.spaceIds ?? []).includes(activeId) : true,
-            })),
-          });
+          const curPrefs = shared("james.projectPrefs") ?? { collapsed: {} };
+          const curMap =
+            curPrefs.collapsed && typeof curPrefs.collapsed === "object" ? curPrefs.collapsed : {};
+          const nextMap = { ...curMap };
+          for (const p of curDoc.projects) {
+            if (!Object.prototype.hasOwnProperty.call(nextMap, p.id)) {
+              nextMap[p.id] = activeId ? !(p.spaceIds ?? []).includes(activeId) : true;
+            }
+          }
+          setShared("james.projectPrefs", { ...curPrefs, collapsed: nextMap });
           setShared("james.sidebar.startupProjectsCollapsed", true);
           changed = true;
         }

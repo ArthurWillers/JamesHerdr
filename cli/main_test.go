@@ -738,3 +738,50 @@ func TestHelpAndUnknownFlagsHaveNoSideEffects(t *testing.T) {
 		t.Fatalf("expected literal project name after --, got %+v", got.Projects)
 	}
 }
+
+func TestLoadProjectsMigratesCollapsedToPrefs(t *testing.T) {
+	setupTestEnv(t)
+
+	// Pre-seed an explicit preference that migration must NOT overwrite.
+	if err := saveProjectPrefs(ProjectPrefs{Collapsed: map[string]bool{"proj_a": false}}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{
+  "version": 2,
+  "projects": [
+    {"id": "proj_a", "name": "A", "instructions": "", "folders": [], "spaceIds": [], "autoScanSubrepos": true, "collapsed": true},
+    {"id": "proj_b", "name": "B", "instructions": "", "folders": [], "spaceIds": [], "autoScanSubrepos": true, "collapsed": true},
+    {"id": "proj_c", "name": "C", "instructions": "", "folders": [], "spaceIds": [], "autoScanSubrepos": true, "collapsed": false}
+  ]
+}`
+	if err := writeAtomic(projectsFile(), []byte(legacy)); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := loadProjects()
+	if len(doc.Projects) != 3 {
+		t.Fatalf("expected 3 projects, got %d", len(doc.Projects))
+	}
+
+	// Prefs file should preserve existing proj_a=false and migrate proj_b=true, proj_c=false.
+	prefs := loadProjectPrefs()
+	if prefs.Collapsed["proj_a"] != false || prefs.Collapsed["proj_b"] != true || prefs.Collapsed["proj_c"] != false {
+		t.Fatalf("unexpected migrated prefs: %+v", prefs.Collapsed)
+	}
+
+	// projects.json must no longer contain any "collapsed" key.
+	raw, err := os.ReadFile(projectsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"collapsed"`) {
+		t.Fatalf("projects.json still contains collapsed field:\n%s", string(raw))
+	}
+
+	// Second read is idempotent and keeps migrated prefs intact.
+	_ = loadProjects()
+	prefs2 := loadProjectPrefs()
+	if prefs2.Collapsed["proj_b"] != true || prefs2.Collapsed["proj_c"] != false {
+		t.Fatalf("second load altered prefs: %+v", prefs2.Collapsed)
+	}
+}

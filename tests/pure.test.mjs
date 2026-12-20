@@ -15,6 +15,7 @@ import {
   nextRegion,
 } from "../mods/better-sidebar/keyboard-undo.js";
 import { parseLocalhostUrl, normalizePosixPath, resolveFileLink } from "../mods/better-files/files/link.js";
+import { stripProjectCollapsed, mergeMigratedPrefs } from "../mods/better-sidebar/project-prefs.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -165,4 +166,29 @@ test("better-files link helpers parse localhost URLs and resolve file:line links
     { path: "/home/u/notes.md", root: "/home/u", line: 3, column: null, on: null }
   );
   assert.equal(resolveFileLink({ kind: "file", raw: "rel.go", path: "rel.go" }, { cwd: null }), null);
+});
+
+test("project-prefs strips collapsed from projects and preserves existing prefs on migration", () => {
+  const legacy = {
+    version: 2,
+    projects: [
+      { id: "proj_a", name: "A", collapsed: true, spaceIds: ["sp1"] },
+      { id: "proj_b", name: "B", collapsed: false, spaceIds: [] },
+      { id: "proj_c", name: "C", spaceIds: [] },
+    ],
+  };
+  const { doc, migrated, hadCollapsed } = stripProjectCollapsed(legacy);
+  assert.equal(hadCollapsed, true);
+  assert.deepEqual(migrated, { proj_a: true, proj_b: false });
+  assert.equal("collapsed" in doc.projects[0], false);
+  assert.equal("collapsed" in doc.projects[1], false);
+  assert.deepEqual(doc.projects[0].spaceIds, ["sp1"]);
+
+  const { prefs, prefsChanged } = mergeMigratedPrefs({ collapsed: { proj_a: false } }, migrated);
+  assert.equal(prefsChanged, true);
+  assert.deepEqual(prefs.collapsed, { proj_a: false, proj_b: false });
+
+  const second = stripProjectCollapsed(doc);
+  assert.equal(second.hadCollapsed, false);
+  assert.deepEqual(second.migrated, {});
 });

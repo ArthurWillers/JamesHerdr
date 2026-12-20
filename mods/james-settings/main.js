@@ -664,7 +664,6 @@ export default class JamesSettings extends View {
       folders: [],
       spaceIds: [],
       autoScanSubrepos: true,
-      collapsed: false,
     };
     this.projectsList = [...this.projectsList, next];
     this.newProjNameInput.set_value("");
@@ -722,7 +721,8 @@ export default class JamesSettings extends View {
   }
 
   saveProjects(cx) {
-    const doc = { version: 2, projects: this.projectsList };
+    const projects = this.projectsList.map(({ collapsed: _c, ...rest }) => rest);
+    const doc = { version: 2, projects };
     setShared(PROJECTS_KEY, doc);
     const proj = this.getProject(this.projectId);
     const mdPayload = proj ? this.buildProjectMarkdown(proj) : "";
