@@ -191,10 +191,10 @@ function agentTitle(a) {
   return prog;
 }
 
-function prioColor(priority) {
-  if (priority === "high") return "#f14c4c";
-  if (priority === "low") return "#73c991";
-  return "#4daafc";
+function prioColor(priority, t) {
+  if (priority === "high") return t.blocked ?? t.ansi1;
+  if (priority === "low") return t.done ?? t.ansi2;
+  return t.accent;
 }
 
 export default class JamesDashboard extends View {
@@ -919,7 +919,7 @@ export default class JamesDashboard extends View {
                   "OPEN TO-DOS",
                   allOpenTodos.length,
                   tr("dash.high_prio_sub", { high: highPrioCount }),
-                  highPrioCount > 0 ? "#f14c4c" : allOpenTodos.length > 0 ? t.accent : t.dim,
+                  highPrioCount > 0 ? (t.blocked ?? t.ansi1) : allOpenTodos.length > 0 ? t.accent : t.dim,
                   () => this.openGeneralPage("todos-page")
                 )
               )
@@ -932,7 +932,7 @@ export default class JamesDashboard extends View {
                     ? `${failedRoutines.length} failed`
                     : `${activeRoutines.length} active`,
                   `${routines.length} total · ${totalRunbookCount} runbooks`,
-                  failedRoutines.length > 0 ? "#f14c4c" : activeRoutines.length > 0 ? t.accent : t.dim,
+                  failedRoutines.length > 0 ? (t.blocked ?? t.ansi1) : activeRoutines.length > 0 ? t.accent : t.dim,
                   () => this.openGeneralPage("routines-page")
                 )
               )
@@ -1760,7 +1760,7 @@ export default class JamesDashboard extends View {
                                           .cursor_pointer()
                                           .text_color(t.dim)
                                           .tooltip("Delete")
-                                          .hover((s) => s.bg(t.background).text_color("#f14c4c"))
+                                          .hover((s) => s.bg(t.background).text_color(t.blocked ?? t.ansi1))
                                           .on_mouse_down("left", (_ev, icx) => {
                                             icx.stop_propagation();
                                             this.deleteConversation(c, icx);
@@ -1830,7 +1830,7 @@ export default class JamesDashboard extends View {
                               .child(
                                 (() => {
                                   const order = ["high", "medium", "low"];
-                                  const color = prioColor(this.newTodoPriority);
+                                  const color = prioColor(this.newTodoPriority, t);
                                   return h_flex()
                                     .id("dash-todo-prio-pick")
                                     .h(30)
@@ -1891,7 +1891,7 @@ export default class JamesDashboard extends View {
                           )
                           .children(
                             allOpenTodos.slice(0, 8).map(({ bucket, scopeLabel, item }) => {
-                              const pColor = prioColor(item.priority);
+                              const pColor = prioColor(item.priority, t);
                               return h_flex()
                                 .id(`dash-todo-${bucket}-${item.id}`)
                                 .px(10)
@@ -2018,7 +2018,7 @@ export default class JamesDashboard extends View {
                               failedRoutines.length > 0
                                 ? `${failedRoutines.length} ${tr("routines.status_error").toLowerCase()}`
                                 : tr("routines.active_count", { count: activeRoutines.length }),
-                              failedRoutines.length > 0 ? "#f14c4c" : activeRoutines.length > 0 ? t.accent : t.dim,
+                              failedRoutines.length > 0 ? (t.blocked ?? t.ansi1) : activeRoutines.length > 0 ? t.accent : t.dim,
                               () => this.openGeneralPage("routines-page")
                             )
                           )
@@ -2046,7 +2046,7 @@ export default class JamesDashboard extends View {
                                     : total > 0
                                       ? tr("dash.open_count", { count: total })
                                       : "→",
-                                failing > 0 ? "#f14c4c" : revs.length > 0 ? t.accent : t.dim,
+                                failing > 0 ? (t.blocked ?? t.ansi1) : revs.length > 0 ? t.accent : t.dim,
                                 () => this.openGeneralPage("github-page")
                               );
                             })()
@@ -2083,9 +2083,9 @@ export default class JamesDashboard extends View {
                             routines.slice(0, 5).map((r) => {
                               const dotColor =
                                 r.lastStatus === "error"
-                                  ? "#f14c4c"
+                                  ? (t.blocked ?? t.ansi1)
                                   : r.enabled
-                                    ? "#73c991"
+                                    ? (t.done ?? t.ansi2)
                                     : t.dim;
                               return h_flex()
                                 .id(`dash-rt-${r.id}`)
