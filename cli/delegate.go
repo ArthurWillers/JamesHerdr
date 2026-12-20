@@ -31,6 +31,7 @@ const (
 type PortAllocation struct {
 	WorkerKey string `json:"workerKey"`
 	ProjectID string `json:"projectId,omitempty"`
+	PID       int    `json:"pid,omitempty"`
 	Start     int    `json:"start"`
 	End       int    `json:"end"`
 	Size      int    `json:"size"`

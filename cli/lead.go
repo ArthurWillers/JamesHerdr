@@ -109,6 +109,7 @@ type LeadTask struct {
 	Description    string   `json:"description,omitempty"`
 	DependsOn      []string `json:"depends_on"`
 	Status         string   `json:"status"` // pending | in_progress | done | merged | failed | blocked
+	BlockedReason  string   `json:"blockedReason,omitempty"`
 	WorkerKey      string   `json:"workerKey,omitempty"`
 	Branch         string   `json:"branch,omitempty"`
 	MergeCommitSHA string   `json:"mergeCommitSha,omitempty"`
