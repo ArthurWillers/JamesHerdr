@@ -80,6 +80,12 @@ ln -sfn ~/.config/james-herdr/scripts/omarchy-theme-sync.sh ~/.config/herdr-app/
 herdr-app do layout.switch '{"name":"JamesHerdr"}'
 ```
 
+6. On Omarchy / Hyprland, tag `herdr-app` as a terminal in `~/.config/hypr/hyprland.lua` so universal `Super+C` / `Super+V` send `Ctrl+Shift+C` / `Ctrl+Shift+V` (matching `keys.json`):
+
+```lua
+o.window("herdr-app", { tag = "+terminal" })
+```
+
 ### Or just paste this prompt to your AI agent
 
 ```text
