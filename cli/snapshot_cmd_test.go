@@ -234,3 +234,35 @@ func TestCollectSnapshotAnchorsToFocusedFolder(t *testing.T) {
 		t.Fatalf("expected fallback conv-a, got %+v", d2.Harness)
 	}
 }
+
+func TestBuildUnifiedDelegations(t *testing.T) {
+	sub := snapshotSubagents{
+		ConversationID: "conv-parent",
+		Harness:        "antigravity",
+		Items: []harness.SubagentRun{
+			{ID: "sub-1", Kind: "subagent", Status: "running", Title: "Explorer"},
+			{ID: "task-1", Kind: "task", Status: "done", Title: "go test"},
+		},
+	}
+	workers := []WorkerRecord{
+		{WorkerKey: "w-1", ProjectID: "proj_a", Role: "builder", WorkerStatus: "working", Branch: "jh/b/1"},
+		{WorkerKey: "w-other", ProjectID: "proj_b", Role: "other", WorkerStatus: "working"},
+	}
+	lead := &snapshotLead{
+		ProjectID: "proj_a",
+		Tasks:     []LeadTask{{ID: "t2", WorkerKey: "w-1", DependsOn: []string{"t1"}}},
+	}
+	out := buildUnifiedDelegations(sub, workers, lead)
+	if len(out) != 3 {
+		t.Fatalf("expected 3 unified delegations (sub-1, task-1, w-1), got %d: %+v", len(out), out)
+	}
+	if out[0].Origin != "harness" || out[0].ParentSessionID != "conv-parent" {
+		t.Fatalf("unexpected harness item: %+v", out[0])
+	}
+	if out[1].Origin != "task" {
+		t.Fatalf("unexpected task item: %+v", out[1])
+	}
+	if out[2].Origin != "jh" || out[2].WorkerKey != "w-1" || len(out[2].DependsOn) != 1 || out[2].DependsOn[0] != "t1" {
+		t.Fatalf("unexpected jh worker item: %+v", out[2])
+	}
+}

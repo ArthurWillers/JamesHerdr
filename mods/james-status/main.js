@@ -368,6 +368,9 @@ export default class WorkspaceStatus extends View {
           if (Array.isArray(d.workers)) {
             setShared("james.snapshot.workers", d.workers);
           }
+          if (Array.isArray(d.delegations)) {
+            setShared("james.snapshot.delegations", d.delegations);
+          }
           setShared("james.snapshot.lead", d.lead ?? null);
           setShared("james.snapshot.workerMeta", {
             progressTails: d.progressTails ?? {},

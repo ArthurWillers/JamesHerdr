@@ -1046,70 +1046,48 @@ export default class JamesTasks extends View {
     const trips = Array.isArray(lead?.breakersTripped) ? lead.breakersTripped : [];
     const leadTasks = Array.isArray(lead?.tasks) ? lead.tasks : [];
 
-    if (workers.length === 0 && !lead) return null;
+    const hasLeadAlerts = trips.length > 0 || Boolean(lead?.checkpointRequired);
+    if (workers.length === 0 && !hasLeadAlerts) return null;
 
-    const leadSm = lead?.status ? statusMeta(lead.status === "tripped" ? "error" : lead.status, t) : null;
+    const depsByWorker = {};
+    for (const lt of leadTasks) {
+      if (lt?.workerKey && Array.isArray(lt.depends_on) && lt.depends_on.length > 0) {
+        depsByWorker[lt.workerKey] = lt.depends_on;
+      }
+    }
+    const filteredWorkers =
+      this.filter === "subagent" || this.filter === "workflow" || this.filter === "task"
+        ? []
+        : this.filter === "active"
+          ? workers.filter((w) => ["working", "spawning", "running", "active", "in_progress"].includes(w.workerStatus))
+          : this.hideDone
+            ? workers.filter((w) => !["merged", "cleaned", "done"].includes(w.workerStatus))
+            : workers;
+
+    if (filteredWorkers.length === 0 && !hasLeadAlerts) return null;
 
     return v_flex()
-      .id("tasks-lead-workers")
-      .p(9)
+      .id("tasks-unified-workers")
       .gap(6)
-      .rounded(8)
-      .border_1()
-      .border_color(trips.length > 0 ? (t.blocked ?? "#f14c4c") : t.border)
-      .bg(t.raised)
-      .child(
-        h_flex()
-          .gap(6)
-          .items_center()
-          .child(
-            div()
-              .text_size(10)
-              .font_weight(700)
-              .text_color(t.muted)
-              .child("LEAD / WORKERS"),
-          )
-          .when(Boolean(leadSm), (el) =>
-            el.child(
+      .when(Boolean(lead?.checkpointRequired), (el) =>
+        el.child(
+          h_flex()
+            .px(8)
+            .py(5)
+            .gap(6)
+            .items_center()
+            .rounded(6)
+            .border_1()
+            .border_color(t.ansi3 ?? "#cca700")
+            .bg(t.raised)
+            .child(
               div()
-                .px(5)
-                .py(1)
-                .rounded(4)
-                .bg(t.background)
-                .text_size(9.5)
-                .font_weight(600)
-                .text_color(leadSm.color)
-                .child(leadSm.label),
-            ),
-          )
-          .when(Boolean(lead?.checkpointRequired), (el) =>
-            el.child(
-              div()
-                .px(5)
-                .py(1)
-                .rounded(4)
-                .bg(t.selected)
-                .text_size(9.5)
+                .text_size(10)
                 .font_weight(600)
                 .text_color(t.ansi3 ?? "#cca700")
-                .child("Checkpoint"),
+                .child(lead?.checkpointReason ? `Checkpoint: ${lead.checkpointReason}` : "Checkpoint required"),
             ),
-          )
-          .when(trips.length > 0, (el) =>
-            el.child(
-              div()
-                .px(5)
-                .py(1)
-                .rounded(4)
-                .bg(t.background)
-                .text_size(9.5)
-                .font_weight(700)
-                .text_color(t.blocked ?? "#f14c4c")
-                .child(`${trips.length} breaker${trips.length === 1 ? "" : "s"}`),
-            ),
-          )
-          .child(div().flex_1())
-          .child(div().text_size(10).text_color(t.dim).child(String(workers.length))),
+        ),
       )
       .when(trips.length > 0, (el) =>
         el.child(
@@ -1119,7 +1097,7 @@ export default class JamesTasks extends View {
             .rounded(6)
             .border_1()
             .border_color(t.blocked ?? "#f14c4c")
-            .bg(t.background)
+            .bg(t.raised)
             .children(
               trips.slice(0, 3).map((tr, idx) =>
                 div()
@@ -1132,41 +1110,17 @@ export default class JamesTasks extends View {
             ),
         ),
       )
-      .when(leadTasks.length > 0, (el) =>
-        el.child(
-          v_flex()
-            .gap(3)
-            .children(
-              leadTasks.slice(0, 5).map((lt) => {
-                const sm = statusMeta(lt.status, t);
-                return h_flex()
-                  .id(`lead-task-${lt.id}`)
-                  .gap(5)
-                  .items_center()
-                  .child(div().size(5).rounded(3).flex_none().bg(sm.color))
-                  .child(
-                    div()
-                      .flex_1()
-                      .min_w(0)
-                      .text_size(10.5)
-                      .text_color(t.foreground)
-                      .truncate()
-                      .child(lt.blockedReason ? `${lt.title || lt.id} · ${lt.blockedReason}` : (lt.title || lt.id)),
-                  )
-                  .child(div().text_size(9.5).text_color(sm.color).child(sm.label));
-              }),
-            ),
-        ),
-      )
       .children(
-        workers.map((w) => {
+        filteredWorkers.map((w) => {
           const sm = statusMeta(w.workerStatus, t);
           const port = portsMap[w.workerKey] ?? (w.portStart > 0 && w.portEnd > 0 ? { start: w.portStart, end: w.portEnd } : null);
           const tail = Array.isArray(tails[w.workerKey]) ? tails[w.workerKey] : [];
           const workerTrip = trips.find((tr) => tr.target === w.workerKey);
+          const deps = depsByWorker[w.workerKey] ?? [];
           const meta = [
             w.role,
             w.branch,
+            deps.length > 0 ? `after ${deps.join(",")}` : "",
             port ? `${port.start}-${port.end}` : "",
           ].filter(Boolean).join(" · ");
           const busy = this.workerBusy[w.workerKey] || "";
@@ -1197,17 +1151,28 @@ export default class JamesTasks extends View {
 
           return v_flex()
             .id(`worker-card-${w.workerKey}`)
-            .p(7)
-            .gap(4)
-            .rounded(6)
+            .p(9)
+            .gap(5)
+            .rounded(8)
             .border_1()
             .border_color(workerTrip ? (t.blocked ?? "#f14c4c") : t.border)
-            .bg(t.background)
+            .bg(t.raised)
             .child(
               h_flex()
                 .gap(5)
                 .items_center()
-                .child(div().size(6).rounded(3).flex_none().bg(sm.color))
+                .child(div().size(7).rounded(4).flex_none().bg(sm.color))
+                .child(
+                  div()
+                    .px(5)
+                    .py(1)
+                    .rounded(4)
+                    .bg(t.selected)
+                    .text_size(9.5)
+                    .font_weight(600)
+                    .text_color(t.accent)
+                    .child("jh Worker"),
+                )
                 .child(
                   div()
                     .flex_1()
@@ -1453,7 +1418,8 @@ export default class JamesTasks extends View {
     const subCount = this.items.filter((i) => i.kind === "subagent").length;
     const wfCount = this.items.filter((i) => i.kind === "workflow").length;
     const taskCount = this.items.filter((i) => i.kind === "task" || i.kind === "schedule").length;
-    const visible = this.filteredItems();
+    const visible = this.filter === "worker" ? [] : this.filteredItems();
+    const workersList = Array.isArray(shared("james.snapshot.workers")) ? shared("james.snapshot.workers") : [];
     const liveAgents = this.liveWorkspaceAgents();
     const parentPane = this.findParentAgentPane();
     const leadSection = this.renderLeadWorkersSection(t);
@@ -1510,7 +1476,7 @@ export default class JamesTasks extends View {
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
           .child(svg(ICON.tasks).size(14).text_color(t.accent).flex_none())
-          .child(div().font_semibold().text_size(13).child("Subagents & Tasks"))
+          .child(div().font_semibold().text_size(13).child("Delegations & Tasks"))
           .when(activeCount > 0, (el) =>
             el.child(
               div()
@@ -1620,9 +1586,10 @@ export default class JamesTasks extends View {
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(pill("all", "All", this.items.length, this.filter === "all"))
+          .child(pill("all", "All", this.items.length + workersList.length, this.filter === "all"))
           .child(pill("active", "Active", activeCount, this.filter === "active"))
           .child(pill("subagent", "Subagents", subCount, this.filter === "subagent"))
+          .child(pill("worker", "Workers", workersList.length, this.filter === "worker"))
           .child(pill("workflow", "Workflows", wfCount, this.filter === "workflow"))
           .child(pill("task", "Tasks", taskCount, this.filter === "task"))
           .child(div().flex_1())
@@ -1678,7 +1645,7 @@ export default class JamesTasks extends View {
                 ),
             ),
           )
-          .when(!this.loading && !this.unsupported && visible.length === 0, (el) =>
+          .when(!this.loading && !this.unsupported && visible.length === 0 && !leadSection, (el) =>
             el.child(
               v_flex()
                 .p(12)

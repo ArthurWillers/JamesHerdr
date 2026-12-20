@@ -68,12 +68,37 @@ type snapshotAiMemory struct {
 	Summary    string `json:"summary,omitempty"`
 }
 
+type snapshotDelegation struct {
+	ID              string   `json:"id"`
+	Origin          string   `json:"origin"` // harness | jh | task
+	Kind            string   `json:"kind"`
+	Title           string   `json:"title"`
+	Role            string   `json:"role,omitempty"`
+	Task            string   `json:"task,omitempty"`
+	Status          string   `json:"status"`
+	Harness         string   `json:"harness,omitempty"`
+	CLI             string   `json:"cli,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	ConversationID  string   `json:"conversationId,omitempty"`
+	ParentSessionID string   `json:"parentSessionId,omitempty"`
+	ParentSpaceID   string   `json:"parentSpaceId,omitempty"`
+	ParentAddress   string   `json:"parentAddress,omitempty"`
+	WorkerKey       string   `json:"workerKey,omitempty"`
+	ProjectID       string   `json:"projectId,omitempty"`
+	SpaceID         string   `json:"spaceId,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
+	WorktreePath    string   `json:"worktreePath,omitempty"`
+	DependsOn       []string `json:"dependsOn,omitempty"`
+	UpdatedAt       string   `json:"updatedAt,omitempty"`
+}
+
 type snapshotData struct {
 	Harness       *harness.SessionStatus   `json:"harness"`
 	Subagents     snapshotSubagents        `json:"subagents"`
 	Artifacts     snapshotArtifacts        `json:"artifacts"`
 	Conversations []harness.Conversation   `json:"conversations"`
 	Workers       []WorkerRecord           `json:"workers"`
+	Delegations   []snapshotDelegation     `json:"delegations"`
 	Lead          *snapshotLead            `json:"lead,omitempty"`
 	ProgressTails map[string][]string      `json:"progressTails,omitempty"`
 	Ports         map[string]snapshotPorts `json:"ports,omitempty"`
@@ -212,6 +237,78 @@ func buildTokensSnapshot() *snapshotTokens {
 	}
 }
 
+func buildUnifiedDelegations(sub snapshotSubagents, workers []WorkerRecord, lead *snapshotLead) []snapshotDelegation {
+	out := make([]snapshotDelegation, 0, len(sub.Items)+len(workers))
+	for _, it := range sub.Items {
+		origin := "harness"
+		if it.Kind == "task" || it.Kind == "schedule" {
+			origin = "task"
+		}
+		out = append(out, snapshotDelegation{
+			ID:              it.ID,
+			Origin:          origin,
+			Kind:            it.Kind,
+			Title:           it.Title,
+			Role:            it.Role,
+			Status:          it.Status,
+			Harness:         firstNonEmptyStr(it.Harness, sub.Harness),
+			Model:           it.Model,
+			ConversationID:  it.ConversationID,
+			ParentSessionID: sub.ConversationID,
+			UpdatedAt:       it.UpdatedAt,
+		})
+	}
+	depsByWorker := map[string][]string{}
+	if lead != nil {
+		for _, lt := range lead.Tasks {
+			if lt.WorkerKey != "" && len(lt.DependsOn) > 0 {
+				depsByWorker[lt.WorkerKey] = lt.DependsOn
+			}
+		}
+	}
+	leadProj := ""
+	if lead != nil {
+		leadProj = lead.ProjectID
+	}
+	for _, w := range workers {
+		if leadProj != "" && w.ProjectID != "" && w.ProjectID != leadProj {
+			continue
+		}
+		title := strings.TrimSpace(w.Role)
+		if title == "" {
+			title = w.WorkerKey
+		}
+		out = append(out, snapshotDelegation{
+			ID:            "worker:" + w.WorkerKey,
+			Origin:          "jh",
+			Kind:            "worker",
+			Title:           title,
+			Role:            w.Role,
+			Task:            w.Task,
+			Status:          w.WorkerStatus,
+			CLI:             w.CLI,
+			Model:           w.Model,
+			ParentAddress:   w.ParentAddress,
+			WorkerKey:       w.WorkerKey,
+			ProjectID:       w.ProjectID,
+			SpaceID:         w.SpaceID,
+			Branch:          w.Branch,
+			WorktreePath:    w.WorktreePath,
+			DependsOn:       depsByWorker[w.WorkerKey],
+		})
+	}
+	return out
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func buildSnapshotResponse(d *snapshotData, since string) snapshotResponse {
 	if d.Subagents.Items == nil {
 		d.Subagents.Items = []harness.SubagentRun{}
@@ -224,6 +321,9 @@ func buildSnapshotResponse(d *snapshotData, since string) snapshotResponse {
 	}
 	if d.Workers == nil {
 		d.Workers = []WorkerRecord{}
+	}
+	if d.Delegations == nil {
+		d.Delegations = []snapshotDelegation{}
 	}
 	rev := computeSnapshotRev(d)
 	if since != "" && since == rev {
@@ -388,6 +488,7 @@ func runSnapshot(args []string) int {
 		data.Lead = buildLeadSnapshot(pid)
 	}
 	data.ProgressTails, data.Ports = buildWorkerMeta(workers)
+	data.Delegations = buildUnifiedDelegations(data.Subagents, workers, data.Lead)
 	data.Tokens = buildTokensSnapshot()
 	data.AiMemory = buildAiMemorySnapshot(projArg)
 	resp := buildSnapshotResponse(data, req.Since)
