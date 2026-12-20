@@ -588,7 +588,16 @@ export default class NewMenu extends View {
     const t = theme();
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
-      .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
+      .on_click(() => {
+        if (!enabled) return;
+        const overlay = props().overlay;
+        const res = action();
+        if (res && typeof res.then === "function") {
+          res.catch(() => {}).finally(() => closeOverlay(overlay));
+        } else {
+          closeOverlay(overlay);
+        }
+      })
       .child(icon)
       .child(div().flex_1().min_w(0).truncate().child(name))
       .when(Boolean(extra), (el) => el.child(extra))
@@ -931,8 +940,8 @@ export default class NewMenu extends View {
         const ordered = defaultAgent ? [defaultAgent, ...installed] : installed;
         const agent = /^[1-9]$/.test(e.key) ? ordered[Number(e.key) - 1] : null;
         if (!agent) return;
-        closeOverlay(props().overlay);
-        launchTarget(agent);
+        const overlay = props().overlay;
+        Promise.resolve(launchTarget(agent)).catch(() => {}).finally(() => closeOverlay(overlay));
       })
       .when(Boolean(central), (el) =>
         el.child(
