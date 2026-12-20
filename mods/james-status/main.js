@@ -190,6 +190,7 @@ export default class WorkspaceStatus extends View {
     this.pendingRefresh = false;
     this.lastSpaceKey = "";
     this.checkpointsEnabled = true;
+    this.modSettingsMtime = "";
     this.prevAgentStates = new Map();
     this.lastCheckpointBySpace = new Map();
     if (checking()) return;
@@ -208,6 +209,7 @@ export default class WorkspaceStatus extends View {
     cx.timer.every(POLL_MS, (timerCx) => {
       // Herdr exposes window()?.visible instead of isWindowAwake().
       if (window()?.visible === false) return;
+      this.loadCheckpointSetting(timerCx);
       this.checkAgentCheckpoints(timerCx);
       this.refreshSnapshot(timerCx);
     });
@@ -220,10 +222,22 @@ export default class WorkspaceStatus extends View {
   loadCheckpointSetting(cx) {
     cx.spawn(async () => {
       try {
-        const raw = await readTextFile(`${home()}/.local/share/james-herdr/mod-settings.json`);
+        const path = `${home()}/.local/share/james-herdr/mod-settings.json`;
+        const st = await exec("stat", ["-c", "%Y", path]).catch(() => ({ code: 1, stdout: "" }));
+        const mtime = st.code === 0 ? String(st.stdout ?? "").trim() : "";
+        if (!mtime) {
+          this.modSettingsMtime = "";
+          this.checkpointsEnabled = true;
+          return;
+        }
+        if (mtime === this.modSettingsMtime) return;
+        this.modSettingsMtime = mtime;
+        const raw = await readTextFile(path);
         const ov = JSON.parse(raw ?? "{}")?.["james-status"];
         if (typeof ov?.checkpoints === "boolean") {
           this.checkpointsEnabled = ov.checkpoints;
+        } else {
+          this.checkpointsEnabled = true;
         }
       } catch {
         // Default stays enabled when override file is missing or unreadable.
