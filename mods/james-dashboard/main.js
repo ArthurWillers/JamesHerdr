@@ -207,6 +207,7 @@ export default class JamesDashboard extends View {
     this.needReplyTarget = "";
     this.progressTails = {};
     this.sendingNeedId = "";
+    this.reconciling = false;
 
     this.conversations = Array.isArray(shared("james.conversations.cache")) ? shared("james.conversations.cache") : [];
     this.convFilter = "all"; // "all" | "pinned" | "archived"
@@ -317,6 +318,7 @@ export default class JamesDashboard extends View {
     cx.spawn(async (spawnCx) => {
       const res = await runJHRaw(["agent", "send", address, cleanMsg]);
       this.sendingNeedId = "";
+    this.reconciling = false;
       if (res?.ok) {
         if (clearInput) this.needReplyInput.set_value("");
         dashNotify({ title: "Sent to agent", body: `${address}: ${cleanMsg.slice(0, 100)}` });
@@ -832,6 +834,59 @@ export default class JamesDashboard extends View {
                 h_flex()
                   .gap(8)
                   .items_center()
+                  .child(
+                    h_flex()
+                      .id("dash-reconcile")
+                      .h(32)
+                      .px(12)
+                      .gap(6)
+                      .rounded(7)
+                      .items_center()
+                      .cursor_pointer()
+                      .border_1()
+                      .border_color(t.border)
+                      .bg(t.background)
+                      .text_size(12)
+                      .text_color(t.muted)
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        if (this.reconciling) return;
+                        this.reconciling = true;
+                        cx.notify();
+                        cx.spawn(async (spawnCx) => {
+                          try {
+                            const res = await runJHRaw(["reconcile"]);
+                            if (res?.ok && res.data) {
+                              const d = res.data;
+                              const changes = Number(d.changesCount) || 0;
+                              const q = Number(d.quarantineCount) || 0;
+                              const msg =
+                                changes > 0 || q > 0
+                                  ? `${changes} updated, ${q} quarantined`
+                                  : "Workspace consistent";
+                              dashNotify({
+                                title: "Reconcile",
+                                body: msg,
+                                level: q > 0 ? "warning" : "info",
+                              });
+                              this.refreshProgressTails(spawnCx);
+                            } else {
+                              dashNotify({
+                                title: "Reconcile failed",
+                                body: res?.error?.message || "CLI error",
+                                level: "error",
+                              });
+                            }
+                          } finally {
+                            this.reconciling = false;
+                            spawnCx.notify();
+                          }
+                        });
+                      })
+                      .child(svg(ICON.refresh).size(13).text_color(t.dim))
+                      .child(div().child(this.reconciling ? "Reconciling…" : "Reconcile"))
+                  )
                   .child(
                     h_flex()
                       .id("dash-new-space")

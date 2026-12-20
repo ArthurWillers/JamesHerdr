@@ -197,6 +197,13 @@ export default class WorkspaceStatus extends View {
       this.prevAgentStates.set(this.agentKey(a), a.status || "");
     }
     this.loadCheckpointSetting(cx);
+    cx.spawn(async () => {
+      try {
+        await exec(JH_BIN(), ["--agent", "reconcile"]);
+      } catch {
+        // Best-effort startup reconciliation never blocks the status bar.
+      }
+    });
     this.refreshSnapshot(cx);
     cx.timer.every(POLL_MS, (timerCx) => {
       // Herdr exposes window()?.visible instead of isWindowAwake().
