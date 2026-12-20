@@ -71,6 +71,13 @@ func TestBuildLaunchSpecByAgent(t *testing.T) {
 	if agySpec.Argv[0] != "ai-memory" || agySpec.Argv[1] != "run" {
 		t.Fatalf("expected ai-memory run prefix, got %v", agySpec.Argv)
 	}
+	harnessArg := agySpec.Argv[2]
+	if harnessArg == "--executable" && len(agySpec.Argv) > 4 {
+		harnessArg = agySpec.Argv[4]
+	}
+	if harnessArg != "antigravity" {
+		t.Fatalf("expected canonical harness name 'antigravity' for ai-memory run, got %v", agySpec.Argv)
+	}
 	if !containsPair(agySpec.Argv, "--model", "gemini-pro") || !containsPair(agySpec.Argv, "-i", "hello") {
 		t.Fatalf("expected --model and -i in agy argv, got %v", agySpec.Argv)
 	}
@@ -236,7 +243,7 @@ func TestBuildLaunchSpecHeadlessAndExec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wrap-only launch-spec: %v", err)
 	}
-	wantWrap := []string{"ai-memory", "run", "/usr/local/bin/codex", "resume", "conv-123", "-m", "gpt-5"}
+	wantWrap := []string{"ai-memory", "run", "--executable", "/usr/local/bin/codex", "codex", "resume", "conv-123", "-m", "gpt-5"}
 	if !reflect.DeepEqual(wrapSpec.Argv, wantWrap) {
 		t.Fatalf("wrap-only argv = %v, want %v", wrapSpec.Argv, wantWrap)
 	}

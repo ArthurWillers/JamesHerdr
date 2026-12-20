@@ -111,6 +111,26 @@ func resolveRealBinary(binName, miseTool, envPath, homeDir string) (string, bool
 	return "", false
 }
 
+func wrapWithAiMemory(harnessID string, argv []string) []string {
+	if len(argv) == 0 {
+		return argv
+	}
+	exe := argv[0]
+	nativeArgs := argv[1:]
+	out := make([]string, 0, len(nativeArgs)+5)
+	out = append(out, "ai-memory", "run")
+	if filepath.IsAbs(exe) {
+		out = append(out, "--executable", exe)
+	}
+	targetHarness := normalizeLaunchHarness(harnessID)
+	if targetHarness == "" {
+		targetHarness = normalizeLaunchHarness(filepath.Base(exe))
+	}
+	out = append(out, targetHarness)
+	out = append(out, nativeArgs...)
+	return out
+}
+
 func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, homeDir string) (launchSpecResponse, error) {
 	hID := normalizeLaunchHarness(req.Harness)
 	caps, hasCaps := agentCapabilities[hID]
@@ -130,7 +150,7 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 		}
 		argv = append(argv, req.ExtraArgs...)
 		if req.AIMemory {
-			argv = append([]string{"ai-memory", "run"}, argv...)
+			argv = wrapWithAiMemory(hID, argv)
 		}
 		return launchSpecResponse{
 			Harness:      hID,
@@ -223,7 +243,7 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 		}
 	}
 	if req.AIMemory {
-		spec.Argv = append([]string{"ai-memory", "run"}, spec.Argv...)
+		spec.Argv = wrapWithAiMemory(hID, spec.Argv)
 	}
 	return launchSpecResponse{
 		Harness:      spec.Harness,
