@@ -266,9 +266,9 @@ export default class JamesGithub extends View {
     });
   }
 
-  openUrl(url) {
+  openUrl(url, cx) {
     if (!url) return;
-    exec("xdg-open", [url]).catch(() => {});
+    cx.open_url(url);
   }
 
   launchWithAgent(repo, tabTitle, task) {
@@ -1006,7 +1006,7 @@ export default class JamesGithub extends View {
                           .hover((s) => s.bg(t.hover).text_color(t.foreground))
                           .on_mouse_down("left", (_ev, cx) => {
                             cx.stop_propagation();
-                            this.openUrl(pr.url);
+                            this.openUrl(pr.url, cx);
                           })
                           .child("GitHub ↗")
                       )
@@ -1112,7 +1112,7 @@ export default class JamesGithub extends View {
                           .hover((s) => s.bg(t.hover).text_color(t.foreground))
                           .on_mouse_down("left", (_ev, cx) => {
                             cx.stop_propagation();
-                            this.openUrl(issue.url);
+                            this.openUrl(issue.url, cx);
                           })
                           .child("GitHub ↗")
                       )
@@ -1253,7 +1253,7 @@ export default class JamesGithub extends View {
                           .hover((s) => s.bg(t.hover).text_color(t.foreground))
                           .on_mouse_down("left", (_ev, cx) => {
                             cx.stop_propagation();
-                            this.openUrl(ci.url);
+                            this.openUrl(ci.url, cx);
                           })
                           .child("Actions ↗")
                       )
