@@ -73,11 +73,51 @@ func pathInFolders(workspace string, folders []string) bool {
 	return false
 }
 
-// finalizeContextUsage computes ContextPercent when both used and window token
-// counts are available, clamped to [0, 100].
+// fallbackContextWindow returns an estimated context window size when a harness
+// does not report model_context_window directly in its session files.
+func fallbackContextWindow(harnessID, model string) int64 {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.Contains(m, "gemini"):
+		return 500_000
+	case strings.Contains(m, "claude"):
+		return 200_000
+	case strings.Contains(m, "deepseek"):
+		return 128_000
+	case strings.Contains(m, "gpt-5"), strings.Contains(m, "gpt-6"), strings.Contains(m, "codex"):
+		return 258_400
+	case strings.Contains(m, "o1"), strings.Contains(m, "o3"), strings.Contains(m, "o4"):
+		return 200_000
+	case strings.Contains(m, "gpt-4"):
+		return 128_000
+	}
+	switch strings.ToLower(strings.TrimSpace(harnessID)) {
+	case "antigravity":
+		return 500_000
+	case "claude":
+		return 200_000
+	case "codex":
+		return 258_400
+	case "opencode":
+		return 200_000
+	}
+	return 0
+}
+
+// finalizeContextUsage computes ContextPercent when context usage is known.
+// If ContextWindowTokens is missing, it falls back to fallbackContextWindow
+// and marks ContextWindowEstimated so the UI can disclose it in the tooltip.
 func finalizeContextUsage(st *SessionStatus) {
-	if st == nil || st.ContextUsedTokens <= 0 || st.ContextWindowTokens <= 0 {
+	if st == nil || st.ContextUsedTokens <= 0 {
 		return
+	}
+	if st.ContextWindowTokens <= 0 {
+		if win := fallbackContextWindow(st.Harness, st.Model); win > 0 {
+			st.ContextWindowTokens = win
+			st.ContextWindowEstimated = true
+		} else {
+			return
+		}
 	}
 	pct := float64(st.ContextUsedTokens) / float64(st.ContextWindowTokens) * 100
 	if pct > 100 {

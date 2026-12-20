@@ -171,5 +171,6 @@ func claudeStatusFromTranscript(harnessID, path string, conv *Conversation) *Ses
 	default:
 		st.Status = "running"
 	}
+	finalizeContextUsage(st)
 	return st
 }

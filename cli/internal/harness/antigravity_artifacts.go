@@ -1025,6 +1025,7 @@ func (a *AntigravityAdapter) GetStatus(filter StatusFilter) (*SessionStatus, err
 		st.NeedsApproval = true
 		st.ApprovalReason = approvalReason
 	}
+	finalizeContextUsage(st)
 
 	if subs, err := a.ListSubagents(conv.ID); err == nil {
 		for _, s := range subs {

@@ -326,6 +326,7 @@ func (a *OpenCodeAdapter) getStatusSQL(filter StatusFilter) (*SessionStatus, err
 		ContextUsedTokens: a.latestAssistantContextSQL(row.ID),
 		UpdatedAt:         openCodeTimeStr(row.TimeUpdated),
 	}
+	finalizeContextUsage(st)
 
 	// Child sessions are OpenCode subagent runs (task tool).
 	if kids, err := a.querySessionsSQL("parent_id = "+sqlQuote(row.ID), 100); err == nil {
