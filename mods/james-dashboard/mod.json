@@ -1,5 +1,10 @@
 {
   "place": "none",
+  "title": "Dashboard",
+  "overlay": {
+    "width": 1080,
+    "height": 760
+  },
   "palette": [
     {
       "title": "Open Dashboard",

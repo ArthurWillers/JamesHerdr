@@ -1,5 +1,10 @@
 {
   "place": "none",
+  "title": "GitHub",
+  "overlay": {
+    "width": 1080,
+    "height": 760
+  },
   "palette": [
     {
       "title": "Open GitHub Page",
