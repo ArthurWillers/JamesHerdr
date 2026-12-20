@@ -683,3 +683,35 @@ func TestAuditFixesCoverage(t *testing.T) {
 		t.Fatalf("unexpected pagination metadata: %+v", pData)
 	}
 }
+
+func TestDelegateEngineHarnessValidation(t *testing.T) {
+	runCapture := func(args []string) (int, string) {
+		prevAgent := agentMode
+		prevSink := outputSink
+		var buf bytes.Buffer
+		agentMode = true
+		outputSink = &buf
+		code := runAgentDelegate(args)
+		agentMode = prevAgent
+		outputSink = prevSink
+		return code, buf.String()
+	}
+
+	// Unsupported engine value
+	code, out := runCapture([]string{"--engine", "bogus", "do work"})
+	if code == 0 || !strings.Contains(out, "Unsupported delegate engine") {
+		t.Fatalf("expected invalid engine error, code=%d out=%s", code, out)
+	}
+
+	// Claude does not expose native subagents -> clear not_supported error
+	code, out = runCapture([]string{"--engine", "harness", "--cli", "claude", "do work"})
+	if code == 0 || !strings.Contains(out, "not_supported") {
+		t.Fatalf("expected not_supported for claude --engine harness, code=%d out=%s", code, out)
+	}
+
+	// Antigravity supports native subagents -> returns structured ready payload
+	code, out = runCapture([]string{"--engine", "harness", "--cli", "agy", "--role", "researcher", "map repo"})
+	if code != 0 || !strings.Contains(out, `"engine":"harness"`) || !strings.Contains(out, `"memoryOnExitNote"`) {
+		t.Fatalf("expected harness delegation ready payload for agy, code=%d out=%s", code, out)
+	}
+}

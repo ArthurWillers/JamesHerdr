@@ -82,6 +82,13 @@ export default class NewMenu extends View {
     this.useAutoPrompt = shared("james.autoPrompt") !== false;
     this.aiMemoryAvailable = !machine && shared("james.aiMemoryAvailable") === true;
     this.useAiMemory = this.aiMemoryAvailable && shared("james.useAiMemory") !== false;
+    const savedEngine = this.projectId
+      ? shared("james.projectPrefs")?.delegateEngine?.[this.projectId]
+      : null;
+    this.delegateEngine =
+      savedEngine === "harness" || savedEngine === "jh" || savedEngine === "solo"
+        ? savedEngine
+        : (this.leadMode ? "jh" : "solo");
     this.selectedModels = {};
     this.launchPreset = "default";
     this.lastConv = null;
@@ -154,6 +161,40 @@ export default class NewMenu extends View {
       cx.notify();
     });
   }
+  setDelegateEngine(engine, cx) {
+    this.delegateEngine = engine;
+    this.leadMode = engine === "jh";
+    if (this.projectId) {
+      const curPrefs = shared("james.projectPrefs") ?? { collapsed: {} };
+      const nextPrefs = {
+        ...curPrefs,
+        delegateEngine: { ...(curPrefs.delegateEngine ?? {}), [this.projectId]: engine },
+      };
+      setShared("james.projectPrefs", nextPrefs);
+      const prefsPath = `${home()}/.local/share/james-herdr/project-prefs.json`;
+      const json = JSON.stringify(nextPrefs, null, 2) + "\n";
+      cx.spawn(async () => {
+        try {
+          await exec("sh", [
+            "-c",
+            'p="$1"; tmp="$p.$$.tmp"; mkdir -p "$(dirname "$p")" && printf "%s" "$2" > "$tmp" && mv -f "$tmp" "$p"',
+            "save-prefs",
+            prefsPath,
+            json,
+          ]);
+        } catch {}
+      });
+    }
+    cx.notify();
+  }
+
+  harnessSupportsSubagents() {
+    const def = shared("james.defaultAgent");
+    const bin = (def?.run?.[0] ?? "").split("/").pop().toLowerCase();
+    if (!bin) return true;
+    return bin !== "claude" && bin !== "codex";
+  }
+
   buildAgentTask(space, central = false, forceInclude = false) {
     const dir = `${home()}/.local/share/james-herdr`;
     const guide = `${dir}/HERDR_AGENT.md`;
@@ -814,6 +855,50 @@ export default class NewMenu extends View {
                       ),
                   ),
                 ),
+            ),
+        )
+        .child(
+          h_flex()
+            .flex_none()
+            .px(9)
+            .pb(6)
+            .gap(4)
+            .items_center()
+            .child(div().text_size(9.5).font_weight(600).text_color(t.dim).child("ENGINE"))
+            .children(
+              [
+                { id: "harness", label: "Subagent", tip: "Native harness subagent (in-session, no branch)" },
+                { id: "jh", label: "jh Worker", tip: "Isolated worktree/branch worker with merge checklist" },
+                { id: "solo", label: "Solo", tip: "Open session directly without delegation" },
+              ].map((opt) => {
+                const subOk = opt.id !== "harness" || this.harnessSupportsSubagents();
+                const active = this.delegateEngine === opt.id;
+                return h_flex()
+                  .id(`new-menu-engine-${opt.id}`)
+                  .px(6)
+                  .py(2)
+                  .rounded(4)
+                  .border_1()
+                  .border_color(active ? t.accent : t.border)
+                  .when(active, (p) => p.bg(t.accent + "22"))
+                  .when(subOk, (p) =>
+                    p
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.setDelegateEngine(opt.id, cx);
+                      }),
+                  )
+                  .tooltip(subOk ? opt.tip : "Selected harness does not expose native subagents")
+                  .child(
+                    div()
+                      .text_size(10)
+                      .font_weight(active ? 600 : 500)
+                      .text_color(!subOk ? t.dim : active ? t.accent : t.muted)
+                      .child(opt.label),
+                  );
+              }),
             ),
         )
         .when(folders.length > 0, (el) =>

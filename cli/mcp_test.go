@@ -396,3 +396,15 @@ func TestMCPSmokeStdioAndProgress(t *testing.T) {
 		t.Fatalf("expected >= 2 notifications/progress messages for tok-42, got %d", progressCount)
 	}
 }
+
+func TestBuildDelegateCLIArgsIncludesEngine(t *testing.T) {
+	got := buildDelegateCLIArgs(map[string]any{
+		"task":   "audit code",
+		"engine": "harness",
+		"cli":    "agy",
+	})
+	joined := strings.Join(got, " ")
+	if !strings.Contains(joined, "--engine harness") {
+		t.Fatalf("expected --engine harness in args, got %v", got)
+	}
+}

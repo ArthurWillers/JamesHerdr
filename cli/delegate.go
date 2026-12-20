@@ -1026,6 +1026,7 @@ func runAgentDelegate(rest []string) int {
 		task           string
 		role           = "implementer"
 		mode           = "assign"
+		engine         = "jh"
 		projArg        string
 		repoArg        string
 		gate           string
@@ -1090,6 +1091,12 @@ func runAgentDelegate(rest []string) int {
 				return outErr("usage", "Missing value for --mode")
 			}
 			mode = strings.ToLower(strings.TrimSpace(v))
+		case "--engine":
+			v, ok := parseFlagVal(&i, name, inlineVal, hasInline)
+			if !ok {
+				return outErr("usage", "Missing value for --engine")
+			}
+			engine = strings.ToLower(strings.TrimSpace(v))
 		case "--project", "-p":
 			v, ok := parseFlagVal(&i, name, inlineVal, hasInline)
 			if !ok {
@@ -1228,6 +1235,37 @@ func runAgentDelegate(rest []string) int {
 	}
 	if mode != "assign" && mode != "handoff" {
 		return outErr("usage", fmt.Sprintf("Unsupported delegate mode %q (supported: assign, handoff).", mode))
+	}
+	if engine == "" {
+		engine = "jh"
+	}
+	if engine != "jh" && engine != "harness" {
+		return outErr("usage", fmt.Sprintf("Unsupported delegate engine %q (supported: jh, harness).", engine))
+	}
+	if engine == "harness" {
+		reg := newHarnessRegistry()
+		ad, err := reg.Get(cliArg)
+		if err != nil {
+			return outErr("unknown_harness", err.Error())
+		}
+		if !ad.Info().Capabilities.Subagents {
+			return outErr("not_supported", fmt.Sprintf("Harness %q does not expose native subagents; use --engine jh instead.", ad.ID()))
+		}
+		memBrief := aiMemorySearchBrief(strings.TrimSpace(role+" "+task), 6)
+		prompt := task
+		if memBrief != "" {
+			prompt = "Project memory context:\n" + memBrief + "\n\n" + task
+		}
+		return outOK(map[string]any{
+			"engine":            "harness",
+			"harness":           ad.ID(),
+			"role":              role,
+			"task":              task,
+			"prompt":            prompt,
+			"memoryOnEntry":     memBrief != "",
+			"memoryOnExitNote":  "Native harness subagents do not expose an external CLI completion hook for automatic exit memory writes.",
+			"status":            "ready",
+		}, fmt.Sprintf("Prepared native subagent delegation for %s", ad.ID()))
 	}
 	if mode == "handoff" {
 		waitFlag = true
