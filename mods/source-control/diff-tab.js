@@ -16,13 +16,35 @@ import {
   setShared,
   run,
   checking,
+  hc,
+  agents,
 } from "herdr";
+import { InputState, Input } from "gpui-base";
 import { tr } from "./i18n.js";
 import { openInBetterFiles } from "./open-files.js";
 import { followFileIcons, fileIcon, isLight } from "./file-icons.js";
 import { WHOLE_FILE_LINES, languageOf, syntaxColors, tokenizeLine } from "./syntax.js";
 
 const TABS_KEY = "james-changes.diff-tabs";
+const CHIPS_KEY = "james.reviewChips";
+const reviewChips = () => (Array.isArray(shared(CHIPS_KEY)) ? shared(CHIPS_KEY) : []);
+
+// One structured message per file: `path:line` (or `path:a-b`), a short snippet, the comment.
+export function reviewMessage(chips) {
+  const byFile = new Map();
+  for (const c of chips) byFile.set(c.path, [...(byFile.get(c.path) ?? []), c]);
+  const out = ["Review comments:"];
+  for (const [path, list] of byFile) {
+    out.push("", `## ${path}`);
+    for (const c of list.sort((a, b) => a.start - b.start)) {
+      const loc = c.end > c.start ? `${c.start}-${c.end}` : `${c.start}`;
+      out.push(`- ${path}:${loc}`);
+      if (c.snippet) out.push(`  > ${c.snippet}`);
+      out.push(`  ${c.comment}`);
+    }
+  }
+  return out.join("\n");
+}
 const MOD = "source-control";
 const TAB_OPEN_TIMEOUT_MS = 1500;
 const SYNC_MS = 300;
@@ -95,6 +117,11 @@ export const diffTabMethods = {
     this.splitOffset = 0;
     this.diffToken = 0;
     this.lastRaw = null;
+    this.hoverKey = null;
+    this.draft = null; // { path, root, start, end, snippet }
+    this.reviewError = null;
+    this.commentInput = InputState.new({ placeholder: "Comment… (Enter adds, Esc cancels)" });
+    this.commentInput.on("submit", (_e, cx) => this.addChip(cx));
     if (checking()) return;
 
     setShared("mod-icons", { ...(shared("mod-icons") ?? {}), [MOD]: ICON.diff });
@@ -309,6 +336,243 @@ export const diffTabMethods = {
     });
   },
 
+  // ── Review chips ──────────────────────────────────────────────────────────
+  // Click `+` on a line to start a comment; Shift+click another line extends the range.
+  startComment(line, text, extend, cx) {
+    const target = this.target;
+    if (!target || !line) return;
+    const d = this.draft;
+    if (extend && d && d.path === target.path) {
+      d.start = Math.min(d.start, line);
+      d.end = Math.max(d.end, line);
+    } else {
+      this.draft = { root: target.root, path: target.path, start: line, end: line, snippet: String(text ?? "").trim().slice(0, 120) };
+    }
+    this.commentInput.focus();
+    cx.notify();
+  },
+
+  addChip(cx) {
+    const d = this.draft;
+    const comment = this.commentInput.value().trim();
+    if (!d || !comment) return;
+    setShared(CHIPS_KEY, [...reviewChips(), { ...d, comment, id: `${Date.now()}-${Math.random()}` }]);
+    this.draft = null;
+    this.commentInput.set_value("");
+    this.reviewError = null;
+    cx.notify();
+  },
+
+  cancelComment(cx) {
+    this.draft = null;
+    this.commentInput.set_value("");
+    cx.notify();
+  },
+
+  sendChips(cx) {
+    const chips = reviewChips();
+    if (!chips.length) return;
+    const list = agents().filter((a) => a.space === this.diffSpace);
+    const focusedPane = new Set(panes().filter((p) => p.focused).map((p) => p.id));
+    const target = list.find((a) => focusedPane.has(a.pane)) ?? list[0];
+    if (!target?.address) {
+      this.reviewError = "No agent in this space to send to";
+      cx.notify();
+      return;
+    }
+    hc(["send", target.address, reviewMessage(chips)]).then((r) => {
+      if (r.code !== 0) {
+        this.reviewError = (r.stderr || "Send failed").trim();
+        cx.notify();
+        return;
+      }
+      setShared(CHIPS_KEY, []);
+      run("pane.focus", { terminal: target.address });
+    }).catch((e) => {
+      this.reviewError = String(e?.message ?? e);
+      cx.notify();
+    });
+  },
+
+  inDraft(line) {
+    const d = this.draft;
+    return Boolean(d && line && d.path === this.target?.path && line >= d.start && line <= d.end);
+  },
+
+  commentGutter(key, line, text, t) {
+    const show = Boolean(line) && this.hoverKey === key;
+    return div()
+      .id(`sc-cm-${key}`)
+      .w(codeSize() + 4)
+      .h_full()
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .text_color(t.accent)
+      .when(show, (el) =>
+        el
+          .cursor_pointer()
+          .rounded(4)
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (ev, cx) => {
+            cx.stop_propagation();
+            this.startComment(line, text, Boolean(ev.modifiers?.shift), cx);
+          })
+          .child("+")
+      );
+  },
+
+  hoverable(el, key) {
+    return el.id(`sc-row-${key}`).on_hover((hovered, cx) => {
+      if (hovered) this.hoverKey = key;
+      else if (this.hoverKey === key) this.hoverKey = null;
+      cx.notify();
+    });
+  },
+
+  renderDraftBox(t) {
+    const d = this.draft;
+    const loc = d.end > d.start ? `${d.start}-${d.end}` : `${d.start}`;
+    const btn = (id, label, primary, fn) =>
+      div()
+        .id(id)
+        .h(24)
+        .px(8)
+        .flex()
+        .items_center()
+        .rounded(5)
+        .border_1()
+        .border_color(primary ? t.accent : t.border)
+        .bg(t.raised)
+        .cursor_pointer()
+        .text_size(11.5)
+        .text_color(primary ? t.foreground : t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_ev, cx) => {
+          cx.stop_propagation();
+          fn(cx);
+        })
+        .child(label);
+    return h_flex()
+      .flex_none()
+      .px(12)
+      .py(6)
+      .gap(8)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.chrome ?? t.background)
+      .on_key_down((ev, cx) => {
+        if (ev.keystroke === "escape") this.cancelComment(cx);
+      })
+      .child(div().flex_none().text_size(11.5).text_color(t.muted).child(`${baseName(d.path)}:${loc}`))
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .h(24)
+          .px(6)
+          .flex()
+          .items_center()
+          .rounded(5)
+          .border_1()
+          .border_color(t.accent)
+          .bg(t.background)
+          .child(Input.new(this.commentInput).w_full().text_size(11.5).text_color(t.foreground))
+      )
+      .child(btn("sc-cm-add", "Add", true, (cx) => this.addChip(cx)))
+      .child(btn("sc-cm-cancel", "Cancel", false, (cx) => this.cancelComment(cx)));
+  },
+
+  renderChipsBar(t) {
+    const chips = reviewChips();
+    const files = new Set(chips.map((c) => c.path)).size;
+    const action = (id, label, primary, fn) =>
+      div()
+        .id(id)
+        .h(22)
+        .px(8)
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(5)
+        .border_1()
+        .border_color(primary ? t.accent : t.border)
+        .cursor_pointer()
+        .text_size(11)
+        .text_color(primary ? t.foreground : t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_ev, cx) => {
+          cx.stop_propagation();
+          fn(cx);
+        })
+        .child(label);
+    const chip = (c) => {
+      const loc = c.end > c.start ? `${c.start}-${c.end}` : `${c.start}`;
+      return h_flex()
+        .flex_none()
+        .max_w(260)
+        .h(22)
+        .pl(8)
+        .gap(4)
+        .items_center()
+        .rounded(5)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.raised)
+        .text_size(11)
+        .child(div().flex_none().text_color(t.muted).child(`${baseName(c.path)}:${loc}`))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.comment))
+        .child(
+          div()
+            .id(`sc-chip-x-${c.id}`)
+            .w(20)
+            .h_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(t.dim)
+            .hover((s) => s.text_color(t.ansi1))
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              setShared(CHIPS_KEY, reviewChips().filter((x) => x.id !== c.id));
+              cx.notify();
+            })
+            .child("×")
+        );
+    };
+    return h_flex()
+      .id("sc-review-chips")
+      .flex_none()
+      .px(12)
+      .py(5)
+      .gap(6)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .child(
+        div()
+          .flex_none()
+          .text_size(11.5)
+          .font_weight(500)
+          .text_color(t.foreground)
+          .child(`${chips.length} comment${chips.length === 1 ? "" : "s"} in ${files} file${files === 1 ? "" : "s"}`)
+      )
+      .child(h_flex().id("sc-chips-scroll").flex_1().min_w(0).gap(4).overflow_x_scrollbar().children(chips.map(chip)))
+      .when(Boolean(this.reviewError), (el) =>
+        el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(this.reviewError))
+      )
+      .child(action("sc-chips-clear", "Clear all", false, (cx) => {
+        setShared(CHIPS_KEY, []);
+        this.reviewError = null;
+        cx.notify();
+      }))
+      .child(action("sc-chips-send", "Send to agent", true, (cx) => this.sendChips(cx)));
+  },
+
   // ── Syntax colours, worked out once per diff ──────────────────────────────
   highlightRows() {
     const language = languageOf(this.target?.path);
@@ -395,12 +659,16 @@ export const diffTabMethods = {
     if (row.kind === "@" || row.kind === "") return this.hunkRow(row, t);
     const { color, background } = this.rowLook(row.kind, t);
     const sign = row.kind === "+" || row.kind === "-" ? row.kind : "";
-    return h_flex()
+    const line = row.next ?? row.old;
+    const key = `i${row.old ?? ""}-${row.next ?? ""}`;
+    return this.hoverable(h_flex(), key)
       .h(rowHeight())
       .w_full()
       .gap(8)
       .items_center()
       .when(Boolean(background), (el) => el.bg(background))
+      .when(this.inDraft(line), (el) => el.bg(t.selected))
+      .child(this.commentGutter(key, line, row.text, t))
       .child(this.gutter(row.old, t))
       .child(this.gutter(row.next, t))
       .child(div().w(codeSize()).flex_none().text_color(color).child(sign))
@@ -439,9 +707,14 @@ export const diffTabMethods = {
             )
         );
     };
-    return h_flex()
+    const entry = row.right ?? row.left;
+    const line = row.right?.next ?? row.left?.old;
+    const key = `s${row.left?.old ?? ""}-${row.right?.next ?? ""}`;
+    return this.hoverable(h_flex(), key)
       .h(rowHeight())
       .w_full()
+      .when(this.inDraft(line), (el) => el.bg(t.selected))
+      .child(this.commentGutter(key, line, entry?.text, t))
       .child(side(row.left, row.left?.old, false))
       .child(side(row.right, row.right?.next, true));
   },
@@ -728,6 +1001,8 @@ export const diffTabMethods = {
       .bg(t.background)
       .text_color(t.foreground)
       .child(this.renderDiffHeader(t))
+      .when(reviewChips().length > 0, (el) => el.child(this.renderChipsBar(t)))
+      .when(Boolean(this.draft), (el) => el.child(this.renderDraftBox(t)))
       .when(!this.target, (el) => el.child(message(tr("sc.no_file"))))
       .when(Boolean(this.diffNote), (el) =>
         el.child(message(this.diffNote, /fatal|error|failed/i.test(this.diffNote)))
