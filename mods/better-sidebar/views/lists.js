@@ -28,7 +28,7 @@ import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
-import { matchWorkerProjectForSpace } from "../worker-sweep.js";
+import { matchWorkerProjectForSpace, resolvePendingAttaches, normalizePath } from "../worker-sweep.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
 import {
   UNDO_TTL_MS,
@@ -240,7 +240,8 @@ export class Lists {
     this.lastRoutinesShared = "";
     this.lastRunbookDisk = "";
     this.lastRunbookShared = "";
-    this.pendingAttach = null;
+    this.pendingAttaches = [];
+    this._pendingAttachQueued = false;
     this.pendingLaunchSpec = null;
     this.lastProjectLaunchAt = 0;
     this.lastSpacesMap = new Map();
@@ -630,56 +631,57 @@ export class Lists {
   }
 
   queuePendingAttach(projId, expectedFolder, machine, beforeIds, cx) {
-    const strip = (p) => String(p || "").replace(/\/+$/, "");
     const token = Date.now() + Math.random();
-    this.pendingAttach = {
+    const entry = {
       token,
       projId,
-      folder: strip(expectedFolder),
+      folder: normalizePath(expectedFolder, home()),
       machine: machine || null,
       beforeIds: new Set(beforeIds),
       at: Date.now(),
     };
+    this.pendingAttaches.push(entry);
     cx.timer.after(2000, () => {
-      if (this.pendingAttach?.token === token) {
+      const idx = this.pendingAttaches.findIndex((p) => p.token === token);
+      if (idx >= 0) {
+        this.pendingAttaches.splice(idx, 1);
         console.warn(`[better-sidebar] pendingAttach timed out after 2s for project ${projId} (folder=${expectedFolder || ""})`);
-        this.pendingAttach = null;
       }
     });
   }
 
   tryResolvePendingAttach(spList, cx) {
-    const pa = this.pendingAttach;
-    if (!pa) return;
-    const strip = (p) => String(p || "").replace(/\/+$/, "");
-    const candidates = spList.filter((s) => !pa.beforeIds.has(s.id));
-    if (!candidates.length) return;
-    const matchFolder = (s) => {
-      if (!pa.folder || !s.folder) return false;
-      const sf = strip(s.folder);
-      return sf === pa.folder || sf.startsWith(`${pa.folder}/`);
-    };
-    const added =
-      candidates.find((s) => (s.machine ?? null) === pa.machine && matchFolder(s)) ??
-      (pa.folder ? null : candidates.find((s) => (s.machine ?? null) === pa.machine));
-    if (!added) return;
-    this.pendingAttach = null;
+    if (!this.pendingAttaches.length) return;
+    const { matched, remaining } = resolvePendingAttaches(this.pendingAttaches, spList, home());
+    if (!matched.length) return;
+    this.pendingAttaches = remaining;
     this.pendingLaunchSpec = null;
     const cur = shared("james.projects.v2") ?? { version: 2, projects: [] };
+    const attachByProj = new Map();
+    for (const { entry, space } of matched) {
+      const list = attachByProj.get(entry.projId) ?? [];
+      list.push(space.id);
+      attachByProj.set(entry.projId, list);
+    }
     const next = {
       version: 2,
       projects: (cur.projects ?? []).map((p) => {
         const { collapsed: _c, ...rest } = p;
-        return p.id === pa.projId
-          ? { ...rest, spaceIds: [...new Set([...(p.spaceIds ?? []), added.id])] }
+        const addedIds = attachByProj.get(p.id);
+        return addedIds
+          ? { ...rest, spaceIds: [...new Set([...(p.spaceIds ?? []), ...addedIds])] }
           : rest;
       }),
     };
     setShared("james.projects.v2", next);
     const curPrefs = shared("james.projectPrefs") ?? { collapsed: {} };
+    const nextCollapsed = { ...(curPrefs.collapsed ?? {}) };
+    for (const projId of attachByProj.keys()) {
+      nextCollapsed[projId] = false;
+    }
     const nextPrefs = {
       ...curPrefs,
-      collapsed: { ...(curPrefs.collapsed ?? {}), [pa.projId]: false },
+      collapsed: nextCollapsed,
     };
     setShared("james.projectPrefs", nextPrefs);
     const dir = `${home()}/.local/share/james-herdr`;
@@ -1548,8 +1550,12 @@ export class Lists {
         this._spaceTrackingQueued = true;
         cx.timer.after(0, (timerCx) => this.syncSpaceTracking(timerCx));
       }
-      if (this.pendingAttach) {
-        cx.timer.after(0, (timerCx) => this.tryResolvePendingAttach(spaces(), timerCx));
+      if (this.pendingAttaches.length > 0 && !this._pendingAttachQueued) {
+        this._pendingAttachQueued = true;
+        cx.timer.after(0, (timerCx) => {
+          this._pendingAttachQueued = false;
+          this.tryResolvePendingAttach(spaces(), timerCx);
+        });
       }
       const req = shared("james.projectLaunchReq");
       if (req && req.at !== this.lastProjectLaunchAt) {

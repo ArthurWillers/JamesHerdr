@@ -35,3 +35,36 @@ export function matchWorkerProjectForSpace(space, workers, projects, homeDir = "
   }
   return null;
 }
+
+export function resolvePendingAttaches(pendingList, spList, homeDir = "", { tolerant = false } = {}) {
+  if (!Array.isArray(pendingList) || !pendingList.length) {
+    return { matched: [], remaining: [] };
+  }
+  const claimed = new Set();
+  const matched = [];
+  const remaining = [];
+
+  for (const pa of pendingList) {
+    const beforeIds = pa.beforeIds instanceof Set ? pa.beforeIds : new Set(pa.beforeIds ?? []);
+    const candidates = (spList ?? []).filter((s) => s?.id && !beforeIds.has(s.id) && !claimed.has(s.id));
+    const targetFolder = normalizePath(pa.folder, homeDir);
+    const matchFolder = (s) => {
+      if (!targetFolder || !s.folder) return false;
+      const sf = normalizePath(s.folder, homeDir);
+      if (!sf) return false;
+      if (sf === targetFolder || sf.startsWith(`${targetFolder}/`)) return true;
+      if (tolerant && targetFolder.startsWith(`${sf}/`)) return true;
+      return false;
+    };
+    const added =
+      candidates.find((s) => (s.machine ?? null) === (pa.machine ?? null) && matchFolder(s)) ??
+      (targetFolder ? null : candidates.find((s) => (s.machine ?? null) === (pa.machine ?? null)));
+    if (added) {
+      claimed.add(added.id);
+      matched.push({ entry: pa, space: added });
+    } else {
+      remaining.push(pa);
+    }
+  }
+  return { matched, remaining };
+}

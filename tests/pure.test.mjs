@@ -16,7 +16,7 @@ import {
 } from "../mods/better-sidebar/keyboard-undo.js";
 import { parseLocalhostUrl, normalizePosixPath, resolveFileLink } from "../mods/better-files/files/link.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../mods/better-sidebar/project-prefs.js";
-import { matchWorkerProjectForSpace } from "../mods/better-sidebar/worker-sweep.js";
+import { matchWorkerProjectForSpace, resolvePendingAttaches } from "../mods/better-sidebar/worker-sweep.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -234,4 +234,26 @@ test("matchWorkerProjectForSpace matches exact worktree and subfolder while enfo
     matchWorkerProjectForSpace({ id: "sp5", folder: "/home/u/.local/share/james-herdr/worktrees/a", machine: null }, workers, projects, h),
     null
   );
+});
+
+test("resolvePendingAttaches matches concurrent entries to distinct spaces", () => {
+  const before = new Set(["sp0"]);
+  const pending = [
+    { token: 1, projId: "proj_a", folder: "/wt/a1", machine: null, beforeIds: before },
+    { token: 2, projId: "proj_a", folder: "/wt/a2", machine: null, beforeIds: before },
+    { token: 3, projId: "proj_b", folder: "/wt/b1", machine: null, beforeIds: before },
+  ];
+  const spList = [
+    { id: "sp0", folder: "/wt/a1", machine: null },
+    { id: "sp1", folder: "/wt/a2", machine: null },
+    { id: "sp2", folder: "/wt/a1", machine: null },
+  ];
+  const res = resolvePendingAttaches(pending, spList, "/home/u");
+  assert.equal(res.matched.length, 2);
+  assert.equal(res.matched[0].entry.token, 1);
+  assert.equal(res.matched[0].space.id, "sp2");
+  assert.equal(res.matched[1].entry.token, 2);
+  assert.equal(res.matched[1].space.id, "sp1");
+  assert.equal(res.remaining.length, 1);
+  assert.equal(res.remaining[0].token, 3);
 });
