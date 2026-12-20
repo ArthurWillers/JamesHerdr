@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -628,7 +629,53 @@ func (s *MCPServer) CallTool(ctx context.Context, name string, args map[string]a
 	return envelopeToToolResult(env)
 }
 
+func recordMCPPermissionDenial(tool, callerKey, callerLevel, required string) {
+	entry := map[string]any{
+		"ts":       time.Now().UTC().Format(time.RFC3339),
+		"event":    "permission_denied",
+		"tool":     tool,
+		"worker":   callerKey,
+		"level":    callerLevel,
+		"required": required,
+	}
+	if b, err := json.Marshal(entry); err == nil {
+		p := filepath.Join(dataDir(), "mcp-audit.jsonl")
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.Write(append(b, '\n'))
+			_ = f.Close()
+		}
+	}
+}
+
+func checkMCPPermissionCeiling(name string) map[string]any {
+	required := ""
+	switch name {
+	case "herdr_merge_worker", "herdr_merge":
+		required = "full"
+	case "herdr_delegate":
+		required = "delegate"
+	default:
+		return nil
+	}
+	callerKey := strings.TrimSpace(os.Getenv("JAMES_WORKER_KEY"))
+	callerLevel := effectiveCallerPermissionLevel()
+	if permissionRank(callerLevel) >= permissionRank(required) {
+		return nil
+	}
+	recordMCPPermissionDenial(name, callerKey, callerLevel, required)
+	return mcpErrorEnvelope(
+		"permission_denied",
+		fmt.Sprintf("Tool %q requires permission level %q, caller has %q.", name, required, callerLevel),
+		false,
+		map[string]any{"tool": name, "required": required, "level": callerLevel, "workerKey": callerKey},
+	)
+}
+
 func (s *MCPServer) dispatchSingleTool(name string, args map[string]any) map[string]any {
+	if denied := checkMCPPermissionCeiling(name); denied != nil {
+		return denied
+	}
 	if s.stepHook != nil {
 		if handled, env, _ := s.stepHook(name, args); handled {
 			return env

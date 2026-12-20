@@ -271,10 +271,57 @@ func collectSecretHostEnvKeys(environ []string) []string {
 	return keys
 }
 
+func isAgentSessionEnvKey(k string) bool {
+	u := strings.ToUpper(strings.TrimSpace(k))
+	if u == "" {
+		return false
+	}
+	if u == "CLAUDECODE" ||
+		strings.HasPrefix(u, "CLAUDE_CODE_") ||
+		strings.HasPrefix(u, "CODEX_") ||
+		strings.HasPrefix(u, "OPENCODE_") ||
+		strings.HasPrefix(u, "AGY_") ||
+		strings.HasPrefix(u, "ANTIGRAVITY_") ||
+		strings.HasPrefix(u, "CURSOR_") {
+		return true
+	}
+	return false
+}
+
+func permissionRank(level string) int {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "full":
+		return 3
+	case "delegate":
+		return 2
+	case "worker", "":
+		return 1
+	default:
+		return 1
+	}
+}
+
+func effectiveCallerPermissionLevel() string {
+	callerKey := strings.TrimSpace(os.Getenv("JAMES_WORKER_KEY"))
+	callerEnv := strings.TrimSpace(os.Getenv("JAMES_PERMISSION_LEVEL"))
+	if callerKey == "" && callerEnv == "" {
+		return "full"
+	}
+	if callerKey != "" {
+		if rec, ok := findWorkerByKey(callerKey); ok && strings.TrimSpace(rec.PermissionLevel) != "" {
+			return strings.ToLower(strings.TrimSpace(rec.PermissionLevel))
+		}
+	}
+	if callerEnv != "" {
+		return strings.ToLower(callerEnv)
+	}
+	return "worker"
+}
+
 func sanitizeWorkerEnv(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
-		if isSecretEnvKey(k) {
+		if isSecretEnvKey(k) || isAgentSessionEnvKey(k) {
 			continue
 		}
 		out[k] = v
@@ -282,9 +329,8 @@ func sanitizeWorkerEnv(in map[string]string) map[string]string {
 	return out
 }
 
-// mergeSanitizedHostEnv builds a worker environment by copying non-secret
-// variables from environ (filtered via isSecretEnvKey) and applying base
-// overrides on top.
+// mergeSanitizedHostEnv builds a worker environment by copying non-secret,
+// non-session variables from environ and applying base overrides on top.
 func mergeSanitizedHostEnv(base map[string]string, environ []string) map[string]string {
 	out := make(map[string]string, len(environ)+len(base))
 	for _, kv := range environ {
@@ -293,13 +339,13 @@ func mergeSanitizedHostEnv(base map[string]string, environ []string) map[string]
 			continue
 		}
 		k := kv[:eq]
-		if isSecretEnvKey(k) {
+		if isSecretEnvKey(k) || isAgentSessionEnvKey(k) {
 			continue
 		}
 		out[k] = kv[eq+1:]
 	}
 	for k, v := range base {
-		if isSecretEnvKey(k) {
+		if isSecretEnvKey(k) || isAgentSessionEnvKey(k) {
 			continue
 		}
 		out[k] = v
@@ -1455,11 +1501,18 @@ func runAgentDelegate(rest []string) int {
 		}
 	}
 
+	callerLevel := effectiveCallerPermissionLevel()
+	workerPermissionLevel := "worker"
+	if permissionRank(workerPermissionLevel) > permissionRank(callerLevel) {
+		workerPermissionLevel = callerLevel
+	}
+
 	progressPath := filepath.Join(dataDir(), "workers", workerKey, "PROGRESS.md")
 	workerEnv := map[string]string{
-		"JAMES_AGENT_ROLE":    role,
-		"JAMES_WORKER_KEY":    workerKey,
-		"JAMES_WORKTREE_PATH": worktreePath,
+		"JAMES_AGENT_ROLE":       role,
+		"JAMES_WORKER_KEY":       workerKey,
+		"JAMES_PERMISSION_LEVEL": workerPermissionLevel,
+		"JAMES_WORKTREE_PATH":    worktreePath,
 		"JAMES_BRANCH":        branch,
 		"JAMES_BASE_SHA":      baseSHA,
 		"JAMES_PROGRESS_FILE": progressPath,
@@ -1508,6 +1561,7 @@ func runAgentDelegate(rest []string) int {
 		PortStart:         portAlloc.Start,
 		PortEnd:           portAlloc.End,
 		PID:               workerPID,
+		PermissionLevel:   workerPermissionLevel,
 		SandboxMode:       sandboxPlan.Mode,
 		WorkerStatus:      "spawning",
 		RequestID:         reqID,
