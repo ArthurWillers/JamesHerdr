@@ -1322,43 +1322,32 @@ export default class JamesSettings extends View {
     this.loadingAgents = true;
     cx.spawn(async (cx) => {
       try {
-        // Check actual installed binaries, ignoring uninstalled lazy mise shims/wrappers.
-        const checkScript =
-          'CLEAN_PATH=$(printf "%s" "$PATH" | tr ":" "\\n" | grep -vE "mise/(shims|command-wrappers)" | tr "\\n" ":"); ' +
-          "check_one() { " +
-          '  key="$1"; bin="$2"; mdir="$3"; ' +
-          '  if [ -e "$HOME/.local/share/mise/installs/$mdir/latest" ]; then printf "%s\\n" "$key"; return; fi; ' +
-          '  p=$(PATH="$CLEAN_PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin" command -v "$bin" 2>/dev/null || true); ' +
-          '  if [ -n "$p" ] && ! { head -c 2 "$p" 2>/dev/null | grep -q "^#!" && grep -q "mise" "$p" 2>/dev/null; }; then ' +
-          '    printf "%s\\n" "$key"; ' +
-          "  fi; " +
-          "}; " +
-          "check_one agy agy antigravity-cli; " +
-          "check_one claude claude claude; " +
-          "check_one codex codex codex; " +
-          "check_one opencode opencode opencode; " +
-          "check_one ollama ollama ollama; " +
-          "check_one pi pi pi; " +
-          "check_one cursor-agent cursor-agent cursor-agent; " +
-          "check_one kimi kimi-code kimi-code; " +
-          "check_one qwen qwen qwen-code;";
-
         const [list, realRes] = await Promise.all([
           knownAgents({}).catch(() => []),
-          exec("sh", ["-c", checkScript]).catch(() => ({ code: 1, stdout: "" })),
+          exec(`${home()}/.local/bin/james-herdr`, ["--agent", "harness", "installed"]).catch(() => ({
+            code: 1,
+            stdout: "",
+          })),
         ]);
 
-        const realKeys = new Set(
-          (realRes.code === 0 ? realRes.stdout : "")
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        );
+        const realKeys = new Set();
+        let hasReal = false;
+        if (realRes.code === 0 && realRes.stdout) {
+          try {
+            const parsed = JSON.parse(realRes.stdout);
+            if (parsed?.ok && Array.isArray(parsed.data?.bins)) {
+              for (const b of parsed.data.bins) realKeys.add(b);
+              hasReal = true;
+            }
+          } catch {
+            // Fall back to knownAgents().installed below.
+          }
+        }
 
         const allInstalled = (list ?? []).filter((a) => {
           const bin = a.run?.[0] ?? normKey(a.key);
           const k = normKey(a.key);
-          if (realRes.code === 0) return realKeys.has(k) || realKeys.has(bin);
+          if (hasReal) return realKeys.has(k) || realKeys.has(bin);
           return Boolean(a.installed);
         });
         this.allInstalledAgents = allInstalled;
