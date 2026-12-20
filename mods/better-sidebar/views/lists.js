@@ -641,18 +641,24 @@ export class Lists {
       at: Date.now(),
     };
     this.pendingAttaches.push(entry);
-    cx.timer.after(2000, () => {
+    cx.timer.after(10000, () => {
       const idx = this.pendingAttaches.findIndex((p) => p.token === token);
       if (idx >= 0) {
-        this.pendingAttaches.splice(idx, 1);
-        console.warn(`[better-sidebar] pendingAttach timed out after 2s for project ${projId} (folder=${expectedFolder || ""})`);
+        const [expired] = this.pendingAttaches.splice(idx, 1);
+        const candidates = spaces()
+          .filter((s) => s?.id && !expired.beforeIds.has(s.id))
+          .map((s) => s.folder || "(empty)");
+        console.warn(
+          `[better-sidebar] pendingAttach timed out after 10s for project ${projId} (folder=${expectedFolder || ""}, candidates=${JSON.stringify(candidates)})`
+        );
       }
     });
   }
 
   tryResolvePendingAttach(spList, cx) {
     if (!this.pendingAttaches.length) return;
-    const { matched, remaining } = resolvePendingAttaches(this.pendingAttaches, spList, home());
+    // Unified 10s timeout and tolerant parent/child folder matching cover slow worktree/agent startup.
+    const { matched, remaining } = resolvePendingAttaches(this.pendingAttaches, spList, home(), { tolerant: true });
     if (!matched.length) return;
     this.pendingAttaches = remaining;
     this.pendingLaunchSpec = null;

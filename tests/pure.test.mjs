@@ -256,4 +256,14 @@ test("resolvePendingAttaches matches concurrent entries to distinct spaces", () 
   assert.equal(res.matched[1].space.id, "sp1");
   assert.equal(res.remaining.length, 1);
   assert.equal(res.remaining[0].token, 3);
+
+  // Tolerant mode matches parent repo folder when expected folder is a nested worktree/subfolder.
+  const tol = resolvePendingAttaches(
+    [{ token: 4, projId: "proj_a", folder: "~/repo/sub", machine: null, beforeIds: new Set() }],
+    [{ id: "sp9", folder: "/home/u/repo/", machine: null }],
+    "/home/u",
+    { tolerant: true }
+  );
+  assert.equal(tol.matched.length, 1);
+  assert.equal(tol.matched[0].space.id, "sp9");
 });
