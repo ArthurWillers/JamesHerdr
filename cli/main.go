@@ -3950,6 +3950,8 @@ func main() {
 		os.Exit(runHarness(rest))
 	case "snapshot":
 		os.Exit(runSnapshot(rest))
+	case "checkpoint":
+		os.Exit(runCheckpoint(rest))
 	case "git-scan":
 		os.Exit(runGitScan(rest))
 	case "setup-rules":
