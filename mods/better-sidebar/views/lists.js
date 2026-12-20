@@ -27,6 +27,7 @@ import { Conversations } from "./conversations.js";
 import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
+import { fetchLaunchSpec } from "../launch-spec.js";
 
 function notify(opts) {
   appNotify(opts);
@@ -260,18 +261,19 @@ export class Lists {
     }
   }
 
-  agentLaunchArgs(argv, task) {
-    if (!task) return { argv, task: undefined };
-    const bin = (argv?.[0] ?? "").split("/").pop();
-    if (bin === "agy") {
-      return { argv: [...argv, "-i", task], task: undefined };
-    }
-    if (bin === "opencode") {
-      // OpenCode v2: first positional is a directory, never a prompt.
-      // The initial prompt must go through -p/--prompt.
-      return { argv: [...argv, "-p", task], task: undefined };
-    }
-    return { argv, task };
+  async resolveLaunch(baseArgv, { model, prompt, aiMemory } = {}) {
+    if (!baseArgv?.length) return { argv: baseArgv, task: prompt || undefined };
+    const bin = (baseArgv[0] ?? "").split("/").pop();
+    const spec = await fetchLaunchSpec({
+      harness: bin,
+      baseBin: baseArgv[0],
+      model: model || undefined,
+      prompt: prompt || undefined,
+      aiMemory: Boolean(aiMemory),
+      extraArgs: baseArgv.slice(1),
+    });
+    if (!spec) return { argv: baseArgv, task: prompt || undefined };
+    return { argv: spec.argv, task: spec.promptArg || undefined };
   }
 
   buildProjectPrompt(proj) {
@@ -323,75 +325,61 @@ export class Lists {
       return;
     }
     const leadModel = opts.model === "__default__" ? "" : (opts.model ?? proj.defaultLeadModel ?? "").trim();
-    if (leadModel) {
-      const bin = (baseArgv[0] ?? "").split("/").pop();
-      if (bin !== "opencode") {
-        const flag = bin === "codex" ? "-m" : "--model";
-        baseArgv = [...baseArgv, flag, leadModel];
-      }
-    }
     const prompt = this.buildProjectLeadPrompt(proj);
-    const launch = this.agentLaunchArgs(baseArgv, prompt);
     const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
-    let finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
-    finalArgv = [
-      "env",
-      "JAMES_AGENT_ROLE=lead",
-      `JAMES_PROJECT_ID=${proj.id}`,
-      `JAMES_PROJECT_NAME=${proj.name}`,
-      ...finalArgv,
-    ];
-
     const rawFolder = proj.folders?.[0]?.path || (proj.machine ? "" : home());
-    const folder = !proj.machine
+    const folder = rawFolder
       ? rawFolder.startsWith("~/")
         ? `${home()}/${rawFolder.slice(2)}`
         : rawFolder === "~"
           ? home()
           : rawFolder
       : rawFolder;
-    const tabLabel = `Lead · ${proj.name}`.slice(0, 32);
-
-    const openSpaces = spaces();
-    const openSpace =
-      openSpaces.find((s) => (proj.spaceIds ?? []).includes(s.id)) ||
-      openSpaces.find((s) =>
-        (proj.folders ?? []).some((f) => {
-          const fp = (f.path || "").replace(/^~(?=\/|$)/, home()).replace(/\/+$/, "");
-          const sf = (s.folder || "").replace(/\/+$/, "");
-          return fp && (sf === fp || sf.startsWith(`${fp}/`));
-        }),
-      );
-
-    run("layout.select", { stack: "center-stage", child: "work" });
-    if (openSpace) {
-      run("space.select", { id: openSpace.id });
-      run("tab.new", {
-        space: openSpace.id,
-        name: tabLabel,
-        ...(folder ? { folder } : {}),
-        argv: finalArgv,
-        ...(launch.task ? { task: launch.task } : {}),
+    cx.spawn(async (spawnCx) => {
+      const launch = await this.resolveLaunch(baseArgv, {
+        model: leadModel,
+        prompt,
+        aiMemory: useMem,
       });
-    } else {
-      this.queuePendingAttach(proj.id, folder, proj.machine ?? null, openSpaces.map((s) => s.id), cx);
-      this.pendingLaunchSpec = null;
-      run("space.new", {
-        ...(folder ? { folder } : {}),
-        name: proj.name,
-        machine: proj.machine ?? "",
-        tab: tabLabel,
-        argv: finalArgv,
-        ...(launch.task ? { task: launch.task } : {}),
-      });
-    }
-
-    // Initialize lead ledger in background (non-blocking).
-    const jhBin = `${home()}/.local/bin/james-herdr`;
-    exec("env", ["JAMES_AGENT_ROLE=lead", jhBin, "--agent", "lead", "init", "--project", proj.id]).catch(() => null);
+      const finalArgv = [
+        "env",
+        "JAMES_AGENT_ROLE=lead",
+        `JAMES_PROJECT_ID=${proj.id}`,
+        `JAMES_PROJECT_NAME=${proj.name}`,
+        ...launch.argv,
+      ];
+      const openSpaces = spaces();
+      const existing = openSpaces.find((s) => (proj.spaceIds ?? []).includes(s.id));
+      if (existing) {
+        run("layout.select", { stack: "center-stage", child: "work" });
+        run("space.select", { id: existing.id });
+        run("tab.new", {
+          name: `Lead: ${proj.name}`.slice(0, 28),
+          space: existing.id,
+          ...(folder ? { folder } : {}),
+          argv: finalArgv,
+          ...(launch.task ? { task: launch.task } : {}),
+        });
+      } else {
+        this.queuePendingAttach(proj.id, folder, proj.machine ?? null, openSpaces.map((s) => s.id), spawnCx);
+        this.pendingLaunchSpec = null;
+        run("space.new", {
+          ...(folder ? { folder } : {}),
+          name: proj.name,
+          machine: proj.machine ?? "",
+          tab: `Lead: ${proj.name}`.slice(0, 28),
+          argv: finalArgv,
+          ...(launch.task ? { task: launch.task } : {}),
+        });
+      }
+      // Initialize lead ledger in background (non-blocking).
+      const jhBin = `${home()}/.local/bin/james-herdr`;
+      exec("env", ["JAMES_AGENT_ROLE=lead", jhBin, "--agent", "lead", "init", "--project", proj.id]).catch(() => null);
+      spawnCx.notify();
+    });
   }
 
-  handleProjectLaunchReq(req, cx) {
+  async handleProjectLaunchReq(req, cx) {
     if (!req || !req.projectId || req.at === this.lastProjectLaunchAt || req.at === shared("james.lastProjectLaunchAt")) {
       return;
     }
@@ -427,7 +415,7 @@ export class Lists {
     };
     if (req.mode === "agent" && req.argv?.length) {
       const prompt = req.useAutoPrompt ? this.buildProjectPrompt(proj) : "";
-      const launch = this.agentLaunchArgs(req.argv, prompt);
+      const launch = await this.resolveLaunch(req.argv, { prompt });
       spaceArgs.tab = req.agentName || "Agent";
       spaceArgs.argv = launch.argv;
       if (launch.task) spaceArgs.task = launch.task;
@@ -533,40 +521,39 @@ export class Lists {
       `You are the Central Workspace Agent for JamesHerdr (running in ${centralDir}, outside any project). ` +
       `Run \`jh --agent context\` for live workspace state and read ${guidePath} for full CLI access via \`jh\`.`;
     const fullTask = customPrompt?.trim() ? `${customPrompt.trim()}\n\n${baseTask}` : baseTask;
-    const launch = this.agentLaunchArgs(def.run, fullTask);
-    const wrappedArgv = [
-      "sh",
-      "-c",
-      'mkdir -p "$1" && cd "$1" && shift && exec "$@"',
-      "_",
-      centralDir,
-      ...launch.argv,
-    ];
-    const openInSpace = (spaceId) => {
-      run("layout.select", { stack: "center-stage", child: "work" });
-      if (spaceId) run("space.select", { id: spaceId });
-      run("tab.new", {
-        name: "Central Agent",
-        ...(spaceId ? { space: spaceId } : {}),
-        argv: wrappedArgv,
-        ...(launch.task ? { task: launch.task } : {}),
-      });
-    };
-
-    if (existing) {
-      openInSpace(existing.id);
-      return;
-    }
-    run("layout.select", { stack: "center-stage", child: "work" });
-    // Create the space already with the Central Agent as its first tab, so no
-    // extra default terminal tab is opened alongside it.
-    run("space.new", {
-      folder: centralDir,
-      name: "Central",
-      machine: "",
-      tab: "Central Agent",
-      argv: wrappedArgv,
-      ...(launch.task ? { task: launch.task } : {}),
+    cx.spawn(async (spawnCx) => {
+      const launch = await this.resolveLaunch(def.run, { prompt: fullTask });
+      const wrappedArgv = [
+        "sh",
+        "-c",
+        'mkdir -p "$1" && cd "$1" && shift && exec "$@"',
+        "_",
+        centralDir,
+        ...launch.argv,
+      ];
+      const openInSpace = (spaceId) => {
+        run("layout.select", { stack: "center-stage", child: "work" });
+        if (spaceId) run("space.select", { id: spaceId });
+        run("tab.new", {
+          name: "Central Agent",
+          ...(spaceId ? { space: spaceId } : {}),
+          argv: wrappedArgv,
+          ...(launch.task ? { task: launch.task } : {}),
+        });
+      };
+      if (existing) {
+        openInSpace(existing.id);
+      } else {
+        run("space.new", {
+          folder: centralDir,
+          name: "Central",
+          machine: "",
+          tab: "Central Agent",
+          argv: wrappedArgv,
+          ...(launch.task ? { task: launch.task } : {}),
+        });
+      }
+      spawnCx.notify();
     });
   }
 
@@ -894,20 +881,16 @@ export class Lists {
                   const def = shared("james.defaultAgent");
                   let baseArgv = cmd.cli ? [cmd.cli] : def?.run;
                   if (baseArgv?.length) {
-                    if (cmd.model) {
-                      const b = (baseArgv[0] ?? "").split("/").pop();
-                      // OpenCode v2 TUI rejects -m/--model at the top level; interactive launches use the configured default model.
-                      if (b !== "opencode") {
-                        const flag = b === "codex" ? "-m" : "--model";
-                        baseArgv = [...baseArgv, flag, cmd.model];
-                      }
-                    }
-                    const launch = this.agentLaunchArgs(baseArgv, cmd.prompt || "");
                     const useMem =
                       typeof cmd.memory === "boolean"
                         ? cmd.memory
                         : shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
-                    let finalArgv = useMem ? ["ai-memory", "run", ...launch.argv] : launch.argv;
+                    const launch = await this.resolveLaunch(baseArgv, {
+                      model: cmd.model || undefined,
+                      prompt: cmd.prompt || "",
+                      aiMemory: useMem,
+                    });
+                    let finalArgv = launch.argv;
                     if (cmd.env && typeof cmd.env === "object") {
                       const envPairs = Object.entries(cmd.env)
                         .filter(([k, v]) => /^[A-Z_][A-Z0-9_]*$/i.test(k) && v != null && String(v) !== "")
@@ -1097,18 +1080,15 @@ export class Lists {
         const def = shared("james.defaultAgent");
         const baseArgv = r.agentRun ?? def?.run;
         const m = (r.agentModel || "").trim();
-        const bin0 = (baseArgv?.[0] ?? "").split("/").pop();
-        const argv = baseArgv && m && bin0 !== "opencode"
-          ? [...baseArgv, bin0 === "codex" ? "-m" : "--model", m]
-          : baseArgv;
-        if (argv) {
-          const launch = this.agentLaunchArgs(argv, r.cmd);
-          run("tab.new", {
-            name: r.name.slice(0, 28),
-            space: sp?.id,
-            folder,
-            argv: launch.argv,
-            ...(launch.task ? { task: launch.task } : {}),
+        if (baseArgv?.length) {
+          this.resolveLaunch(baseArgv, { model: m, prompt: r.cmd }).then((launch) => {
+            run("tab.new", {
+              name: r.name.slice(0, 28),
+              space: sp?.id,
+              folder,
+              argv: launch.argv,
+              ...(launch.task ? { task: launch.task } : {}),
+            });
           });
           patchRoutine(r.id, { lastRunAt: now, lastStatus: "ok", runCount: (r.runCount || 0) + 1 });
         }

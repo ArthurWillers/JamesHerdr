@@ -21,6 +21,7 @@ import {
   checking,
 } from "herdr";
 import { tr } from "./i18n.js";
+import { fetchLaunchSpec } from "./launch-spec.js";
 
 function notify(opts) {
   appNotify(opts);
@@ -407,17 +408,26 @@ export default class JamesRoutines extends View {
       return;
     }
     const bin = (ag.run[0] ?? "").split("/").pop();
-    const argv = bin === "agy" ? [...ag.run, "-i", prompt] : ag.run;
-    const task = bin === "agy" ? undefined : prompt;
-    if (activeSpace?.id) {
-      run("layout.select", { stack: "center-stage", child: "work" });
-      run("space.select", { id: activeSpace.id });
-    }
-    run("tab.new", {
-      name: item.title ? `Schedule: ${item.title.slice(0, 22)}` : "Agent Schedule",
-      space: activeSpace?.id,
-      argv,
-      ...(task ? { task } : {}),
+    cx.spawn(async (spawnCx) => {
+      const spec = await fetchLaunchSpec({
+        harness: bin,
+        baseBin: ag.run[0],
+        prompt,
+        extraArgs: ag.run.slice(1),
+      });
+      const argv = spec?.argv ?? ag.run;
+      const task = spec ? spec.promptArg : prompt;
+      if (activeSpace?.id) {
+        run("layout.select", { stack: "center-stage", child: "work" });
+        run("space.select", { id: activeSpace.id });
+      }
+      run("tab.new", {
+        name: item.title ? `Schedule: ${item.title.slice(0, 22)}` : "Agent Schedule",
+        space: activeSpace?.id,
+        argv,
+        ...(task ? { task } : {}),
+      });
+      spawnCx.notify();
     });
     notify({ title: "Schedule triggered", body: item.title || prompt.slice(0, 60), level: "info" });
   }
@@ -760,17 +770,27 @@ export default class JamesRoutines extends View {
     if (r.mode === "agent" && r.engine !== "os") {
       const def = shared("james.defaultAgent");
       const baseArgv = r.agentRun ?? def?.run;
-      const argv = baseArgv ? withModelArgv(baseArgv, r.agentModel) : null;
-      if (argv) {
-        const bin0 = (argv[0] ?? "").split("/").pop();
-        const isOpencode = bin0 === "opencode";
-        run("layout.select", { stack: "center-stage", child: "work" });
-        run("tab.new", {
-          name: r.name.slice(0, 28),
-          space: sp?.id,
-          folder,
-          argv: isOpencode ? [...argv, "-p", r.cmd] : argv,
-          ...(isOpencode ? {} : { task: r.cmd }),
+      if (baseArgv) {
+        const bin0 = (baseArgv[0] ?? "").split("/").pop();
+        cx.spawn(async (spawnCx) => {
+          const spec = await fetchLaunchSpec({
+            harness: bin0,
+            baseBin: baseArgv[0],
+            model: r.agentModel || undefined,
+            prompt: r.cmd || undefined,
+            extraArgs: baseArgv.slice(1),
+          });
+          const finalArgv = spec?.argv ?? baseArgv;
+          const finalTask = spec ? spec.promptArg : r.cmd;
+          run("layout.select", { stack: "center-stage", child: "work" });
+          run("tab.new", {
+            name: r.name.slice(0, 28),
+            space: sp?.id,
+            folder,
+            argv: finalArgv,
+            ...(finalTask ? { task: finalTask } : {}),
+          });
+          spawnCx.notify();
         });
         this.patchRoutine(r.id, {
           lastRunAt: now,

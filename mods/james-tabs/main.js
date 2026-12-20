@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, knownAgents, exec, notify as appNotify, home, readTextFile, checking } from "herdr";
 import { tr } from "./i18n.js";
+import { fetchLaunchSpec } from "./launch-spec.js";
 
 function notify(opts) {
   appNotify(opts);
@@ -214,14 +215,18 @@ export default class Tabs extends View {
           const space = spaces().find(s => s.active);
           if (def?.run) {
             const usePrompt = shared("james.autoPrompt") !== false;
-            const task = usePrompt ? buildPromptForSpace(space).text : null;
+            const task = usePrompt ? buildPromptForSpace(space).text : undefined;
             const bin = (def.run?.[0] ?? "").split("/").pop();
-            const isAgy = bin === "agy";
-            const isOpencode = bin === "opencode";
-            const withTaskArgv = task && isAgy ? [...def.run, "-i", task] : task && isOpencode ? [...def.run, "-p", task] : def.run;
             const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
-            const finalArgv = useMem ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
-            const finalTask = task && !isAgy && !isOpencode ? task : undefined;
+            const spec = await fetchLaunchSpec({
+              harness: bin,
+              baseBin: def.run?.[0],
+              prompt: task,
+              aiMemory: useMem,
+              extraArgs: def.run.slice(1),
+            });
+            const finalArgv = spec?.argv ?? def.run;
+            const finalTask = spec ? spec.promptArg : task;
             run("tab.new", {
               name: def.name,
               space: space?.id,

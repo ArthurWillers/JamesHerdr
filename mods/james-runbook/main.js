@@ -4,6 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Popup } from "gpui-base";
 import { spaces, panes, focused, readTextFile, knownAgents, exec, openOverlay, run, theme, shared, setShared, checking, props, home } from "herdr";
 import { tr } from "./i18n.js";
+import { fetchLaunchSpec } from "./launch-spec.js";
 
 const ICON = {
   play: "mods/activity-bar/icons/runbook.svg",
@@ -500,18 +501,26 @@ export default class JamesRunbook extends View {
       run("layout.select", { stack: "center-stage", child: "work" });
     }
     const bin = (baseArgv[0] ?? "").split("/").pop();
-    const isAgy = bin === "agy";
-    const isOpencode = bin === "opencode";
-    const agentArgv = isAgy && item.cmd ? [...baseArgv, "-i", item.cmd] : isOpencode && item.cmd ? [...baseArgv, "-p", item.cmd] : baseArgv;
-    const finalArgv = targetFolder
-      ? ["sh", "-c", 'cd "$1" 2>/dev/null || true; shift; exec "$@"', "_", targetFolder, ...agentArgv]
-      : agentArgv;
-    run("tab.new", {
-      name: item.name.slice(0, 28),
-      space: space?.id,
-      ...(targetFolder ? { folder: targetFolder } : {}),
-      argv: finalArgv,
-      ...(!isAgy && !isOpencode && item.cmd ? { task: item.cmd } : {}),
+    cx.spawn(async (spawnCx) => {
+      const spec = await fetchLaunchSpec({
+        harness: bin,
+        baseBin: baseArgv[0],
+        prompt: item.cmd || undefined,
+        extraArgs: baseArgv.slice(1),
+      });
+      const agentArgv = spec?.argv ?? baseArgv;
+      const finalTask = spec ? spec.promptArg : item.cmd;
+      const finalArgv = targetFolder
+        ? ["sh", "-c", 'cd "$1" 2>/dev/null || true; shift; exec "$@"', "_", targetFolder, ...agentArgv]
+        : agentArgv;
+      run("tab.new", {
+        name: item.name.slice(0, 28),
+        space: space?.id,
+        ...(targetFolder ? { folder: targetFolder } : {}),
+        argv: finalArgv,
+        ...(finalTask ? { task: finalTask } : {}),
+      });
+      spawnCx.notify();
     });
   }
 

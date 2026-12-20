@@ -5,6 +5,7 @@
 // - Send to a running agent in this space (via `hc send`) or start a new Default Agent tab
 // - Live synced with ~/.local/share/james-herdr/todos.json and the `james-todo` CLI
 import { View, div, svg, image } from "gpui-kit";
+import { fetchLaunchSpec } from "./launch-spec.js";
 import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
 import {
   agents,
@@ -608,15 +609,23 @@ export default class JamesTodos extends View {
       allSpaces[0];
     const prompt = this.buildPrompt(todo);
     const bin = (def.run?.[0] ?? "").split("/").pop();
-    const isAgy = bin === "agy";
-    const isOpencode = bin === "opencode";
-    run("tab.new", {
-      name: todo.text.slice(0, 28),
-      space: targetSpace?.id,
-      argv: isAgy ? [...def.run, "-i", prompt] : isOpencode ? [...def.run, "-p", prompt] : def.run,
-      ...(isAgy || isOpencode ? {} : { task: prompt }),
+    cx.spawn(async (spawnCx) => {
+      const spec = await fetchLaunchSpec({
+        harness: bin,
+        baseBin: def.run?.[0],
+        prompt,
+        extraArgs: def.run.slice(1),
+      });
+      const finalArgv = spec?.argv ?? def.run;
+      const finalTask = spec ? spec.promptArg : prompt;
+      run("tab.new", {
+        name: todo.text.slice(0, 28),
+        space: targetSpace?.id,
+        argv: finalArgv,
+        ...(finalTask ? { task: finalTask } : {}),
+      });
+      spawnCx.notify();
     });
-    cx.notify();
   }
 
   runningAgentsFor(bucket) {

@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, panes, knownAgents, exec, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home, checking } from "herdr";
 import { tr } from "./i18n.js";
+import { fetchLaunchSpec } from "./launch-spec.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -20,17 +21,7 @@ function agentBin(agent) {
 }
 
 function supportsModelFlag(agent) {
-  // OpenCode v2's interactive TUI has no -m/--model flag (it errors out);
-  // models only apply to headless `opencode run`. Hide the picker for it.
   return MODEL_BINS.has(agentBin(agent)) && agentBin(agent) !== "opencode";
-}
-
-function withModelArg(argv, model) {
-  if (!model || !argv?.length) return argv;
-  const bin = (argv[0] ?? "").split("/").pop();
-  if (bin === "opencode") return argv; // v2 TUI rejects -m at the top level
-  const flag = bin === "codex" ? "-m" : "--model";
-  return [...argv, flag, model];
 }
 
 function withPresetArgs(argv, preset) {
@@ -200,11 +191,21 @@ export default class NewMenu extends View {
     return parts.join("\n");
   }
 
-  launchInProject(proj, mode, agent = null) {
+  async launchInProject(proj, mode, agent = null) {
     const model = agent ? this.selectedModels[agent.key] || "" : "";
-    const withModel = agent ? withModelArg(agent.run, model) : null;
-    const baseArgv = withModel ? withPresetArgs(withModel, this.launchPreset) : null;
-    const argv = baseArgv && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
+    let argv = null;
+    if (agent) {
+      const presetArgs = withPresetArgs(agent.run, this.launchPreset).slice(agent.run.length);
+      const extraArgs = [...agent.run.slice(1), ...presetArgs];
+      const spec = await fetchLaunchSpec({
+        harness: agentBin(agent),
+        baseBin: agent.run?.[0],
+        model: model || undefined,
+        extraArgs,
+        aiMemory: Boolean(this.useAiMemory && this.aiMemoryAvailable),
+      });
+      argv = spec?.argv ?? withPresetArgs(agent.run, this.launchPreset);
+    }
     setShared("james.projectLaunchReq", {
       projectId: proj.id,
       folder: this.selectedFolder || proj.folders?.[0]?.path || "",
@@ -250,16 +251,21 @@ export default class NewMenu extends View {
     });
   }
 
-  launchAgent(agent, space, central = false) {
+  async launchAgent(agent, space, central = false) {
     const task = this.buildAgentTask(space, central);
     const bin = agentBin(agent);
-    const isAgy = bin === "agy";
-    const isOpencode = bin === "opencode";
-    const baseArgv = withPresetArgs(withModelArg(agent.run, this.selectedModels[agent.key] || ""), this.launchPreset);
-    // agy takes the initial prompt via -i; OpenCode v2 requires -p (its positional is a directory).
-    const withTaskArgv = task && isAgy ? [...baseArgv, "-i", task] : task && isOpencode ? [...baseArgv, "-p", task] : baseArgv;
-    const finalArgv = !central && this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...withTaskArgv] : withTaskArgv;
-    const finalTask = task && !isAgy && !isOpencode ? task : undefined;
+    const presetArgs = withPresetArgs(agent.run, this.launchPreset).slice(agent.run.length);
+    const extraArgs = [...agent.run.slice(1), ...presetArgs];
+    const spec = await fetchLaunchSpec({
+      harness: bin,
+      baseBin: agent.run?.[0],
+      model: this.selectedModels[agent.key] || undefined,
+      prompt: task || undefined,
+      extraArgs,
+      aiMemory: Boolean(!central && this.useAiMemory && this.aiMemoryAvailable),
+    });
+    const finalArgv = spec?.argv ?? withPresetArgs(agent.run, this.launchPreset);
+    const finalTask = spec ? spec.promptArg : task;
     if (central) {
       const centralDir = `${home()}/.local/share/james-herdr`;
       const existing = spaces().find(
