@@ -33,6 +33,7 @@ type launchSpecRequest struct {
 	Cwd       string
 	Prompt    string
 	AIMemory  bool
+	WrapOnly  bool
 	ExtraArgs []string
 	BaseBin   string
 }
@@ -115,6 +116,30 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 	caps, hasCaps := agentCapabilities[hID]
 	if !hasCaps {
 		caps = agentCapability{ModelFlagInTUI: true, SupportsResume: false, PromptMode: "positional"}
+	}
+	if req.WrapOnly {
+		bin := req.BaseBin
+		if bin == "" {
+			bin = hID
+		}
+		binName := filepath.Base(bin)
+		resolved, installed := resolveRealBinary(binName, caps.MiseTool, envPath, homeDir)
+		argv := make([]string, 0, 1+len(req.ExtraArgs)+2)
+		if bin != "" {
+			argv = append(argv, bin)
+		}
+		argv = append(argv, req.ExtraArgs...)
+		if req.AIMemory {
+			argv = append([]string{"ai-memory", "run"}, argv...)
+		}
+		return launchSpecResponse{
+			Harness:      hID,
+			Argv:         argv,
+			Cwd:          req.Cwd,
+			BinResolved:  resolved,
+			Installed:    installed,
+			Capabilities: caps,
+		}, nil
 	}
 	adapterMode := req.Mode
 	if adapterMode == "interactive" || adapterMode == "headless" {
@@ -248,6 +273,8 @@ func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 			}
 		case "--ai-memory":
 			req.AIMemory = true
+		case "--wrap-only":
+			req.WrapOnly = true
 		case "--exec":
 			execNow = true
 		case "--flag":
@@ -258,7 +285,7 @@ func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 		}
 	}
 	if req.Harness == "" && req.BaseBin == "" {
-		return outErr("usage", "Usage: jh --agent harness launch-spec --harness <id> [--model M] [--mode interactive|headless] [--cwd DIR] [--prompt P] [--ai-memory] [--flag F] [--exec]")
+		return outErr("usage", "Usage: jh --agent harness launch-spec --harness <id> [--model M] [--mode interactive|headless] [--cwd DIR] [--prompt P] [--ai-memory] [--wrap-only] [--flag F] [--exec]")
 	}
 	homeDir, _ := os.UserHomeDir()
 	spec, err := buildLaunchSpec(reg, req, os.Getenv("PATH"), homeDir)

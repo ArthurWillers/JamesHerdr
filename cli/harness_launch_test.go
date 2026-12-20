@@ -221,6 +221,22 @@ func TestBuildLaunchSpecHeadlessAndExec(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("expected exit code 7, got %d", code)
 	}
+
+	// WrapOnly preserves exact resume argv and wraps with ai-memory run when requested.
+	wrapSpec, err := buildLaunchSpec(reg, launchSpecRequest{
+		Harness:   "codex",
+		BaseBin:   "/usr/local/bin/codex",
+		ExtraArgs: []string{"resume", "conv-123", "-m", "gpt-5"},
+		WrapOnly:  true,
+		AIMemory:  true,
+	}, "", tmp)
+	if err != nil {
+		t.Fatalf("wrap-only launch-spec: %v", err)
+	}
+	wantWrap := []string{"ai-memory", "run", "/usr/local/bin/codex", "resume", "conv-123", "-m", "gpt-5"}
+	if !reflect.DeepEqual(wrapSpec.Argv, wantWrap) {
+		t.Fatalf("wrap-only argv = %v, want %v", wrapSpec.Argv, wantWrap)
+	}
 }
 
 func containsPair(argv []string, flag, val string) bool {

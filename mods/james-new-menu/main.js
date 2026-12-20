@@ -220,10 +220,17 @@ export default class NewMenu extends View {
     });
   }
 
-  resumeLastConversation(space, proj = null) {
+  async resumeLastConversation(space, proj = null) {
     if (!this.lastConv || !this.lastResumeSpec?.argv?.length) return;
     const baseArgv = withPresetArgs(this.lastResumeSpec.argv, this.launchPreset);
-    const argv = this.useAiMemory && this.aiMemoryAvailable ? ["ai-memory", "run", ...baseArgv] : baseArgv;
+    const spec = await fetchLaunchSpec({
+      harness: this.lastConv.harness || (baseArgv[0] ?? "").split("/").pop(),
+      baseBin: baseArgv[0],
+      extraArgs: baseArgv.slice(1),
+      wrapOnly: true,
+      aiMemory: Boolean(this.useAiMemory && this.aiMemoryAvailable),
+    });
+    const argv = spec?.argv?.length ? spec.argv : baseArgv;
     const label = this.lastConv.title ? `Resume: ${this.lastConv.title.slice(0, 24)}` : "Resume session";
     if (proj) {
       setShared("james.projectLaunchReq", {

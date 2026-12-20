@@ -12,6 +12,7 @@ export async function fetchLaunchSpec({
   cwd,
   prompt,
   aiMemory,
+  wrapOnly,
   extraArgs,
 } = {}) {
   const args = ["--agent", "harness", "launch-spec"];
@@ -22,6 +23,7 @@ export async function fetchLaunchSpec({
   if (cwd) args.push("--cwd", cwd);
   if (prompt) args.push("--prompt", prompt);
   if (aiMemory) args.push("--ai-memory");
+  if (wrapOnly) args.push("--wrap-only");
   if (Array.isArray(extraArgs)) {
     for (const f of extraArgs) args.push("--flag", f);
   }
