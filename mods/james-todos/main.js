@@ -170,6 +170,13 @@ export default class JamesTodos extends View {
     this.input = InputState.new({ placeholder: "Add a to-do (!high @tomorrow)" });
     this.input.on("submit", (_ev, cx) => this.addTodo(cx));
 
+    this.searchQuery = "";
+    this.searchInput = InputState.new({ placeholder: "Filter to-dos… (/)" });
+    this.searchInput.on("change", (_ev, cx) => {
+      this.searchQuery = this.searchInput.value() ?? "";
+      cx.notify();
+    });
+
     this.editInput = InputState.new({ placeholder: "Edit to-do…" });
     this.editInput.on("submit", (_ev, cx) => this.commitEdit(cx));
 
@@ -1074,8 +1081,15 @@ export default class JamesTodos extends View {
         ? allItems
         : spaceItems;
 
+    const q = (this.searchQuery ?? "").trim().toLowerCase();
+    const matchesQuery = (x) => {
+      if (!q) return true;
+      const text = `${x.item.text ?? ""} ${x.item.note ?? ""} ${x.item.priority ?? ""} ${x.bucket ?? ""}`.toLowerCase();
+      return text.includes(q);
+    };
+
     const openEntries = entries
-      .filter((x) => !x.item.done)
+      .filter((x) => !x.item.done && matchesQuery(x))
       .map((x, idx) => ({ ...x, _idx: idx }))
       .sort((a, b) => {
         const pa = PRIO_RANK[a.item.priority ?? "medium"] ?? 1;
@@ -1085,7 +1099,8 @@ export default class JamesTodos extends View {
         const ob = typeof b.item.order === "number" ? b.item.order : b._idx;
         return oa - ob || a._idx - b._idx;
       });
-    const doneEntries = entries.filter((x) => x.item.done);
+    const highOpenCount = entries.filter((x) => !x.item.done && (x.item.priority ?? "medium") === "high").length;
+    const doneEntries = entries.filter((x) => x.item.done && matchesQuery(x));
     const showProjectTag = this.tab === "all";
 
     const tabPill = (id, label, count, colored = false) => {
@@ -1133,7 +1148,19 @@ export default class JamesTodos extends View {
       .text_color(t.foreground)
       .text_size(13)
       .on_key_down((e, cx) => {
+        if (e.key === "/") {
+          this.searchInput.focus();
+          cx.stop_propagation();
+          return;
+        }
         if (e.key === "escape") {
+          if (this.searchQuery) {
+            this.searchQuery = "";
+            this.searchInput.set_value("");
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
           if (this.editingId || this.botCardId || this.expandedNoteId) {
             this.editingId = null;
             this.editingBucket = null;
@@ -1144,31 +1171,44 @@ export default class JamesTodos extends View {
           }
         }
       })
-      // Clean over9k-style Header
+      // Consistent Panel Header
       .child(
         h_flex()
-          .h(this.fixedGeneral ? 46 : 36)
+          .h(this.fixedGeneral ? 44 : 36)
           .flex_none()
-          .px(12)
+          .px(this.fixedGeneral ? 16 : 12)
           .gap(8)
           .items_center()
           .when(!this.fixedGeneral, (el) => el.rounded_t(9))
           .border_b(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().font_semibold().text_size(13).child(tr("todos.title")))
+          .child(div().font_semibold().text_size(this.fixedGeneral ? 14 : 13).child(tr("todos.title")))
           .child(
             div()
               .px(6)
               .py(1)
-              .rounded(5)
+              .rounded(999)
               .border_1()
               .border_color(t.border)
-              .text_size(10)
-              .text_color(t.muted)
-              .child(`${openEntries.length} open`)
+              .bg(t.background)
+              .text_size(10.5)
+              .text_color(highOpenCount > 0 ? (t.blocked ?? t.accent) : t.muted)
+              .child(
+                highOpenCount > 0
+                  ? `${highOpenCount} high · ${openEntries.length} open`
+                  : `${openEntries.length} open`
+              )
           )
           .child(div().flex_1())
+          .when(this.fixedGeneral, (el) =>
+            el.child(
+              div()
+                .text_size(11)
+                .text_color(t.dim)
+                .child("/ search · Enter add")
+            )
+          )
           .when(!this.fixedGeneral, (el) =>
             el.child(
               h_flex()
@@ -1214,13 +1254,15 @@ export default class JamesTodos extends View {
             .child(tabPill("all", tr("todos.filter_all"), allOpenCount, false))
         )
       )
-      // Clean raised Add box
+      // Clean raised Add box + instant filter
       .child(
         h_flex()
           .flex_none()
           .px(10)
-          .when(this.fixedGeneral, (el) => el.pt(8))
+          .when(this.fixedGeneral, (el) => el.pt(10))
           .py(6)
+          .gap(8)
+          .items_center()
           .child(
             h_flex()
               .flex_1()
@@ -1253,6 +1295,44 @@ export default class JamesTodos extends View {
                   .text_size(12.5)
                   .text_color(t.foreground)
               )
+          )
+          .when(this.fixedGeneral || entries.length > 0, (el) =>
+            el.child(
+              h_flex()
+                .w(this.fixedGeneral ? 240 : 120)
+                .flex_none()
+                .h(32)
+                .px(8)
+                .gap(6)
+                .rounded(8)
+                .items_center()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.background)
+                .child(
+                  Input.new(this.searchInput)
+                    .flex_1()
+                    .text_size(12)
+                    .text_color(t.foreground)
+                )
+                .when(Boolean(q), (c) =>
+                  c.child(
+                    div()
+                      .id("todos-search-clear")
+                      .text_size(11)
+                      .text_color(t.dim)
+                      .cursor_pointer()
+                      .hover((s) => s.text_color(t.foreground))
+                      .on_mouse_down("left", (_ev, cx) => {
+                        cx.stop_propagation();
+                        this.searchQuery = "";
+                        this.searchInput.set_value("");
+                        cx.notify();
+                      })
+                      .child("×")
+                  )
+                )
+            )
           )
       )
       // Hint banner when CLI not installed yet
@@ -1315,12 +1395,32 @@ export default class JamesTodos extends View {
           )
           .when(openEntries.length === 0 && doneEntries.length === 0, (el) =>
             el.child(
-              div()
-                .px(10)
-                .py(18)
-                .text_size(12)
-                .text_color(t.dim)
-                .child("No to-dos yet. Type above and press Enter.")
+              v_flex()
+                .mx(4)
+                .mt(8)
+                .p(16)
+                .gap(6)
+                .rounded(8)
+                .bg(t.raised)
+                .border_1()
+                .border_color(t.border)
+                .child(
+                  div()
+                    .text_size(13)
+                    .font_weight(600)
+                    .text_color(t.foreground)
+                    .child(q ? "No matching to-dos" : "No to-dos yet")
+                )
+                .child(
+                  div()
+                    .text_size(12)
+                    .text_color(t.muted)
+                    .child(
+                      q
+                        ? `Nothing matches "${this.searchQuery.trim()}". Press Esc to clear the filter.`
+                        : "Type a task above and press Enter. Use !high, !med, !low or @tomorrow."
+                    )
+                )
             )
           )
           .when(doneEntries.length > 0, (el) =>
