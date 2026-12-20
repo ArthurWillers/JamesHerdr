@@ -16,6 +16,7 @@ import {
 } from "../mods/better-sidebar/keyboard-undo.js";
 import { parseLocalhostUrl, normalizePosixPath, resolveFileLink } from "../mods/better-files/files/link.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../mods/better-sidebar/project-prefs.js";
+import { matchWorkerProjectForSpace } from "../mods/better-sidebar/worker-sweep.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -191,4 +192,46 @@ test("project-prefs strips collapsed from projects and preserves existing prefs 
   const second = stripProjectCollapsed(doc);
   assert.equal(second.hadCollapsed, false);
   assert.deepEqual(second.migrated, {});
+});
+
+test("matchWorkerProjectForSpace matches exact worktree and subfolder while enforcing guards", () => {
+  const projects = [
+    { id: "proj_a", name: "A", machine: null, spaceIds: ["sp_assigned"] },
+    { id: "proj_b", name: "B", machine: "devbox", spaceIds: [] },
+  ];
+  const workers = [
+    { workerKey: "w1", projectId: "proj_a", worktreePath: "~/.local/share/james-herdr/worktrees/a/w1" },
+    { workerKey: "w2", projectId: "proj_missing", worktreePath: "/wt/missing" },
+    { workerKey: "w3", projectId: "proj_b", worktreePath: "/wt/remote" },
+  ];
+  const h = "/home/u";
+
+  assert.equal(
+    matchWorkerProjectForSpace({ id: "sp1", folder: "/home/u/.local/share/james-herdr/worktrees/a/w1", machine: null }, workers, projects, h)?.id,
+    "proj_a"
+  );
+  assert.equal(
+    matchWorkerProjectForSpace({ id: "sp2", folder: "/home/u/.local/share/james-herdr/worktrees/a/w1/sub", machine: null }, workers, projects, h)?.id,
+    "proj_a"
+  );
+  // Already assigned space must not be stolen
+  assert.equal(
+    matchWorkerProjectForSpace({ id: "sp_assigned", folder: "/wt/remote", machine: "devbox" }, workers, projects, h),
+    null
+  );
+  // Missing project returns null
+  assert.equal(
+    matchWorkerProjectForSpace({ id: "sp3", folder: "/wt/missing", machine: null }, workers, projects, h),
+    null
+  );
+  // Mismatched machine returns null
+  assert.equal(
+    matchWorkerProjectForSpace({ id: "sp4", folder: "/wt/remote", machine: null }, workers, projects, h),
+    null
+  );
+  // Generic parent worktrees dir must not match
+  assert.equal(
+    matchWorkerProjectForSpace({ id: "sp5", folder: "/home/u/.local/share/james-herdr/worktrees/a", machine: null }, workers, projects, h),
+    null
+  );
 });

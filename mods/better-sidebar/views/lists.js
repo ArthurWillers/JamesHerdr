@@ -28,6 +28,7 @@ import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
+import { matchWorkerProjectForSpace } from "../worker-sweep.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
 import {
   UNDO_TTL_MS,
@@ -811,13 +812,16 @@ export class Lists {
         for (const s of spList) {
           if (assigned.has(s.id) || !s.folder) continue;
           const sf = strip(s.folder);
-          const proj = doc0.projects.find((p) => {
+          let proj = doc0.projects.find((p) => {
             if ((p.machine ?? null) !== (s.machine ?? null)) return false;
             return (p.folders ?? []).some((f) => {
               const fp = strip(expandFolder(f.path || ""));
               return fp && (sf === fp || sf.startsWith(`${fp}/`));
             });
           });
+          if (!proj) {
+            proj = matchWorkerProjectForSpace(s, shared("james.workers") ?? [], doc0.projects, home());
+          }
           if (!proj) continue;
           if (!nextDoc) {
             nextDoc = {
