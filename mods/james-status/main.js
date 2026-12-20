@@ -12,6 +12,7 @@ import {
   shared,
   home,
   exec,
+  readTextFile,
   checking,
   notify as appNotify,
   setShared,
@@ -20,6 +21,15 @@ import { tr } from "./i18n.js";
 
 const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
 const POLL_MS = 5000;
+const CHECKPOINT_RATE_LIMIT_MS = 60_000;
+
+function slugifySpace(name) {
+  const s = String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return s || "space";
+}
 
 const HARNESS_NAMES = {
   antigravity: "Antigravity",
@@ -179,13 +189,75 @@ export default class WorkspaceStatus extends View {
     this.inFlight = false;
     this.pendingRefresh = false;
     this.lastSpaceKey = "";
+    this.checkpointsEnabled = true;
+    this.prevAgentStates = new Map();
+    this.lastCheckpointBySpace = new Map();
     if (checking()) return;
+    for (const a of agents()) {
+      this.prevAgentStates.set(this.agentKey(a), a.status || "");
+    }
+    this.loadCheckpointSetting(cx);
     this.refreshSnapshot(cx);
     cx.timer.every(POLL_MS, (timerCx) => {
       // Herdr exposes window()?.visible instead of isWindowAwake().
       if (window()?.visible === false) return;
+      this.checkAgentCheckpoints(timerCx);
       this.refreshSnapshot(timerCx);
     });
+  }
+
+  agentKey(a) {
+    return a?.pane || a?.address || `${a?.space ?? ""}:${a?.name ?? a?.app ?? ""}`;
+  }
+
+  loadCheckpointSetting(cx) {
+    cx.spawn(async () => {
+      try {
+        const raw = await readTextFile(`${home()}/.local/share/james-herdr/mod-settings.json`);
+        const ov = JSON.parse(raw ?? "{}")?.["james-status"];
+        if (typeof ov?.checkpoints === "boolean") {
+          this.checkpointsEnabled = ov.checkpoints;
+        }
+      } catch {
+        // Default stays enabled when override file is missing or unreadable.
+      }
+    });
+  }
+
+  checkAgentCheckpoints(cx) {
+    const list = agents();
+    const allSpaces = spaces();
+    const seen = new Set();
+    const now = Date.now();
+    for (const a of list) {
+      const key = this.agentKey(a);
+      seen.add(key);
+      const prev = this.prevAgentStates.get(key);
+      const curr = a.status || "";
+      this.prevAgentStates.set(key, curr);
+      if (!this.checkpointsEnabled) continue;
+      const wasActive = prev === "working" || prev === "blocked";
+      const isFinished = curr === "idle" || curr === "done";
+      if (!wasActive || !isFinished) continue;
+      const space = allSpaces.find((s) => s.id === a.space);
+      if (!space || space.machine) continue;
+      const folder = a.cwd || space.folder;
+      if (!folder) continue;
+      const lastAt = this.lastCheckpointBySpace.get(space.id) ?? 0;
+      if (now - lastAt < CHECKPOINT_RATE_LIMIT_MS) continue;
+      this.lastCheckpointBySpace.set(space.id, now);
+      const id = `${slugifySpace(space.name)}-${Math.floor(now / 1000)}`;
+      cx.spawn(async () => {
+        try {
+          await exec(JH_BIN(), ["--agent", "checkpoint", "capture", "--repo", folder, "--id", id]);
+        } catch {
+          // Non-git repos or transient errors fail silently.
+        }
+      });
+    }
+    for (const key of this.prevAgentStates.keys()) {
+      if (!seen.has(key)) this.prevAgentStates.delete(key);
+    }
   }
 
   activeProjectForSpace(space) {
