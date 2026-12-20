@@ -10,6 +10,8 @@ import {
   exec,
   run,
   openOverlay,
+  closeOverlay,
+  props,
   theme,
   shared,
   setShared,
@@ -538,6 +540,42 @@ export default class JamesGithub extends View {
       .bg(t.background)
       .text_color(t.foreground)
       .text_size(13)
+      .when(Boolean(props()?.overlay), (e) =>
+        e
+          .on_key_down((ev) => {
+            if (ev.key === "escape") closeOverlay(props().overlay);
+          })
+          .child(
+            h_flex()
+              .h(28)
+              .flex_none()
+              .px(10)
+              .gap(8)
+              .items_center()
+              .border_b_1()
+              .border_color(t.border)
+              .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted).child("GitHub"))
+              .child(
+                div()
+                  .id("overlay-close")
+                  .px(8)
+                  .h(22)
+                  .flex()
+                  .items_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_size(11)
+                  .text_color(t.muted)
+                  .hover((d) => d.bg(t.hover))
+                  .tooltip("Close (Esc)")
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    closeOverlay(props().overlay);
+                  })
+                  .child("Close"),
+              ),
+          ),
+      )
       // Header + Main Tabs (PRs / Issues / CI & Pages)
       .child(
         h_flex()

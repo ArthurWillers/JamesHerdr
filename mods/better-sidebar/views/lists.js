@@ -1182,6 +1182,18 @@ export class Lists {
         .hover((e) => e.bg(active ? t.selected : t.hover))
         .on_mouse_down("left", (_ev, cx) => {
           cx.stop_propagation();
+          // Dashboard/GitHub float as kept windows so the agent terminal stays visible.
+          if (pageId === "dashboard-page" || pageId === "github-page") {
+            openOverlay({
+              kind: "window",
+              key: `james-${pageId}`,
+              keep: true,
+              mod: pageId === "dashboard-page" ? "james-dashboard" : "james-github",
+              width: 0.6,
+              height: 0.75,
+            });
+            return;
+          }
           run("layout.select", { stack: "center-stage", child: pageId });
         })
         .child(svg(iconPath).size(14).text_color(active ? t.accent : t.muted))

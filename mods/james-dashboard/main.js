@@ -3,7 +3,7 @@
 // Needs You spotlight, Projects Hub, Cross-Project Open To-dos, Apps quick-nav, Routines, and General Notes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Editor, EditorState } from "gpui-base";
-import { spaces, agents, panes, run, exec, readTextFile, openOverlay, theme, settings, shared, setShared, home, checking, notify as appNotify } from "herdr";
+import { spaces, agents, panes, run, exec, readTextFile, openOverlay, closeOverlay, props, theme, settings, shared, setShared, home, checking, notify as appNotify } from "herdr";
 import { tr, currentLang } from "./i18n.js";
 
 const JH_BIN = () => `${home()}/.local/bin/james-herdr`;
@@ -801,6 +801,42 @@ export default class JamesDashboard extends View {
       .bg(t.canvas ?? t.background)
       .text_color(t.foreground)
       .text_size(13)
+      .when(Boolean(props()?.overlay), (e) =>
+        e
+          .on_key_down((ev) => {
+            if (ev.key === "escape") closeOverlay(props().overlay);
+          })
+          .child(
+            h_flex()
+              .h(28)
+              .flex_none()
+              .px(10)
+              .gap(8)
+              .items_center()
+              .border_b_1()
+              .border_color(t.border)
+              .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted).child("Dashboard"))
+              .child(
+                div()
+                  .id("overlay-close")
+                  .px(8)
+                  .h(22)
+                  .flex()
+                  .items_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_size(11)
+                  .text_color(t.muted)
+                  .hover((d) => d.bg(t.hover))
+                  .tooltip("Close (Esc)")
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    closeOverlay(props().overlay);
+                  })
+                  .child("Close"),
+              ),
+          ),
+      )
       .child(
         v_flex()
           .id("dashboard-scroll")
