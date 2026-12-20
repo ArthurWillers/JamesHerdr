@@ -305,6 +305,7 @@ func runHarnessInstalled() int {
 
 func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 	var req launchSpecRequest
+	aiMemorySet := false
 	execNow := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -340,6 +341,10 @@ func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 			}
 		case "--ai-memory":
 			req.AIMemory = true
+			aiMemorySet = true
+		case "--no-ai-memory":
+			req.AIMemory = false
+			aiMemorySet = true
 		case "--wrap-only":
 			req.WrapOnly = true
 		case "--exec":
@@ -351,8 +356,12 @@ func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 			}
 		}
 	}
+	if !aiMemorySet {
+		installed := findAiMemoryBin() != ""
+		req.AIMemory = aiMemoryDefaultEnabled(loadConfig(), installed, installed && isAiMemoryRunning())
+	}
 	if req.Harness == "" && req.BaseBin == "" {
-		return outErr("usage", "Usage: jh --agent harness launch-spec --harness <id> [--model M] [--mode interactive|headless] [--cwd DIR] [--prompt P] [--ai-memory] [--wrap-only] [--flag F] [--exec]")
+		return outErr("usage", "Usage: jh --agent harness launch-spec --harness <id> [--model M] [--mode interactive|headless] [--cwd DIR] [--prompt P] [--ai-memory|--no-ai-memory] [--wrap-only] [--flag F] [--exec]")
 	}
 	homeDir, _ := os.UserHomeDir()
 	spec, err := buildLaunchSpec(reg, req, os.Getenv("PATH"), homeDir)

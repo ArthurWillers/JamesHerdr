@@ -330,7 +330,7 @@ export default class JamesSettings extends View {
     });
 
     this.autoPrompt = shared("james.autoPrompt") !== false;
-    this.useAiMemory = shared("james.useAiMemory") === true;
+    this.useAiMemory = shared("james.useAiMemory") !== false;
     this.aiMemoryAvailable = shared("james.aiMemoryAvailable") === true;
     this.useRtk = shared("james.useRtk") !== false;
     this.tokenTools = null;
@@ -3024,7 +3024,11 @@ export default class JamesSettings extends View {
                                 .text_size(12)
                                 .font_weight(600)
                                 .text_color(t.foreground)
-                                .child("Long-Term Memory (ai-memory · Optional)")
+                                .child(
+                                  this.aiMemoryAvailable
+                                    ? "Long-Term Memory (ai-memory)"
+                                    : "Long-Term Memory (ai-memory · Not installed)"
+                                )
                             )
                             .child(
                               div()
@@ -3032,8 +3036,8 @@ export default class JamesSettings extends View {
                                 .text_color(t.muted)
                                 .child(
                                   this.aiMemoryAvailable
-                                    ? "Wraps new agent launches with `ai-memory run` for cross-agent handoffs and shared wiki memory. Toggleable per-launch in the New menu."
-                                    : "Optional integration with akitaonrails/ai-memory. Install it to enable `ai-memory run` wrapping and `jh memory` commands."
+                                    ? "Enabled by default when installed and running. Wraps new agent launches with `ai-memory run` for cross-agent handoffs and shared wiki memory. Toggleable per-launch in the New menu."
+                                    : "Optional integration with akitaonrails/ai-memory. Install it to enable default `ai-memory run` wrapping and `jh memory` commands."
                                 )
                             )
                         )

@@ -533,7 +533,7 @@ export class Lists {
     }
     const leadModel = opts.model === "__default__" ? "" : (opts.model ?? proj.defaultLeadModel ?? "").trim();
     const prompt = this.buildProjectLeadPrompt(proj);
-    const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
+    const useMem = shared("james.aiMemoryAvailable") === true && shared("james.useAiMemory") !== false;
     const rawFolder = proj.folders?.[0]?.path || (proj.machine ? "" : home());
     const folder = rawFolder
       ? rawFolder.startsWith("~/")
@@ -856,7 +856,7 @@ export class Lists {
     const stateObj = {
       updatedAt: Date.now(),
       autoPrompt: shared("james.autoPrompt") !== false,
-      useAiMemory: shared("james.useAiMemory") === true,
+      useAiMemory: shared("james.useAiMemory") !== false,
       spaces: spList.map((s) => {
         const tabIds = new Set((s.tabs ?? []).map((t) => t.id));
         const live = paneList.find((p) => tabIds.has(p.tab) && p.cwd)?.cwd || s.folder || "";
@@ -1144,7 +1144,7 @@ export class Lists {
                     const useMem =
                       typeof cmd.memory === "boolean"
                         ? cmd.memory
-                        : shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
+                        : shared("james.aiMemoryAvailable") === true && shared("james.useAiMemory") !== false;
                     const launch = await this.resolveLaunch(baseArgv, {
                       model: cmd.model || undefined,
                       prompt: cmd.prompt || "",

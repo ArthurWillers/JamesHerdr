@@ -269,3 +269,21 @@ func containsPair(argv []string, flag, val string) bool {
 	}
 	return false
 }
+
+func TestAiMemoryDefaultEnabled(t *testing.T) {
+	if aiMemoryDefaultEnabled(map[string]any{}, false, false) {
+		t.Fatal("must be false when not installed")
+	}
+	if aiMemoryDefaultEnabled(map[string]any{"useAiMemory": true}, false, false) {
+		t.Fatal("must be false when not installed even if config true")
+	}
+	if aiMemoryDefaultEnabled(map[string]any{}, true, false) {
+		t.Fatal("must be false when installed but not running and unconfigured")
+	}
+	if !aiMemoryDefaultEnabled(map[string]any{}, true, true) {
+		t.Fatal("must be true by default when installed and running")
+	}
+	if aiMemoryDefaultEnabled(map[string]any{"useAiMemory": false}, true, true) {
+		t.Fatal("explicit false in config must override default")
+	}
+}

@@ -217,7 +217,7 @@ export default class Tabs extends View {
             const usePrompt = shared("james.autoPrompt") !== false;
             const task = usePrompt ? buildPromptForSpace(space).text : undefined;
             const bin = (def.run?.[0] ?? "").split("/").pop();
-            const useMem = shared("james.useAiMemory") === true && shared("james.aiMemoryAvailable") === true;
+            const useMem = shared("james.aiMemoryAvailable") === true && shared("james.useAiMemory") !== false;
             const spec = await fetchLaunchSpec({
               harness: bin,
               baseBin: def.run?.[0],

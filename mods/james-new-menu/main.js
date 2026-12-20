@@ -81,7 +81,7 @@ export default class NewMenu extends View {
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.useAutoPrompt = shared("james.autoPrompt") !== false;
     this.aiMemoryAvailable = !machine && shared("james.aiMemoryAvailable") === true;
-    this.useAiMemory = this.aiMemoryAvailable && shared("james.useAiMemory") === true;
+    this.useAiMemory = this.aiMemoryAvailable && shared("james.useAiMemory") !== false;
     this.selectedModels = {};
     this.launchPreset = "default";
     this.lastConv = null;

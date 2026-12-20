@@ -2530,22 +2530,43 @@ func findAiMemoryBin() string {
 	return ""
 }
 
+func isAiMemoryRunning() bool {
+	if strings.TrimSpace(os.Getenv("JH_TEST_AI_MEMORY_RUNNING")) == "1" {
+		return true
+	}
+	if out, err := exec.Command("systemctl", "--user", "is-active", "ai-memory").Output(); err == nil {
+		return strings.TrimSpace(string(out)) == "active"
+	}
+	return false
+}
+
+// aiMemoryDefaultEnabled turns ai-memory wrapping ON by default whenever it is
+// installed and running, unless config.json explicitly sets useAiMemory.
+func aiMemoryDefaultEnabled(cfg map[string]any, installed, running bool) bool {
+	if !installed {
+		return false
+	}
+	if v, ok := cfg["useAiMemory"].(bool); ok {
+		return v
+	}
+	return running
+}
+
 func detectAiMemory() map[string]any {
 	bin := findAiMemoryBin()
 	cfg := loadConfig()
-	enabled, _ := cfg["useAiMemory"].(bool)
+	installed := bin != ""
+	running := installed && isAiMemoryRunning()
+	_, configured := cfg["useAiMemory"].(bool)
+	enabled := aiMemoryDefaultEnabled(cfg, installed, running)
 	info := map[string]any{
-		"installed": bin != "",
-		"path":      bin,
-		"enabled":   enabled,
-		"running":   false,
+		"installed":  installed,
+		"path":       bin,
+		"enabled":    enabled,
+		"configured": configured,
+		"running":    running,
 	}
-	if bin != "" {
-		if out, err := exec.Command("systemctl", "--user", "is-active", "ai-memory").Output(); err == nil {
-			if strings.TrimSpace(string(out)) == "active" {
-				info["running"] = true
-			}
-		}
+	if installed {
 		if v, err := exec.Command(bin, "--version").Output(); err == nil {
 			info["version"] = strings.TrimSpace(string(v))
 		}
