@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 
 	"james-herdr/internal/harness"
 )
@@ -34,12 +36,29 @@ type snapshotArtifacts struct {
 	Artifacts      []harness.Artifact `json:"artifacts"`
 }
 
+type snapshotLead struct {
+	ProjectID          string        `json:"projectId"`
+	Status             string        `json:"status,omitempty"`
+	CheckpointRequired bool          `json:"checkpointRequired,omitempty"`
+	CheckpointReason   string        `json:"checkpointReason,omitempty"`
+	Tasks              []LeadTask    `json:"tasks"`
+	BreakersTripped    []BreakerTrip `json:"breakersTripped,omitempty"`
+}
+
+type snapshotPorts struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
 type snapshotData struct {
 	Harness       *harness.SessionStatus `json:"harness"`
 	Subagents     snapshotSubagents      `json:"subagents"`
 	Artifacts     snapshotArtifacts      `json:"artifacts"`
 	Conversations []harness.Conversation `json:"conversations"`
 	Workers       []WorkerRecord         `json:"workers"`
+	Lead          *snapshotLead          `json:"lead,omitempty"`
+	ProgressTails map[string][]string    `json:"progressTails,omitempty"`
+	Ports         map[string]snapshotPorts `json:"ports,omitempty"`
 }
 
 type snapshotResponse struct {
@@ -52,6 +71,103 @@ func computeSnapshotRev(d *snapshotData) string {
 	b, _ := json.Marshal(d)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
+}
+
+func readProgressTail(path string, maxLines int) []string {
+	if strings.TrimSpace(path) == "" || maxLines <= 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(raw), "\n")
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if end == 0 {
+		return nil
+	}
+	start := end - maxLines
+	if start < 0 {
+		start = 0
+	}
+	out := make([]string, 0, end-start)
+	for _, line := range lines[start:end] {
+		s := strings.TrimSpace(line)
+		if len(s) > 200 {
+			s = s[:197] + "..."
+		}
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func buildLeadSnapshot(projectID string) *snapshotLead {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil
+	}
+	ledger, hasLedger := loadLeadLedger(pid)
+	tasksDoc, hasTasks := loadLeadTasks(pid)
+	if !hasLedger && !hasTasks {
+		return nil
+	}
+	sl := &snapshotLead{
+		ProjectID: pid,
+		Tasks:     []LeadTask{},
+	}
+	if hasLedger {
+		sl.Status = ledger.Status
+		sl.CheckpointRequired = ledger.CheckpointRequired
+		sl.CheckpointReason = ledger.CheckpointReason
+		if len(ledger.BreakersTripped) > 0 {
+			sl.BreakersTripped = ledger.BreakersTripped
+		}
+	}
+	if hasTasks && tasksDoc.Tasks != nil {
+		sl.Tasks = tasksDoc.Tasks
+	}
+	return sl
+}
+
+func buildWorkerMeta(workers []WorkerRecord) (map[string][]string, map[string]snapshotPorts) {
+	if len(workers) == 0 {
+		return nil, nil
+	}
+	var portsDoc PortsDoc
+	_ = withFileLock(portsFile()+".lock", func() error {
+		portsDoc = loadPortsUnlocked()
+		return nil
+	})
+	tails := map[string][]string{}
+	ports := map[string]snapshotPorts{}
+	for _, w := range workers {
+		if w.WorkerKey == "" {
+			continue
+		}
+		if tail := readProgressTail(w.ProgressPath, 4); len(tail) > 0 {
+			tails[w.WorkerKey] = tail
+		}
+		if alloc, ok := portsDoc.Allocations[w.WorkerKey]; ok && alloc.Start > 0 && alloc.End > 0 {
+			ports[w.WorkerKey] = snapshotPorts{Start: alloc.Start, End: alloc.End}
+		} else if w.PortStart > 0 && w.PortEnd > 0 {
+			ports[w.WorkerKey] = snapshotPorts{Start: w.PortStart, End: w.PortEnd}
+		}
+	}
+	if len(tails) == 0 {
+		tails = nil
+	}
+	if len(ports) == 0 {
+		ports = nil
+	}
+	return tails, ports
 }
 
 func buildSnapshotResponse(d *snapshotData, since string) snapshotResponse {
@@ -183,6 +299,20 @@ func runSnapshot(args []string) int {
 	if err != nil {
 		return harnessErr(err)
 	}
+	if strings.TrimSpace(projArg) != "" || strings.TrimSpace(req.Folder) != "" {
+		pid := ""
+		if strings.TrimSpace(projArg) != "" {
+			pid = resolveLeadProjectID(projArg)
+		} else if strings.TrimSpace(req.Folder) != "" {
+			doc := loadProjects()
+			st := loadState()
+			if p := resolveProject(doc, st, "", req.Folder); p != nil {
+				pid = p.ID
+			}
+		}
+		data.Lead = buildLeadSnapshot(pid)
+	}
+	data.ProgressTails, data.Ports = buildWorkerMeta(workers)
 	resp := buildSnapshotResponse(data, req.Since)
 	if agentMode {
 		return outOK(resp, "")

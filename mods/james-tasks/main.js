@@ -93,17 +93,30 @@ function kindMeta(kind, t) {
 function statusMeta(status, t) {
   switch (status) {
     case "running":
-      return { label: "Running", color: t.working ?? t.accent };
+    case "active":
+    case "in_progress":
+    case "working":
+      return { label: status === "in_progress" ? "In progress" : "Running", color: t.working ?? t.accent };
     case "scheduled":
       return { label: "Scheduled", color: t.ansi3 ?? "#cca700" };
     case "error":
-      return { label: "Error", color: t.blocked ?? "#f14c4c" };
+    case "failed":
+    case "blocked":
+    case "interrupted":
+    case "stuck":
+      return {
+        label: status.charAt(0).toUpperCase() + status.slice(1),
+        color: t.blocked ?? "#f14c4c",
+      };
     case "stopped":
-      return { label: "Stopped", color: t.muted };
+    case "cleaned":
+      return { label: status.charAt(0).toUpperCase() + status.slice(1), color: t.muted };
     case "idle":
-      return { label: "Idle", color: t.done ?? t.ansi2 ?? "#73c991" };
+    case "pending":
+      return { label: status.charAt(0).toUpperCase() + status.slice(1), color: t.done ?? t.ansi2 ?? "#73c991" };
     case "done":
-      return { label: "Done", color: t.done ?? t.ansi2 ?? "#73c991" };
+    case "merged":
+      return { label: status.charAt(0).toUpperCase() + status.slice(1), color: t.done ?? t.ansi2 ?? "#73c991" };
     default:
       return { label: status || "Unknown", color: t.dim };
   }
@@ -812,6 +825,221 @@ export default class JamesTasks extends View {
       );
   }
 
+  renderLeadWorkersSection(t) {
+    const workers = Array.isArray(shared("james.snapshot.workers")) ? shared("james.snapshot.workers") : [];
+    const lead = shared("james.snapshot.lead") ?? null;
+    const workerMeta = shared("james.snapshot.workerMeta") ?? {};
+    const tails = workerMeta.progressTails ?? {};
+    const portsMap = workerMeta.ports ?? {};
+    const trips = Array.isArray(lead?.breakersTripped) ? lead.breakersTripped : [];
+    const leadTasks = Array.isArray(lead?.tasks) ? lead.tasks : [];
+
+    if (workers.length === 0 && !lead) return null;
+
+    const leadSm = lead?.status ? statusMeta(lead.status === "tripped" ? "error" : lead.status, t) : null;
+
+    return v_flex()
+      .id("tasks-lead-workers")
+      .p(9)
+      .gap(6)
+      .rounded(8)
+      .border_1()
+      .border_color(trips.length > 0 ? (t.blocked ?? "#f14c4c") : t.border)
+      .bg(t.raised)
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(
+            div()
+              .text_size(10)
+              .font_weight(700)
+              .text_color(t.muted)
+              .child("LEAD / WORKERS"),
+          )
+          .when(Boolean(leadSm), (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(t.background)
+                .text_size(9.5)
+                .font_weight(600)
+                .text_color(leadSm.color)
+                .child(leadSm.label),
+            ),
+          )
+          .when(Boolean(lead?.checkpointRequired), (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(t.selected)
+                .text_size(9.5)
+                .font_weight(600)
+                .text_color(t.ansi3 ?? "#cca700")
+                .child("Checkpoint"),
+            ),
+          )
+          .when(trips.length > 0, (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(t.background)
+                .text_size(9.5)
+                .font_weight(700)
+                .text_color(t.blocked ?? "#f14c4c")
+                .child(`${trips.length} breaker${trips.length === 1 ? "" : "s"}`),
+            ),
+          )
+          .child(div().flex_1())
+          .child(div().text_size(10).text_color(t.dim).child(String(workers.length))),
+      )
+      .when(trips.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .p(6)
+            .gap(2)
+            .rounded(6)
+            .border_1()
+            .border_color(t.blocked ?? "#f14c4c")
+            .bg(t.background)
+            .children(
+              trips.slice(0, 3).map((tr, idx) =>
+                div()
+                  .id(`breaker-trip-${idx}`)
+                  .text_size(10)
+                  .text_color(t.blocked ?? "#f14c4c")
+                  .truncate()
+                  .child(`Breaker: ${tr.kind}${tr.target ? ` (${tr.target})` : ""} — ${tr.detail}`),
+              ),
+            ),
+        ),
+      )
+      .when(leadTasks.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .gap(3)
+            .children(
+              leadTasks.slice(0, 5).map((lt) => {
+                const sm = statusMeta(lt.status, t);
+                return h_flex()
+                  .id(`lead-task-${lt.id}`)
+                  .gap(5)
+                  .items_center()
+                  .child(div().size(5).rounded(3).flex_none().bg(sm.color))
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .text_size(10.5)
+                      .text_color(t.foreground)
+                      .truncate()
+                      .child(lt.blockedReason ? `${lt.title || lt.id} · ${lt.blockedReason}` : (lt.title || lt.id)),
+                  )
+                  .child(div().text_size(9.5).text_color(sm.color).child(sm.label));
+              }),
+            ),
+        ),
+      )
+      .children(
+        workers.map((w) => {
+          const sm = statusMeta(w.workerStatus, t);
+          const port = portsMap[w.workerKey] ?? (w.portStart > 0 && w.portEnd > 0 ? { start: w.portStart, end: w.portEnd } : null);
+          const tail = Array.isArray(tails[w.workerKey]) ? tails[w.workerKey] : [];
+          const workerTrip = trips.find((tr) => tr.target === w.workerKey);
+          const meta = [
+            w.role,
+            w.branch,
+            port ? `${port.start}-${port.end}` : "",
+          ].filter(Boolean).join(" · ");
+
+          return v_flex()
+            .id(`worker-card-${w.workerKey}`)
+            .p(7)
+            .gap(4)
+            .rounded(6)
+            .border_1()
+            .border_color(workerTrip ? (t.blocked ?? "#f14c4c") : t.border)
+            .bg(t.background)
+            .child(
+              h_flex()
+                .gap(5)
+                .items_center()
+                .child(div().size(6).rounded(3).flex_none().bg(sm.color))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .text_size(11.5)
+                    .font_weight(600)
+                    .text_color(t.foreground)
+                    .truncate()
+                    .child(w.workerKey),
+                )
+                .when(Boolean(workerTrip), (el) =>
+                  el.child(
+                    div()
+                      .px(4)
+                      .py(1)
+                      .rounded(4)
+                      .bg(t.selected)
+                      .text_size(9)
+                      .font_weight(700)
+                      .text_color(t.blocked ?? "#f14c4c")
+                      .child(workerTrip.kind),
+                  ),
+                )
+                .child(
+                  div()
+                    .px(5)
+                    .py(1)
+                    .rounded(4)
+                    .bg(t.raised)
+                    .text_size(9.5)
+                    .font_weight(600)
+                    .text_color(sm.color)
+                    .child(sm.label),
+                ),
+            )
+            .when(Boolean(meta), (el) =>
+              el.child(
+                div()
+                  .text_size(10)
+                  .text_color(t.dim)
+                  .truncate()
+                  .child(meta),
+              ),
+            )
+            .when(tail.length > 0, (el) =>
+              el.child(
+                v_flex()
+                  .p(5)
+                  .gap(1)
+                  .rounded(4)
+                  .bg(t.raised)
+                  .border_1()
+                  .border_color(t.border)
+                  .children(
+                    tail.map((line, li) =>
+                      div()
+                        .id(`worker-tail-${w.workerKey}-${li}`)
+                        .text_size(9.5)
+                        .text_color(t.muted)
+                        .truncate()
+                        .child(line),
+                    ),
+                  ),
+              ),
+            );
+        }),
+      );
+  }
+
   render() {
     if (!checking()) {
       this.syncFromSnapshot();
@@ -828,6 +1056,7 @@ export default class JamesTasks extends View {
     const visible = this.filteredItems();
     const liveAgents = this.liveWorkspaceAgents();
     const parentPane = this.findParentAgentPane();
+    const leadSection = this.renderLeadWorkersSection(t);
 
     const pill = (id, label, count, active) =>
       h_flex()
@@ -1025,6 +1254,9 @@ export default class JamesTasks extends View {
           .overflow_y_scrollbar()
           .p(10)
           .gap(8)
+          .when(Boolean(leadSection), (el) =>
+            el.child(leadSection),
+          )
           .when(this.loading && this.items.length === 0, (el) =>
             el.child(div().py(14).text_size(11.5).text_color(t.dim).child("Loading subagents and tasks…")),
           )

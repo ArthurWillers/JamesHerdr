@@ -358,6 +358,11 @@ export default class WorkspaceStatus extends View {
           if (Array.isArray(d.workers)) {
             setShared("james.snapshot.workers", d.workers);
           }
+          setShared("james.snapshot.lead", d.lead ?? null);
+          setShared("james.snapshot.workerMeta", {
+            progressTails: d.progressTails ?? {},
+            ports: d.ports ?? {},
+          });
           spawnCx.notify();
         }
       } catch {

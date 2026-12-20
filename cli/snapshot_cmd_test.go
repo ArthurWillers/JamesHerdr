@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"james-herdr/internal/harness"
@@ -121,5 +123,35 @@ func TestSnapshotNormalizesNilSlices(t *testing.T) {
 	art := m["artifacts"].(map[string]any)
 	if _, ok := art["artifacts"].([]any); !ok {
 		t.Fatalf("expected artifacts.artifacts to be JSON array, got %T", art["artifacts"])
+	}
+}
+
+func TestReadProgressTailAndLeadRev(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "PROGRESS.md")
+	content := "line 1\nline 2\nline 3\nline 4\nline 5\n\n"
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tail := readProgressTail(p, 4)
+	if len(tail) != 4 || tail[0] != "line 2" || tail[3] != "line 5" {
+		t.Fatalf("unexpected tail: %#v", tail)
+	}
+	if got := readProgressTail(filepath.Join(dir, "missing.md"), 4); got != nil {
+		t.Fatalf("expected nil for missing file, got %#v", got)
+	}
+
+	d1 := baseSnapshotData()
+	r1 := buildSnapshotResponse(d1, "").Rev
+	d2 := baseSnapshotData()
+	d2.Lead = &snapshotLead{ProjectID: "p1", Status: "active", Tasks: []LeadTask{{ID: "t1", Status: "blocked", BlockedReason: "err"}}}
+	if r2 := buildSnapshotResponse(d2, r1); r2.Unchanged || r2.Rev == r1 {
+		t.Fatal("expected rev to change when lead snapshot is added")
+	}
+	d3 := baseSnapshotData()
+	d3.ProgressTails = map[string][]string{"w-1": tail}
+	d3.Ports = map[string]snapshotPorts{"w-1": {Start: 10000, End: 10009}}
+	if r3 := buildSnapshotResponse(d3, r1); r3.Unchanged || r3.Rev == r1 {
+		t.Fatal("expected rev to change when workerMeta is added")
 	}
 }
