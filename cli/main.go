@@ -2954,7 +2954,7 @@ func findRoutineIndex(list []RoutineItem, query string) int {
 	return -1
 }
 
-const routineUsage = "Usage: james-herdr routine <list|add|run|toggle|rm|logs> [args...]"
+const routineUsage = "Usage: james-herdr routine <list|add|run|toggle|rm|logs|migrate> [args...]"
 
 func runRoutine(args []string) int {
 	if len(args) == 0 {
@@ -2969,6 +2969,8 @@ func runRoutine(args []string) int {
 		switch sub {
 		case "add":
 			return outUsageHelp(`Usage: james-herdr routine add --cmd "..." [--name N] [--every 30m | --daily 09:00 | --cron "0 9 * * 1-5"] [--weekdays mon-fri] [--engine os|app] [--mode background|terminal|agent] [--agent claude] [--model M] [--project P] [--cwd DIR]`)
+		case "migrate":
+			return outUsageHelp(`Usage: james-herdr routine migrate [--dry-run|--apply]`)
 		default:
 			return outUsageHelp(routineUsage)
 		}
@@ -3296,6 +3298,9 @@ func runRoutine(args []string) int {
 			out = "(no log output yet)"
 		}
 		return outOK(map[string]any{"id": r.ID, "name": r.Name, "logPath": logPath, "output": out}, out)
+
+	case "migrate":
+		return runRoutineMigrate(rest)
 	}
 	return outErr("unknown_command", fmt.Sprintf("Unknown routine command: %s", sub))
 }
