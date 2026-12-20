@@ -7,18 +7,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 const (
 	checkpointRefPrefix = "refs/james-checkpoints/"
 	maxCheckpointDiff   = 16 * 1024
+	defaultPruneKeep    = 5
 )
 
 const checkpointUsage = `Usage:
   jh checkpoint capture --repo <path> --id <id>
   jh checkpoint list --repo <path>
-  jh checkpoint diff --repo <path> --from <id> [--to <id|worktree>]`
+  jh checkpoint diff --repo <path> --from <id> [--to <id|worktree>]
+  jh checkpoint prune --repo <path> [--keep <n>] [--prefix <p>]`
 
 func runCheckpoint(args []string) int {
 	if len(args) == 0 || hasHelpFlag(args) {
@@ -33,6 +36,8 @@ func runCheckpoint(args []string) int {
 		return runCheckpointList(rest)
 	case "diff":
 		return runCheckpointDiff(rest)
+	case "prune":
+		return runCheckpointPrune(rest)
 	default:
 		return outErr("usage", fmt.Sprintf("Unknown checkpoint subcommand: %s\n%s", sub, checkpointUsage))
 	}
@@ -466,4 +471,119 @@ func diffCheckpoints(repo, fromID, toID string) (checkpointDiffResult, error) {
 		Diff:      diffOut,
 		Truncated: truncated,
 	}, nil
+}
+
+type checkpointPruneResult struct {
+	Keep    int               `json:"keep"`
+	Prefix  string            `json:"prefix,omitempty"`
+	DryRun  bool              `json:"dryRun"`
+	Kept    []checkpointEntry `json:"kept"`
+	Deleted []checkpointEntry `json:"deleted"`
+}
+
+func runCheckpointPrune(args []string) int {
+	repo := "."
+	prefix := ""
+	keep := defaultPruneKeep
+	keepSet := false
+	dryRun := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--repo":
+			if i+1 >= len(args) {
+				return outErr("usage", "--repo requires a path")
+			}
+			i++
+			repo = args[i]
+		case "--keep":
+			if i+1 >= len(args) {
+				return outErr("usage", "--keep requires a non-negative integer")
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 0 {
+				return outErr("usage", fmt.Sprintf("invalid --keep value %q: must be >= 0", args[i]))
+			}
+			keep = n
+			keepSet = true
+		case "--prefix":
+			if i+1 >= len(args) {
+				return outErr("usage", "--prefix requires a value")
+			}
+			i++
+			prefix = args[i]
+		case "--dry-run":
+			dryRun = true
+		default:
+			if isFlagToken(args[i]) {
+				return unknownFlagErr("checkpoint prune", args[i])
+			}
+			return outErr("usage", fmt.Sprintf("Unexpected argument: %s", args[i]))
+		}
+	}
+	if !keepSet {
+		dryRun = true
+	}
+	res, err := pruneCheckpoints(repo, keep, prefix, dryRun)
+	if err != nil {
+		return outErr("checkpoint_failed", err.Error())
+	}
+	mode := "pruned"
+	if res.DryRun {
+		mode = "dry-run (pass --keep <n> to delete)"
+	}
+	return outOK(res, fmt.Sprintf("%s: keep %d, delete %d", mode, len(res.Kept), len(res.Deleted)))
+}
+
+// checkpointPrefix groups ids by the substring before the last '-', '_', or ':' (or the full id if none).
+func checkpointPrefix(id string) string {
+	idx := strings.LastIndexAny(id, "-_:")
+	if idx <= 0 {
+		return id
+	}
+	return id[:idx]
+}
+
+func pruneCheckpoints(repo string, keep int, prefix string, dryRun bool) (checkpointPruneResult, error) {
+	root, err := resolveGitRepoRoot(repo)
+	if err != nil {
+		return checkpointPruneResult{}, err
+	}
+	items, err := listCheckpoints(root)
+	if err != nil {
+		return checkpointPruneResult{}, err
+	}
+	res := checkpointPruneResult{
+		Keep:    keep,
+		Prefix:  prefix,
+		DryRun:  dryRun,
+		Kept:    []checkpointEntry{},
+		Deleted: []checkpointEntry{},
+	}
+	counts := map[string]int{}
+	// listCheckpoints returns newest-first, so the first `keep` per group are retained.
+	for _, it := range items {
+		group := checkpointPrefix(it.ID)
+		if prefix != "" {
+			if !strings.HasPrefix(it.ID, prefix) {
+				res.Kept = append(res.Kept, it)
+				continue
+			}
+			group = prefix
+		}
+		if counts[group] < keep {
+			counts[group]++
+			res.Kept = append(res.Kept, it)
+		} else {
+			res.Deleted = append(res.Deleted, it)
+		}
+	}
+	if !dryRun {
+		for _, it := range res.Deleted {
+			if _, stderr, err := runGitEnv(root, nil, "update-ref", "-d", it.Ref); err != nil {
+				return res, fmt.Errorf("git update-ref -d %s failed: %s", it.Ref, stderr)
+			}
+		}
+	}
+	return res, nil
 }
