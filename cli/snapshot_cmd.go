@@ -289,6 +289,8 @@ func buildUnifiedDelegations(sub snapshotSubagents, workers []WorkerRecord, lead
 			CLI:             w.CLI,
 			Model:           w.Model,
 			ParentAddress:   w.ParentAddress,
+			ParentSessionID: w.ParentSessionID,
+			ParentSpaceID:   w.ParentSpaceID,
 			WorkerKey:       w.WorkerKey,
 			ProjectID:       w.ProjectID,
 			SpaceID:         w.SpaceID,

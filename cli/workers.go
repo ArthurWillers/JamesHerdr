@@ -19,9 +19,11 @@ type WorkerRecord struct {
 	ProjectID     string `json:"projectId,omitempty"`
 	Role          string `json:"role"`
 	Task          string `json:"task,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	ParentAddress string `json:"parentAddress,omitempty"`
-	Address       string `json:"address,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	ParentAddress   string `json:"parentAddress,omitempty"`
+	ParentSessionID string `json:"parentSessionId,omitempty"`
+	ParentSpaceID   string `json:"parentSpaceId,omitempty"`
+	Address         string `json:"address,omitempty"`
 	SpaceID       string `json:"spaceId,omitempty"`
 	CLI           string `json:"cli,omitempty"`
 	Model         string `json:"model,omitempty"`

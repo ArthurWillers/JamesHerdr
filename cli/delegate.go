@@ -1021,6 +1021,15 @@ func runQualityGate(rec WorkerRecord, workerEnv map[string]string, gateTimeout t
 	}
 }
 
+func parentSpaceIDFromState(st StateDoc, fallback string) string {
+	for _, s := range st.Spaces {
+		if s.Active && s.ID != "" {
+			return s.ID
+		}
+	}
+	return fallback
+}
+
 func runAgentDelegate(rest []string) int {
 	var (
 		task           string
@@ -1583,6 +1592,8 @@ func runAgentDelegate(rest []string) int {
 		Task:              task,
 		Mode:              mode,
 		ParentAddress:     parentAddr,
+		ParentSessionID:   strings.TrimSpace(os.Getenv("JAMES_CONVERSATION_ID")),
+		ParentSpaceID:     parentSpaceIDFromState(st, targetSpaceID),
 		SpaceID:           targetSpaceID,
 		CLI:               cliArg,
 		Model:             modelArg,
@@ -1653,6 +1664,12 @@ func runAgentDelegate(rest []string) int {
 	if projID != "" {
 		launchPayload["projectId"] = projID
 		launchPayload["projectName"] = projName
+	}
+	if rec.ParentSpaceID != "" {
+		launchPayload["parentSpaceId"] = rec.ParentSpaceID
+	}
+	if rec.ParentSessionID != "" {
+		launchPayload["parentSessionId"] = rec.ParentSessionID
 	}
 	if targetSpaceID != "" {
 		launchPayload["spaceId"] = targetSpaceID

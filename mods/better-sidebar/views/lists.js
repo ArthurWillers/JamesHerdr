@@ -1177,6 +1177,14 @@ export class Lists {
                     if (targetSpaceId && !openSpaces.some((s) => s.id === targetSpaceId)) {
                       targetSpaceId = "";
                     }
+                    // Prefer the worker's bound parentSpaceId when it is open and belongs to this project.
+                    if (!targetSpaceId && cmd.parentSpaceId && openSpaces.some((s) => s.id === cmd.parentSpaceId)) {
+                      const projectsList = shared("james.projects.v2")?.projects ?? [];
+                      const p = cmd.projectId ? projectsList.find((pr) => pr.id === cmd.projectId) : null;
+                      if (!p || (p.spaceIds || []).includes(cmd.parentSpaceId)) {
+                        targetSpaceId = cmd.parentSpaceId;
+                      }
+                    }
                     if (!targetSpaceId && cmd.projectId) {
                       const projectsList = shared("james.projects.v2")?.projects ?? [];
                       const p = projectsList.find((pr) => pr.id === cmd.projectId);

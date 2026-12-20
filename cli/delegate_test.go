@@ -715,3 +715,18 @@ func TestDelegateEngineHarnessValidation(t *testing.T) {
 		t.Fatalf("expected harness delegation ready payload for agy, code=%d out=%s", code, out)
 	}
 }
+
+func TestParentSpaceIDFromState(t *testing.T) {
+	st := StateDoc{
+		Spaces: []SpaceInfo{
+			{ID: "sp_inactive", Active: false},
+			{ID: "sp_active", Active: true},
+		},
+	}
+	if got := parentSpaceIDFromState(st, "sp_fallback"); got != "sp_active" {
+		t.Fatalf("expected sp_active, got %q", got)
+	}
+	if got := parentSpaceIDFromState(StateDoc{}, "sp_fallback"); got != "sp_fallback" {
+		t.Fatalf("expected sp_fallback, got %q", got)
+	}
+}
