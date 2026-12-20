@@ -132,20 +132,21 @@ rm -f "$HOME/.local/share/james-routines/${sid}.sh"
   const baseArgv = routine.agentRun ?? def?.run ?? ["claude"];
   const m = (routine.agentModel || "").trim();
   const bin0 = (baseArgv[0] || "claude").split("/").pop();
-  const argv = m ? [...baseArgv, bin0 === "codex" ? "-m" : "--model", m] : baseArgv;
-  const prompt = shQuote(routine.cmd);
   let execLine = routine.cmd;
   if (routine.mode === "agent") {
-    if (bin0 === "claude" || bin0 === "agy" || bin0 === "antigravity") {
-      execLine = `${argv.map(shQuote).join(" ")} -p ${prompt}`;
-    } else if (bin0 === "codex") {
-      execLine = `${argv.map(shQuote).join(" ")} exec ${prompt}`;
-    } else if (bin0 === "opencode") {
-      // Headless: `opencode run [-m provider/model] <message>` (-m only valid after `run`).
-      execLine = `${baseArgv.map(shQuote).join(" ")} run${m ? ` -m ${shQuote(m)}` : ""} ${prompt}`;
-    } else {
-      execLine = `${argv.map(shQuote).join(" ")} ${prompt}`;
+    const args = [
+      "jh", "--agent", "harness", "launch-spec",
+      "--harness", shQuote(bin0),
+      "--base-bin", shQuote(baseArgv[0] || bin0),
+    ];
+    if (m) args.push("--model", shQuote(m));
+    args.push("--mode", "headless");
+    for (const extra of baseArgv.slice(1)) {
+      args.push("--flag", shQuote(extra));
     }
+    if (routine.cmd) args.push("--prompt", shQuote(routine.cmd));
+    args.push("--exec");
+    execLine = args.join(" ");
   }
   const scriptBody = [
     "#!/usr/bin/env sh",

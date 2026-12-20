@@ -146,6 +146,83 @@ func TestBuildLaunchSpecByAgent(t *testing.T) {
 	}
 }
 
+func TestBuildLaunchSpecHeadlessAndExec(t *testing.T) {
+	reg := newHarnessRegistry()
+	tmp := t.TempDir()
+
+	// Claude headless: -p <prompt>
+	claudeSpec, err := buildLaunchSpec(reg, launchSpecRequest{
+		Harness: "claude",
+		Model:   "opus",
+		Mode:    "headless",
+		Prompt:  "check status",
+	}, "", tmp)
+	if err != nil {
+		t.Fatalf("claude headless: %v", err)
+	}
+	if !containsPair(claudeSpec.Argv, "--model", "opus") || !containsPair(claudeSpec.Argv, "-p", "check status") {
+		t.Fatalf("unexpected claude headless argv: %v", claudeSpec.Argv)
+	}
+	if claudeSpec.PromptArg != "" {
+		t.Fatalf("expected empty promptArg in headless mode, got %q", claudeSpec.PromptArg)
+	}
+
+	// Antigravity headless: -p <prompt> (not -i)
+	agySpec, err := buildLaunchSpec(reg, launchSpecRequest{
+		Harness: "agy",
+		Model:   "gemini-pro",
+		Mode:    "headless",
+		Prompt:  "run check",
+	}, "", tmp)
+	if err != nil {
+		t.Fatalf("agy headless: %v", err)
+	}
+	if !containsPair(agySpec.Argv, "--model", "gemini-pro") || !containsPair(agySpec.Argv, "-p", "run check") {
+		t.Fatalf("unexpected agy headless argv: %v", agySpec.Argv)
+	}
+	if containsPair(agySpec.Argv, "-i", "run check") {
+		t.Fatalf("headless agy must use -p, not -i: %v", agySpec.Argv)
+	}
+
+	// Codex headless: exec <prompt>
+	codexSpec, err := buildLaunchSpec(reg, launchSpecRequest{
+		Harness: "codex",
+		Model:   "gpt-5",
+		Mode:    "headless",
+		Prompt:  "audit repo",
+	}, "", tmp)
+	if err != nil {
+		t.Fatalf("codex headless: %v", err)
+	}
+	if !containsPair(codexSpec.Argv, "-m", "gpt-5") || !containsPair(codexSpec.Argv, "exec", "audit repo") {
+		t.Fatalf("unexpected codex headless argv: %v", codexSpec.Argv)
+	}
+
+	// OpenCode headless: run -m <model> <prompt>
+	ocSpec, err := buildLaunchSpec(reg, launchSpecRequest{
+		Harness: "opencode",
+		Model:   "openai/gpt-5",
+		Mode:    "headless",
+		Prompt:  "lint",
+	}, "", tmp)
+	if err != nil {
+		t.Fatalf("opencode headless: %v", err)
+	}
+	if len(ocSpec.Argv) < 5 || ocSpec.Argv[1] != "run" || ocSpec.Argv[2] != "-m" || ocSpec.Argv[3] != "openai/gpt-5" || ocSpec.Argv[4] != "lint" {
+		t.Fatalf("unexpected opencode headless argv: %v", ocSpec.Argv)
+	}
+
+	// execLaunchSpec propagates exit code.
+	exitScript := filepath.Join(tmp, "exit7.sh")
+	if err := os.WriteFile(exitScript, []byte("#!/bin/sh\nexit 7\n"), 0755); err != nil {
+		t.Fatalf("write exit script: %v", err)
+	}
+	code := execLaunchSpec(launchSpecResponse{Argv: []string{exitScript}, BinResolved: exitScript}, false)
+	if code != 7 {
+		t.Fatalf("expected exit code 7, got %d", code)
+	}
+}
+
 func containsPair(argv []string, flag, val string) bool {
 	for i := 0; i+1 < len(argv); i++ {
 		if argv[i] == flag && argv[i+1] == val {

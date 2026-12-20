@@ -1,7 +1,10 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -117,18 +120,27 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 	if adapterMode == "interactive" || adapterMode == "headless" {
 		adapterMode = ""
 	}
+	isHeadless := req.Mode == "headless"
 	hReq := harness.LaunchRequest{
 		Model:  req.Model,
 		Mode:   adapterMode,
 		Cwd:    req.Cwd,
 		Prompt: req.Prompt,
 	}
+	if isHeadless {
+		// Headless prompt/model flags are assembled below so adapters keep
+		// their interactive conventions untouched.
+		hReq.Prompt = ""
+		if hID == "opencode" {
+			hReq.Model = ""
+		}
+	}
 	var spec harness.LaunchSpec
 	var binName string
 	ad, err := reg.Get(hID)
 	if err == nil {
 		// Do not pass model flag when adapter declares it unsupported in TUI (e.g. OpenCode v2).
-		if !caps.ModelFlagInTUI && req.Mode != "headless" {
+		if !caps.ModelFlagInTUI && !isHeadless {
 			hReq.Model = ""
 		}
 		spec, err = ad.BuildLaunch(hReq)
@@ -158,6 +170,33 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 	if len(req.ExtraArgs) > 0 {
 		spec.Argv = append(spec.Argv, req.ExtraArgs...)
 	}
+	if isHeadless {
+		spec.PromptArg = ""
+		switch hID {
+		case "claude", "antigravity":
+			if req.Prompt != "" {
+				spec.Argv = append(spec.Argv, "-p", req.Prompt)
+			}
+		case "codex":
+			spec.Argv = append(spec.Argv, "exec")
+			if req.Prompt != "" {
+				spec.Argv = append(spec.Argv, req.Prompt)
+			}
+		case "opencode":
+			// Headless: `opencode run [-m provider/model] <prompt>` (-m only valid after `run`).
+			spec.Argv = append(spec.Argv, "run")
+			if m := strings.TrimSpace(req.Model); m != "" {
+				spec.Argv = append(spec.Argv, "-m", m)
+			}
+			if req.Prompt != "" {
+				spec.Argv = append(spec.Argv, req.Prompt)
+			}
+		default:
+			if req.Prompt != "" {
+				spec.Argv = append(spec.Argv, req.Prompt)
+			}
+		}
+	}
 	if req.AIMemory {
 		spec.Argv = append([]string{"ai-memory", "run"}, spec.Argv...)
 	}
@@ -174,6 +213,7 @@ func buildLaunchSpec(reg *harness.Registry, req launchSpecRequest, envPath, home
 
 func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 	var req launchSpecRequest
+	execNow := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--harness", "-H", "--agent":
@@ -208,6 +248,8 @@ func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 			}
 		case "--ai-memory":
 			req.AIMemory = true
+		case "--exec":
+			execNow = true
 		case "--flag":
 			if i+1 < len(args) {
 				i++
@@ -216,12 +258,41 @@ func runHarnessLaunchSpec(reg *harness.Registry, args []string) int {
 		}
 	}
 	if req.Harness == "" && req.BaseBin == "" {
-		return outErr("usage", "Usage: jh --agent harness launch-spec --harness <id> [--model M] [--mode interactive|headless] [--cwd DIR] [--prompt P] [--ai-memory] [--flag F]")
+		return outErr("usage", "Usage: jh --agent harness launch-spec --harness <id> [--model M] [--mode interactive|headless] [--cwd DIR] [--prompt P] [--ai-memory] [--flag F] [--exec]")
 	}
 	homeDir, _ := os.UserHomeDir()
 	spec, err := buildLaunchSpec(reg, req, os.Getenv("PATH"), homeDir)
 	if err != nil {
 		return harnessErr(err)
 	}
+	if execNow {
+		return execLaunchSpec(spec, req.AIMemory)
+	}
 	return outOK(spec, strings.Join(spec.Argv, " "))
+}
+
+func execLaunchSpec(spec launchSpecResponse, aiMemory bool) int {
+	if len(spec.Argv) == 0 {
+		return outErr("launch_error", "empty launch argv")
+	}
+	exe := spec.Argv[0]
+	if !aiMemory && spec.BinResolved != "" {
+		exe = spec.BinResolved
+	}
+	cmd := exec.Command(exe, spec.Argv[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if spec.Cwd != "" {
+		cmd.Dir = spec.Cwd
+	}
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	return 0
 }

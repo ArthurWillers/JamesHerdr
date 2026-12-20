@@ -192,17 +192,21 @@ function buildOsCommand(routine) {
   if (routine.mode !== "agent") return routine.cmd;
   const def = shared("james.defaultAgent");
   const base = routine.agentRun ?? def?.run ?? ["claude"];
-  const argv = withModelArgv(base, routine.agentModel);
-  const bin = (argv[0] || "claude").split("/").pop();
-  const prompt = shQuote(routine.cmd);
-  if (bin === "claude") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
-  if (bin === "codex") return `${argv.map(shQuote).join(" ")} exec ${prompt}`;
-  if (bin === "opencode") {
-    const m = (routine.agentModel || "").trim();
-    return `${base.map(shQuote).join(" ")} run${m ? ` -m ${shQuote(m)}` : ""} ${prompt}`;
+  const bin = (base[0] || "claude").split("/").pop();
+  const model = (routine.agentModel || "").trim();
+  const args = [
+    "jh", "--agent", "harness", "launch-spec",
+    "--harness", shQuote(bin),
+    "--base-bin", shQuote(base[0] || bin),
+  ];
+  if (model) args.push("--model", shQuote(model));
+  args.push("--mode", "headless");
+  for (const extra of base.slice(1)) {
+    args.push("--flag", shQuote(extra));
   }
-  if (bin === "agy" || bin === "antigravity") return `${argv.map(shQuote).join(" ")} -p ${prompt}`;
-  return `${argv.map(shQuote).join(" ")} ${prompt}`;
+  if (routine.cmd) args.push("--prompt", shQuote(routine.cmd));
+  args.push("--exec");
+  return args.join(" ");
 }
 
 async function syncOsRoutine(routine, removeOnly = false) {
