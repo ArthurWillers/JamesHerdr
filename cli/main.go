@@ -3897,6 +3897,13 @@ func main() {
 		}
 		args = append(args, a)
 	}
+	onMachine, args, onErr := extractOnFlag(args)
+	if onErr != nil {
+		os.Exit(outErr("usage", onErr.Error()))
+	}
+	if onMachine != "" {
+		os.Exit(runRemoteCommand(onMachine, agentMode, args))
+	}
 	if prog == "james-todo" {
 		os.Exit(runTodo(args))
 	}
