@@ -289,6 +289,31 @@ export default class WorkspaceStatus extends View {
     const stateMeta = hasHarness ? turnStateMeta(st, t) : null;
     const work = hasHarness ? buildWorkSummary(st) : null;
     const hasTokens = hasHarness && ((st.inputTokens ?? 0) > 0 || (st.outputTokens ?? 0) > 0);
+    const contextUsed = hasHarness ? Number(st.contextUsedTokens) || 0 : 0;
+    const contextWindow = hasHarness ? Number(st.contextWindowTokens) || 0 : 0;
+    const contextPct =
+      contextWindow > 0 && contextUsed > 0
+        ? Math.min(100, Math.round(Number(st.contextPercent) || (contextUsed / contextWindow) * 100))
+        : null;
+    const hasContext = hasHarness && contextUsed > 0;
+    const contextColor =
+      contextPct === null
+        ? t.dim
+        : contextPct >= 92
+          ? t.blocked
+          : contextPct >= 80
+            ? (t.working ?? t.accent)
+            : t.dim;
+    const contextLabel = hasContext
+      ? contextPct !== null
+        ? `ctx ${contextPct}%`
+        : `ctx ${formatTokens(contextUsed)}`
+      : "";
+    const contextTooltip = hasContext
+      ? contextWindow > 0
+        ? `Context: ${contextUsed.toLocaleString()} / ${contextWindow.toLocaleString()} (${((contextUsed / contextWindow) * 100).toFixed(1)}%)`
+        : `Context: ${contextUsed.toLocaleString()} tokens`
+      : "";
 
     const statusTooltip = hasHarness
       ? [
@@ -412,6 +437,16 @@ export default class WorkspaceStatus extends View {
                     .text_color(work.active ? (t.working ?? t.accent) : t.muted)
                     .child(work.text)
                 )
+            )
+          )
+          .when(hasContext, (inner) =>
+            inner.child(
+              div()
+                .id("status-context")
+                .text_size(10.8)
+                .text_color(contextColor)
+                .tooltip(contextTooltip)
+                .child(contextLabel)
             )
           )
           .when(hasTokens, (inner) =>

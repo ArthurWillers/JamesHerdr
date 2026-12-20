@@ -985,6 +985,9 @@ func (a *AntigravityAdapter) GetStatus(filter StatusFilter) (*SessionStatus, err
 		if e.CacheReadTokens > 0 {
 			st.CacheReadTokens = e.CacheReadTokens
 		}
+		if e.InputTokens > 0 || e.CacheReadTokens > 0 {
+			st.ContextUsedTokens = e.InputTokens + e.CacheReadTokens
+		}
 
 		eType := strings.ToUpper(strings.TrimSpace(e.Type))
 		eStatus := strings.ToUpper(strings.TrimSpace(e.Status))

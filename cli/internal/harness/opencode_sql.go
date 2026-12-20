@@ -315,15 +315,16 @@ func (a *OpenCodeAdapter) getStatusSQL(filter StatusFilter) (*SessionStatus, err
 	}
 
 	st := &SessionStatus{
-		Harness:         a.ID(),
-		ConversationID:  row.ID,
-		Title:           row.Title,
-		Model:           openCodeModelLabel(row.Model),
-		Status:          row.status(),
-		InputTokens:     row.TokensInput,
-		OutputTokens:    row.TokensOutput,
-		CacheReadTokens: row.TokensCacheRead,
-		UpdatedAt:       openCodeTimeStr(row.TimeUpdated),
+		Harness:           a.ID(),
+		ConversationID:    row.ID,
+		Title:             row.Title,
+		Model:             openCodeModelLabel(row.Model),
+		Status:            row.status(),
+		InputTokens:       row.TokensInput,
+		OutputTokens:      row.TokensOutput,
+		CacheReadTokens:   row.TokensCacheRead,
+		ContextUsedTokens: a.latestAssistantContextSQL(row.ID),
+		UpdatedAt:         openCodeTimeStr(row.TimeUpdated),
 	}
 
 	// Child sessions are OpenCode subagent runs (task tool).
@@ -336,6 +337,72 @@ func (a *OpenCodeAdapter) getStatusSQL(filter StatusFilter) (*SessionStatus, err
 		}
 	}
 	return st, nil
+}
+
+// latestAssistantContextSQL reads the prompt context size (input + cache read +
+// cache write) from the most recent assistant message with token metadata.
+func (a *OpenCodeAdapter) latestAssistantContextSQL(sessionID string) int64 {
+	if strings.TrimSpace(sessionID) == "" {
+		return 0
+	}
+	db := a.dbPath()
+	if _, err := os.Stat(db); err != nil {
+		return 0
+	}
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		return 0
+	}
+	q := "SELECT json_extract(data, '$.tokens') AS tokens FROM session_message " +
+		"WHERE session_id = " + sqlQuote(sessionID) + " " +
+		"AND type = 'assistant' " +
+		"AND json_extract(data, '$.tokens') IS NOT NULL " +
+		"ORDER BY seq DESC LIMIT 1;"
+	cmd := exec.Command("sqlite3", "-readonly", "-json", db, q)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return 0
+	}
+	raw := strings.TrimSpace(stdout.String())
+	if raw == "" {
+		return 0
+	}
+	var rows []struct {
+		Tokens json.RawMessage `json:"tokens"`
+	}
+	if json.Unmarshal([]byte(raw), &rows) != nil || len(rows) == 0 {
+		return 0
+	}
+	return parseOpenCodeContextTokens(rows[0].Tokens)
+}
+
+func parseOpenCodeContextTokens(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0
+		}
+		raw = json.RawMessage(s)
+	}
+	var tok struct {
+		Input int64 `json:"input"`
+		Cache struct {
+			Read  int64 `json:"read"`
+			Write int64 `json:"write"`
+		} `json:"cache"`
+	}
+	if json.Unmarshal(raw, &tok) != nil {
+		return 0
+	}
+	total := tok.Input + tok.Cache.Read + tok.Cache.Write
+	if total < 0 {
+		return 0
+	}
+	return total
 }
 
 // listSubagentsSQL maps child sessions to normalized subagent runs.

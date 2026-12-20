@@ -205,10 +205,13 @@ type SessionStatus struct {
 	ActiveTasks     int    `json:"activeTasks,omitempty"`
 	TotalTasks      int    `json:"totalTasks,omitempty"`
 	ActiveSchedules int    `json:"activeSchedules"`
-	InputTokens     int64  `json:"inputTokens,omitempty"`
-	OutputTokens    int64  `json:"outputTokens,omitempty"`
-	CacheReadTokens int64  `json:"cacheReadTokens,omitempty"`
-	UpdatedAt       string `json:"updatedAt,omitempty"`
+	InputTokens         int64   `json:"inputTokens,omitempty"`
+	OutputTokens        int64   `json:"outputTokens,omitempty"`
+	CacheReadTokens     int64   `json:"cacheReadTokens,omitempty"`
+	ContextUsedTokens   int64   `json:"contextUsedTokens,omitempty"`
+	ContextWindowTokens int64   `json:"contextWindowTokens,omitempty"`
+	ContextPercent      float64 `json:"contextPercent,omitempty"`
+	UpdatedAt           string  `json:"updatedAt,omitempty"`
 }
 
 // Plugin represents an installed harness plugin.

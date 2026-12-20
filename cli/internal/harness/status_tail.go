@@ -72,3 +72,16 @@ func pathInFolders(workspace string, folders []string) bool {
 	}
 	return false
 }
+
+// finalizeContextUsage computes ContextPercent when both used and window token
+// counts are available, clamped to [0, 100].
+func finalizeContextUsage(st *SessionStatus) {
+	if st == nil || st.ContextUsedTokens <= 0 || st.ContextWindowTokens <= 0 {
+		return
+	}
+	pct := float64(st.ContextUsedTokens) / float64(st.ContextWindowTokens) * 100
+	if pct > 100 {
+		pct = 100
+	}
+	st.ContextPercent = pct
+}

@@ -80,7 +80,7 @@ func TestCodexStatusFromRollout(t *testing.T) {
 		`{"timestamp":"` + ts + `","type":"session_meta","payload":{"id":"01a25bc4-8b41-7011-a66c-b57301913f42","cwd":"/tmp/proj"}}`,
 		`{"timestamp":"` + ts + `","type":"turn_context","payload":{"model":"gpt-6-luna","effort":"medium"}}`,
 		`{"timestamp":"` + ts + `","type":"event_msg","payload":{"type":"task_started"}}`,
-		`{"timestamp":"` + ts + `","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":296138,"cached_input_tokens":273920,"output_tokens":1411,"reasoning_output_tokens":28}}}}`,
+		`{"timestamp":"` + ts + `","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":296138,"cached_input_tokens":273920,"output_tokens":1411,"reasoning_output_tokens":28},"last_token_usage":{"input_tokens":75826,"cached_input_tokens":75283,"output_tokens":597},"model_context_window":258400}}}`,
 		`{"timestamp":"` + ts + `","type":"event_msg","payload":{"type":"task_complete"}}`,
 	}, "\n")
 	path := writeTemp(t, "rollout-2026-12-09T14-05-37-01a25bc4-8b41-7011-a66c-b57301913f42.jsonl", body)
@@ -94,6 +94,12 @@ func TestCodexStatusFromRollout(t *testing.T) {
 	}
 	if st.InputTokens != 296138 || st.OutputTokens != 1411 || st.CacheReadTokens != 273920 {
 		t.Errorf("tokens = %d/%d/%d", st.InputTokens, st.OutputTokens, st.CacheReadTokens)
+	}
+	if st.ContextUsedTokens != 75826 || st.ContextWindowTokens != 258400 {
+		t.Errorf("context = %d/%d, want 75826/258400", st.ContextUsedTokens, st.ContextWindowTokens)
+	}
+	if st.ContextPercent < 29.0 || st.ContextPercent > 30.0 {
+		t.Errorf("contextPercent = %f, want ~29.3", st.ContextPercent)
 	}
 	if st.ConversationID != "01a25bc4-8b41-7011-a66c-b57301913f42" {
 		t.Errorf("conversationId = %q", st.ConversationID)
@@ -129,6 +135,34 @@ func TestClaudeStatusFromTranscriptIdle(t *testing.T) {
 	}
 	if st.InputTokens != 1053 || st.OutputTokens != 20 || st.CacheReadTokens != 1000 {
 		t.Errorf("tokens = %d/%d/%d", st.InputTokens, st.OutputTokens, st.CacheReadTokens)
+	}
+	if st.ContextUsedTokens != 1053 {
+		t.Errorf("contextUsedTokens = %d, want 1053", st.ContextUsedTokens)
+	}
+}
+
+func TestParseOpenCodeContextTokens(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int64
+	}{
+		{`"{\"input\":8359,\"output\":69,\"reasoning\":0,\"cache\":{\"read\":1152,\"write\":0}}"`, 9511},
+		{`{"input":1200,"cache":{"read":300,"write":50}}`, 1550},
+		{`""`, 0},
+		{`null`, 0},
+	}
+	for _, tc := range cases {
+		if got := parseOpenCodeContextTokens([]byte(tc.raw)); got != tc.want {
+			t.Errorf("parseOpenCodeContextTokens(%s) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestFinalizeContextUsageClamp(t *testing.T) {
+	st := &SessionStatus{ContextUsedTokens: 300, ContextWindowTokens: 200}
+	finalizeContextUsage(st)
+	if st.ContextPercent != 100 {
+		t.Errorf("contextPercent = %f, want 100", st.ContextPercent)
 	}
 }
 

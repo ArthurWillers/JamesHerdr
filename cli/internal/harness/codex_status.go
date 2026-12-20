@@ -123,7 +123,9 @@ func codexStatusFromRollout(harnessID, path string, conv *Conversation) *Session
 			var p struct {
 				Type string `json:"type"`
 				Info *struct {
-					TotalTokenUsage codexTokenUsage `json:"total_token_usage"`
+					TotalTokenUsage    codexTokenUsage  `json:"total_token_usage"`
+					LastTokenUsage     *codexTokenUsage `json:"last_token_usage"`
+					ModelContextWindow int64            `json:"model_context_window"`
 				} `json:"info"`
 			}
 			if json.Unmarshal(rec.Payload, &p) != nil {
@@ -136,6 +138,12 @@ func codexStatusFromRollout(harnessID, path string, conv *Conversation) *Session
 					st.InputTokens = p.Info.TotalTokenUsage.InputTokens
 					st.OutputTokens = p.Info.TotalTokenUsage.OutputTokens
 					st.CacheReadTokens = p.Info.TotalTokenUsage.CachedInputTokens
+					if p.Info.LastTokenUsage != nil && p.Info.LastTokenUsage.InputTokens > 0 {
+						st.ContextUsedTokens = p.Info.LastTokenUsage.InputTokens
+					}
+					if p.Info.ModelContextWindow > 0 {
+						st.ContextWindowTokens = p.Info.ModelContextWindow
+					}
 				}
 			case "task_started", "task_complete", "turn_aborted", "error":
 				if lastTurn == "" {
@@ -144,6 +152,8 @@ func codexStatusFromRollout(harnessID, path string, conv *Conversation) *Session
 			}
 		}
 	}
+
+	finalizeContextUsage(st)
 
 	switch lastTurn {
 	case "task_started", "error":

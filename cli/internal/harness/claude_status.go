@@ -143,6 +143,7 @@ func claudeStatusFromTranscript(harnessID, path string, conv *Conversation) *Ses
 				st.InputTokens = msg.Usage.InputTokens + msg.Usage.CacheReadInputTokens + msg.Usage.CacheCreationTokens
 				st.OutputTokens = msg.Usage.OutputTokens
 				st.CacheReadTokens = msg.Usage.CacheReadInputTokens
+				st.ContextUsedTokens = st.InputTokens
 			}
 			for _, block := range claudeBlocks(msg.Content) {
 				if block.Type == "tool_use" && block.ID != "" {
