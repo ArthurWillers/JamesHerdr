@@ -30,6 +30,7 @@ import {
   notify as appNotify,
 } from "herdr";
 import { tr, supportedLangs, currentLang } from "./i18n.js";
+import { writeJsonAtomic } from "./state-io.js";
 
 function notify(opts) {
   appNotify(opts);
@@ -569,20 +570,10 @@ export default class JamesSettings extends View {
   }
 
   saveWorkspaceConfig(cx) {
-    const payload = JSON.stringify(
-      { autoPrompt: this.autoPrompt, useAiMemory: this.useAiMemory, useRtk: this.useRtk },
-      null,
-      2,
-    );
+    const cfg = { autoPrompt: this.autoPrompt, useAiMemory: this.useAiMemory, useRtk: this.useRtk };
     cx.spawn(async () => {
       try {
-        await exec("sh", [
-          "-c",
-          'mkdir -p "$1" && printf %s "$2" > "$1/config.json"',
-          "save-cfg",
-          PROJECTS_DIR(),
-          payload,
-        ]);
+        await writeJsonAtomic(`${PROJECTS_DIR()}/config.json`, cfg);
       } catch {}
     });
   }
@@ -757,18 +748,11 @@ export default class JamesSettings extends View {
     const doc = { version: 2, projects: this.projectsList };
     setShared(PROJECTS_KEY, doc);
     const proj = this.getProject(this.projectId);
-    const jsonPayload = JSON.stringify(doc, null, 2);
     const mdPayload = proj ? this.buildProjectMarkdown(proj) : "";
     const projId = proj?.id ?? "";
     cx.spawn(async () => {
       try {
-        await exec("sh", [
-          "-c",
-          'mkdir -p "$1/projects" && printf %s "$2" > "$1/projects.json"',
-          "save-proj",
-          PROJECTS_DIR(),
-          jsonPayload,
-        ]);
+        await writeJsonAtomic(`${PROJECTS_DIR()}/projects.json`, doc);
         if (projId) {
           await writeTextFile(PROJECT_MD_FILE(projId), mdPayload);
         }

@@ -26,6 +26,7 @@ import { Agents } from "./agents.js";
 import { Conversations } from "./conversations.js";
 import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
+import { writeJsonAtomic } from "../state-io.js";
 
 function notify(opts) {
   appNotify(opts);
@@ -563,10 +564,9 @@ export class Lists {
           ),
         };
         setShared("james.projects.v2", next);
-        const payload = JSON.stringify(next, null, 2);
         cx.spawn(async () => {
           try {
-            await exec("sh", ["-c", 'mkdir -p "$1" && printf %s "$2" > "$1/projects.json"', "att", dir, payload]);
+            await writeJsonAtomic(`${dir}/projects.json`, next);
           } catch {}
         });
       }
@@ -612,10 +612,9 @@ export class Lists {
         }
         if (nextDoc) {
           setShared("james.projects.v2", nextDoc);
-          const payload = JSON.stringify(nextDoc, null, 2);
           cx.spawn(async () => {
             try {
-              await exec("sh", ["-c", 'mkdir -p "$1" && printf %s "$2" > "$1/projects.json"', "att", dir, payload]);
+              await writeJsonAtomic(`${dir}/projects.json`, nextDoc);
             } catch {}
           });
         }
@@ -704,42 +703,18 @@ export class Lists {
           }
         } catch {}
         if (needStateWrite) {
-          await exec("sh", [
-            "-c",
-            'mkdir -p "$1" && printf %s "$2" > "$1/state.json"',
-            "state",
-            dir,
-            JSON.stringify(stateObj, null, 2),
-          ]);
+          await writeJsonAtomic(`${dir}/state.json`, stateObj);
         }
         if (needNotesWrite && !skipNotesWrite) {
-          await exec("sh", [
-            "-c",
-            'mkdir -p "$1" && printf %s "$2" > "$1/notes.json"',
-            "notes",
-            dir,
-            notesStr,
-          ]);
+          await writeJsonAtomic(`${dir}/notes.json`, notesObj);
           this.lastNotesShared = notesStr;
           this.lastNotesDisk = notesStr;
         }
         if (needRoutinesWrite) {
-          await exec("sh", [
-            "-c",
-            'mkdir -p "$1" && printf %s "$2" > "$1/routines.json"',
-            "routines",
-            dir,
-            routinesStr,
-          ]);
+          await writeJsonAtomic(`${dir}/routines.json`, routinesArr);
         }
         if (needRunbookWrite) {
-          await exec("sh", [
-            "-c",
-            'mkdir -p "$1" && printf %s "$2" > "$1/runbook.json"',
-            "runbook",
-            dir,
-            runbookStr,
-          ]);
+          await writeJsonAtomic(`${dir}/runbook.json`, runbookObj);
         }
         const [projRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, workersRaw, leadsRes, queueRes] = await Promise.all([
           readTextFile(`${dir}/projects.json`).catch(() => null),
