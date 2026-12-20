@@ -2,7 +2,7 @@
 // name prefix. Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   agents,
   terminals,
@@ -11,6 +11,7 @@ import {
   spaces,
   run,
   exec,
+  hc,
   home,
   notify,
   theme,
@@ -182,6 +183,11 @@ export class Agents {
     }
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     this.migratingPins = new Set();
+    this.replyFor = null;
+    this.replySending = false;
+    this.replyError = "";
+    this.replyInput = InputState.new({ placeholder: "Short reply… (Enter sends, Esc closes)" });
+    this.replyInput.on("submit", (_ev, icx) => this.sendReply(icx));
     this.nameBy = DEFAULT_SETTINGS.agent_name;
     cx.timer.every(30000, (cx) => cx.notify());
     // The spaces view reports problems with the settings; this one only needs the name.
@@ -339,40 +345,202 @@ export class Agents {
           .text_color(on ? t.foreground : t.muted)
           .child(k.name || k.template || k.program?.name || k.address),
       )
-      .child(this.status(t, { status: st }, compact));
+      .child(this.status(t, { address: k.address, status: st }, compact, (cx) => this.openReply(k.address, cx)));
+  }
+
+  openReply(address, cx) {
+    if (!address) return;
+    if (this.replyFor === address) {
+      this.closeReply(cx);
+      return;
+    }
+    this.replyFor = address;
+    this.replySending = false;
+    this.replyError = "";
+    this.replyInput.set_value("");
+    this.replyInput.focus();
+    cx.notify();
+  }
+
+  closeReply(cx) {
+    this.replyFor = null;
+    this.replySending = false;
+    this.replyError = "";
+    this.replyInput.set_value("");
+    cx.notify();
+  }
+
+  sendReply(cx) {
+    const address = this.replyFor;
+    if (!address || this.replySending) return;
+    const text = (this.replyInput.value() ?? "").trim();
+    if (!text) return;
+    this.replySending = true;
+    this.replyError = "";
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      try {
+        const r = await hc(["send", address, text]);
+        if (r?.code === 0) {
+          if (this.replyFor === address) {
+            this.replyFor = null;
+            this.replyInput.set_value("");
+          }
+          this.replySending = false;
+          this.replyError = "";
+        } else {
+          this.replySending = false;
+          this.replyError = (r?.stderr || r?.stdout || "Send failed").trim().slice(0, 140);
+        }
+      } catch (err) {
+        this.replySending = false;
+        this.replyError = String(err?.message ?? err).slice(0, 140);
+      }
+      spawnCx.notify();
+    });
+  }
+
+  replyRow(t, address, nested = false) {
+    const busy = this.replySending;
+    return v_flex()
+      .id(`reply-row-${address}`)
+      .pl(nested ? 44 : 32)
+      .pr(8)
+      .pt(2)
+      .pb(6)
+      .gap(3)
+      .flex_none()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => cx.stop_propagation())
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          cx.stop_propagation();
+          this.closeReply(cx);
+        }
+      })
+      .child(
+        h_flex()
+          .w_full()
+          .min_w(0)
+          .gap(4)
+          .items_center()
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .child(
+                Input.new(this.replyInput)
+                  .h(24)
+                  .px(6)
+                  .rounded(5)
+                  .border_1()
+                  .border_color(t.blocked)
+                  .bg(t.background)
+                  .text_size(TEXT.small)
+                  .text_color(t.foreground),
+              ),
+          )
+          .child(
+            div()
+              .id(`reply-send-${address}`)
+              .h(24)
+              .px(8)
+              .flex_none()
+              .rounded(5)
+              .bg(busy ? t.raised : t.accent)
+              .text_size(TEXT.caption)
+              .font_medium()
+              .text_color(busy ? t.dim : (t.accent_foreground ?? t.background))
+              .flex()
+              .items_center()
+              .justify_center()
+              .when(!busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)))
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.sendReply(cx);
+              })
+              .child(busy ? "…" : "Send"),
+          )
+          .child(
+            div()
+              .id(`reply-close-${address}`)
+              .size(22)
+              .flex_none()
+              .rounded(5)
+              .text_size(TEXT.body)
+              .text_color(t.muted)
+              .flex()
+              .items_center()
+              .justify_center()
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.closeReply(cx);
+              })
+              .child("×"),
+          ),
+      )
+      .when(Boolean(this.replyError), (el) =>
+        el.child(
+          div()
+            .text_size(TEXT.caption)
+            .text_color(t.blocked)
+            .truncate()
+            .child(this.replyError),
+        ),
+      );
   }
 
   // compact: a ! for blocked where a header already says "Needs you".
-  status(t, a, compact = false) {
+  status(t, a, compact = false, onBlockedClick = null) {
     const color = t[a.status] ?? t.dim;
+    const interactive = a.status === "blocked" && typeof onBlockedClick === "function";
+    const wireBlocked = (el) =>
+      interactive
+        ? el
+            .id(`reply-badge-${a.address}`)
+            .cursor_pointer()
+            .tooltip(this.replyFor === a.address ? "Close reply" : "Reply inline")
+            .hover((s) => s.bg(t.blocked + "40"))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              onBlockedClick(cx);
+            })
+        : el;
     if (a.status === "working")
       return Icon("spinner").size(12).mx(1).flex_none().text_color(t.working).spin(900);
     if (a.status === "blocked" && compact)
-      return div()
-        .size(14)
-        .flex_none()
-        .rounded(4)
-        .bg(t.blocked + "26")
-        .text_size(TEXT.avatar)
-        .font_bold()
-        .text_color(t.blocked)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child("!");
+      return wireBlocked(
+        div()
+          .size(14)
+          .flex_none()
+          .rounded(4)
+          .bg(t.blocked + "26")
+          .text_size(TEXT.avatar)
+          .font_bold()
+          .text_color(t.blocked)
+          .flex()
+          .items_center()
+          .justify_center()
+          .child("!"),
+      );
     if (a.status === "blocked")
-      return div()
-        .flex_none()
-        .px(6)
-        .h(18)
-        .rounded(5)
-        .bg(t.blocked + "26")
-        .text_size(TEXT.avatar)
-        .font_semibold()
-        .text_color(t.blocked)
-        .flex()
-        .items_center()
-        .child("Needs you");
+      return wireBlocked(
+        div()
+          .flex_none()
+          .px(6)
+          .h(18)
+          .rounded(5)
+          .bg(t.blocked + "26")
+          .text_size(TEXT.avatar)
+          .font_semibold()
+          .text_color(t.blocked)
+          .flex()
+          .items_center()
+          .child("Needs you"),
+      );
     // Idle: a ring; done: a dot.
     if (a.status === "idle")
       return div()
@@ -834,12 +1002,15 @@ export class Agents {
     const subs = this.tree(view.all, a.address);
     const workers = this.workersForLead(a, view);
     const row = this.agentRow(a, subs, view, t, workers);
-    if (this.folded.has(a.address)) return [row];
-    return [
-      row,
-      ...subs.map((s) => this.subRow(t, s, view.shown, view.byPriority)),
-      ...workers.map((wk) => this.workerRow(t, wk)),
-    ];
+    const out = [row];
+    if (this.replyFor === a.address) out.push(this.replyRow(t, a.address, false));
+    if (this.folded.has(a.address)) return out;
+    for (const s of subs) {
+      out.push(this.subRow(t, s, view.shown, view.byPriority));
+      if (this.replyFor === s.t.address) out.push(this.replyRow(t, s.t.address, true));
+    }
+    for (const wk of workers) out.push(this.workerRow(t, wk));
+    return out;
   }
 
   railRow(a, i, t) {
@@ -917,7 +1088,9 @@ export class Agents {
             .child(duration(view.now - when)),
         ),
       )
-      .child(this.status(t, a, view.byPriority && !a.pinned));
+      .child(
+        this.status(t, a, view.byPriority && !a.pinned, (cx) => this.openReply(a.address, cx)),
+      );
   }
 
   // A tab with no agent, under its space in the lists view: its program and its name.
