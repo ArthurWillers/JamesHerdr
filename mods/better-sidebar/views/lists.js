@@ -280,7 +280,7 @@ export class Lists {
           } else if (cmd === "space-mru-prev") {
             this.switchMruSpace(-1);
           } else if (cmd === "reopen-space") {
-            this.reopenLastClosedSpace();
+            this.reopenLastClosedSpace(spawnCx);
           } else if (cmd === "undo") {
             this.performUndo(spawnCx);
           }
@@ -363,6 +363,7 @@ export class Lists {
             folder: prev.folder || "",
             machine: prev.machine ?? "",
             label: prev.name || prev.folder || "Space",
+            projectId: prev.projectId || null,
             closedAt: Date.now(),
           };
           closedList = pushClosedSpace(closedList, entry);
@@ -387,12 +388,15 @@ export class Lists {
     }
 
     const nextMap = new Map();
+    const projectList = shared("james.projects.v2")?.projects ?? [];
     for (const s of current) {
+      const owner = projectList.find((p) => Array.isArray(p.spaceIds) && p.spaceIds.includes(s.id));
       nextMap.set(s.id, {
         id: s.id,
         name: s.name,
         named: Boolean(s.named),
         folder: s.folder || "",
+        projectId: owner?.id ?? null,
         machine: s.machine ?? null,
       });
     }
@@ -435,7 +439,7 @@ export class Lists {
     run("space.select", { id: targetId });
   }
 
-  reopenLastClosedSpace() {
+  reopenLastClosedSpace(cx) {
     const { entry, rest } = popClosedSpace(shared("james.closedSpaces"));
     if (!entry) {
       appNotify({
@@ -446,9 +450,19 @@ export class Lists {
       return;
     }
     setShared("james.closedSpaces", rest);
+    const folder = entry.folder || home();
+    if (entry.projectId && cx) {
+      this.queuePendingAttach(
+        entry.projectId,
+        folder,
+        entry.machine ?? null,
+        spaces().map((s) => s.id),
+        cx,
+      );
+    }
     run("layout.select", { stack: "center-stage", child: "work" });
     run("space.new", {
-      folder: entry.folder || home(),
+      folder,
       ...(entry.name ? { name: entry.name } : {}),
       machine: entry.machine ?? "",
     });
@@ -470,9 +484,19 @@ export class Lists {
         (c) => c.closedAt !== sp.closedAt || c.folder !== sp.folder
       );
       setShared("james.closedSpaces", closed);
+      const folder = sp.folder || home();
+      if (sp.projectId && cx) {
+        this.queuePendingAttach(
+          sp.projectId,
+          folder,
+          sp.machine ?? null,
+          spaces().map((s) => s.id),
+          cx,
+        );
+      }
       run("layout.select", { stack: "center-stage", child: "work" });
       run("space.new", {
-        folder: sp.folder || home(),
+        folder,
         ...(sp.name ? { name: sp.name } : {}),
         machine: sp.machine ?? "",
       });
