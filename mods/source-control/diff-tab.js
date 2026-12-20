@@ -4,7 +4,7 @@
 // tab's own copy of this mod follows it.
 import { div, svg, image } from "gpui-kit";
 import { expandTabs, diffRows, splitDiffRows } from "./diff-parse.js";
-import { h_flex, v_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { h_flex, v_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import {
   spaces,
   panes,
@@ -46,6 +46,25 @@ export function reviewMessage(chips) {
   return out.join("\n");
 }
 const MOD = "source-control";
+const SOURCES = [
+  ["turn", "Last turn"],
+  ["uncommitted", "Uncommitted"],
+  ["base", "Branch vs base"],
+  ["commit", "Commit"],
+];
+const VIEWED_KEY = "diff.viewed";
+const hashText = (text) => {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return String(h >>> 0);
+};
+const readViewed = () => {
+  try {
+    return JSON.parse(localStorage.getItem(VIEWED_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+};
 const TAB_OPEN_TIMEOUT_MS = 1500;
 const SYNC_MS = 300;
 const LIVE_MS = 2500;
@@ -122,6 +141,22 @@ export const diffTabMethods = {
     this.reviewError = null;
     this.commentInput = InputState.new({ placeholder: "Comment… (Enter adds, Esc cancels)" });
     this.commentInput.on("submit", (_e, cx) => this.addChip(cx));
+    this.diffSource = "uncommitted";
+    this.ignoreWs = localStorage.getItem("diff-ignore-ws") === "1";
+    this.diffFocus = cx.focus_handle();
+    this.diffScroll = VirtualListScrollHandle.new();
+    this.searchOpen = false;
+    this.matches = [];
+    this.matchAt = -1;
+    this.hunkAt = -1;
+    this.hunkBusy = false;
+    this.searchInput = InputState.new({ placeholder: "Find in diff (Enter next, Shift+Enter previous)" });
+    this.searchInput.on("change", (_e, cx) => {
+      this.runSearch();
+      this.revealMatch();
+      cx.notify();
+    });
+    this.searchInput.on("submit", (e, cx) => this.stepMatch(e?.shift ? -1 : 1, cx));
     if (checking()) return;
 
     setShared("mod-icons", { ...(shared("mod-icons") ?? {}), [MOD]: ICON.diff });
@@ -142,7 +177,7 @@ export const diffTabMethods = {
     cx.timer.every(SYNC_MS, (timerCx) => this.syncTarget(timerCx));
     // Working-tree and staged diffs change under you; commits never do.
     cx.timer.every(LIVE_MS, (timerCx) => {
-      if (this.target && !this.target.commit && !this.diffLoading) this.loadDiff(timerCx, true);
+      if (this.target && this.diffSource !== "commit" && !this.diffLoading) this.loadDiff(timerCx, true);
     });
   },
 
@@ -157,6 +192,9 @@ export const diffTabMethods = {
     localStorage.setItem(`diff.target.${this.diffSpace}`, JSON.stringify(target));
     this.targetId = id;
     this.target = target;
+    if (target.commit) this.diffSource = "commit";
+    else if (this.diffSource === "commit") this.diffSource = "uncommitted";
+    this.hunkAt = -1;
     this.rows = [];
     this.pairedRows = [];
     this.syntaxFor = null;
@@ -179,9 +217,38 @@ export const diffTabMethods = {
     cx.spawn(async (cx) => {
       let lines = null;
       let note = null;
+      let fresh = false;
+      let header = [];
       try {
-        const ctxArg = this.diffFull ? ["-U99999"] : [];
-        if (target.commit) {
+        const ctxArg = [...(this.diffFull ? ["-U99999"] : []), ...(this.ignoreWs ? ["-w"] : [])];
+        const source = this.diffSource;
+        if (source === "turn" || source === "base") {
+          let ref = "";
+          if (source === "turn") {
+            const r = await git([
+              "for-each-ref", "--sort=-committerdate", "--count=1", "--format=%(objectname)",
+              "refs/james-checkpoints/",
+            ]);
+            ref = r.code === 0 ? r.stdout.trim() : "";
+            if (!ref) note = "No checkpoint yet in this repo · nothing to compare the last turn against";
+          } else {
+            const up = await git(["rev-parse", "--abbrev-ref", "origin/HEAD"]);
+            const names = [up.code === 0 ? up.stdout.trim() : "", "main", "master"].filter(Boolean);
+            for (const name of names) {
+              const mb = await git(["merge-base", "HEAD", name]);
+              if (mb.code === 0 && mb.stdout.trim()) {
+                ref = mb.stdout.trim();
+                break;
+              }
+            }
+            if (!ref) note = "No base branch found (origin/HEAD, main, master)";
+          }
+          if (ref) {
+            const r = await git(["diff", ...ctxArg, "--no-ext-diff", "--no-color", ref, "--", target.path]);
+            if (r.code !== 0) throw new Error(r.stderr || "git diff failed");
+            lines = r.stdout.replace(/\n$/, "").split("\n");
+          }
+        } else if (target.commit && source === "commit") {
           const r = await git([
             "show", ...ctxArg, "--no-ext-diff", "--no-color", "--diff-merges=first-parent",
             "--format=", target.commit, "--", target.path,
@@ -189,7 +256,7 @@ export const diffTabMethods = {
           if (r.code !== 0) throw new Error(r.stderr || "git show failed");
           lines = r.stdout.replace(/\n$/, "").split("\n");
         } else {
-          let fresh = Boolean(target.fresh);
+          fresh = Boolean(target.fresh);
           if (!target.staged && !fresh) {
             const tracked = await git(["ls-files", "--error-unmatch", "--", target.path]);
             fresh = tracked.code !== 0;
@@ -228,8 +295,12 @@ export const diffTabMethods = {
             ? "No text diff (mode or rename only)"
             : "No changes";
           lines = [];
-        } else lines = lines.slice(first);
+        } else {
+          header = lines.slice(0, first);
+          lines = lines.slice(first);
+        }
       }
+      this.patchHeader = fresh ? [] : header;
       this.showLines(lines ?? []);
       this.diffNote = note;
       cx.notify();
@@ -242,8 +313,11 @@ export const diffTabMethods = {
     const visible = lines
       .slice(0, MAX_LINES)
       .map((l) => (l.length > MAX_LENGTH ? `${l.slice(0, MAX_LENGTH)}…` : l));
+    this.rawLines = visible;
     this.rows = diffRows(visible);
     this.pairedRows = splitDiffRows(this.rows);
+    this.hunkRows = this.rows.filter((r) => r.kind === "@");
+    this.runSearch();
     this.syntaxFor = null;
     this.add = this.rows.filter((r) => r.kind === "+").length;
     this.del = this.rows.filter((r) => r.kind === "-").length;
@@ -334,6 +408,319 @@ export const diffTabMethods = {
         cx.notify();
       }
     });
+  },
+
+  // ── Header tools: source, whitespace, viewed, search, hunks ─────────────
+  setDiffSource(source, cx) {
+    if (source === this.diffSource || (source === "commit" && !this.target?.commit)) return;
+    this.diffSource = source;
+    this.lastRaw = null;
+    this.hunkAt = -1;
+    this.loadDiff(cx);
+    cx.notify();
+  },
+
+  toggleIgnoreWs(cx) {
+    this.ignoreWs = !this.ignoreWs;
+    localStorage.setItem("diff-ignore-ws", this.ignoreWs ? "1" : "0");
+    this.lastRaw = null;
+    this.loadDiff(cx);
+    cx.notify();
+  },
+
+  viewedKey() {
+    return this.target ? `${this.target.on ?? ""}|${this.target.root}|${this.target.path}` : null;
+  },
+
+  // Viewed holds while the diff text is the same; a new change brings the file back.
+  isViewed() {
+    const key = this.viewedKey();
+    return Boolean(key && this.lastRaw && readViewed()[key] === hashText(this.lastRaw));
+  },
+
+  toggleViewed(cx) {
+    const key = this.viewedKey();
+    if (!key || !this.lastRaw) return;
+    const all = readViewed();
+    const nowViewed = !this.isViewed();
+    if (nowViewed) all[key] = hashText(this.lastRaw);
+    else delete all[key];
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete all[k];
+    localStorage.setItem(VIEWED_KEY, JSON.stringify(all));
+    if (nowViewed && (this.target?.peers?.length ?? 0) > 1) this.stepPeer(1, cx);
+    cx.notify();
+  },
+
+  visibleRows() {
+    return this.diffLayout === "split" ? this.pairedRows : this.rows;
+  },
+
+  runSearch() {
+    const q = this.searchOpen ? this.searchInput.value().trim().toLowerCase() : "";
+    const rows = this.visibleRows();
+    const hit = (r) => Boolean(r && String(r.text ?? "").toLowerCase().includes(q));
+    this.matches = q ? rows.flatMap((r, i) => (hit(r) || hit(r.left) || hit(r.right) ? [i] : [])) : [];
+    this.matchSet = new Set(this.matches.map((i) => rows[i]));
+    this.matchAt = this.matches.length ? Math.max(0, Math.min(this.matchAt, this.matches.length - 1)) : -1;
+  },
+
+  revealMatch() {
+    if (this.matchAt >= 0) this.diffScroll.scroll_to_item(this.matches[this.matchAt], "center");
+  },
+
+  stepMatch(delta, cx) {
+    if (!this.matches.length) return;
+    this.matchAt = (this.matchAt + delta + this.matches.length) % this.matches.length;
+    this.revealMatch();
+    cx.notify();
+  },
+
+  openSearch(cx) {
+    this.searchOpen = true;
+    this.searchInput.focus();
+    this.runSearch();
+    cx.notify();
+  },
+
+  closeSearch(cx) {
+    this.searchOpen = false;
+    this.runSearch();
+    this.diffFocus.focus();
+    cx.notify();
+  },
+
+  stepHunk(delta, cx) {
+    const hunks = this.hunkRows ?? [];
+    if (!hunks.length) return;
+    this.hunkAt = this.hunkAt < 0 && delta < 0 ? hunks.length - 1 : (this.hunkAt + delta + hunks.length) % hunks.length;
+    const rows = this.visibleRows();
+    const idx = rows.indexOf(hunks[this.hunkAt]);
+    if (idx >= 0) this.diffScroll.scroll_to_item(idx, "top");
+    cx.notify();
+  },
+
+  canStageHunks() {
+    const t = this.target;
+    return Boolean(
+      t && this.diffSource === "uncommitted" && !t.commit && !this.ignoreWs && !this.truncated &&
+        (this.patchHeader?.length ?? 0) > 0
+    );
+  },
+
+  // Stage (or unstage, on a staged diff) one hunk with `git apply --cached`.
+  stageHunk(row, cx) {
+    const target = this.target;
+    const n = (this.hunkRows ?? []).indexOf(row);
+    if (!this.canStageHunks() || n < 0 || this.hunkBusy) return;
+    const raw = this.rawLines ?? [];
+    const starts = raw.flatMap((l, i) => (l.startsWith("@@") ? [i] : []));
+    const body = raw.slice(starts[n], starts[n + 1] ?? raw.length);
+    const patch = [...this.patchHeader, ...body].join("\n") + "\n";
+    this.hunkBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        // exec has no stdin: hand the patch to git through sh, on the repo's own machine.
+        const reverse = target.staged ? " -R" : "";
+        const r = await exec(
+          "sh",
+          ["-c", `printf '%s' "$1" | git apply --cached --recount${reverse} -`, "sh", patch],
+          { cwd: target.root, on: target.on ?? undefined }
+        );
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "git apply failed").trim());
+        this.diffNote = null;
+        this.lastRaw = null;
+        this.loadDiff(cx, true);
+      } catch (e) {
+        this.diffNote = String(e?.message ?? e).trim();
+      } finally {
+        this.hunkBusy = false;
+        cx.notify();
+      }
+    });
+  },
+
+  onDiffKey(e, cx) {
+    const ks = e.keystroke;
+    if (ks === "ctrl-f" || ks === "cmd-f") {
+      cx.stop_propagation();
+      this.openSearch(cx);
+      return;
+    }
+    if (ks === "escape" && this.searchOpen) {
+      cx.stop_propagation();
+      this.closeSearch(cx);
+      return;
+    }
+    // Single keys only while the diff itself (not an input) has the keyboard.
+    if (!this.diffFocus.is_focused()) return;
+    const act = {
+      "]": () => this.stepPeer(1, cx),
+      "[": () => this.stepPeer(-1, cx),
+      n: () => this.stepHunk(1, cx),
+      "shift-n": () => this.stepHunk(-1, cx),
+      p: () => this.stepHunk(-1, cx),
+      v: () => this.toggleViewed(cx),
+      w: () => this.toggleIgnoreWs(cx),
+      s: () => {
+        const row = this.hunkRows?.[this.hunkAt];
+        if (row) this.stageHunk(row, cx);
+      },
+    }[ks];
+    if (!act) return;
+    cx.stop_propagation();
+    act();
+  },
+
+  renderDiffTools(t) {
+    const target = this.target;
+    const seg = (id, label, active, enabled, fn) =>
+      div()
+        .id(id)
+        .h(22)
+        .px(7)
+        .flex()
+        .items_center()
+        .rounded(5)
+        .text_size(11.5)
+        .text_color(active ? t.foreground : enabled ? t.muted : t.dim)
+        .when(active, (el) => el.bg(t.raised))
+        .when(enabled && !active, (el) =>
+          el
+            .cursor_pointer()
+            .hover((s) => s.text_color(t.foreground))
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              fn(cx);
+            })
+        )
+        .child(label);
+    const toggle = (id, label, on, fn) =>
+      h_flex()
+        .id(id)
+        .h(24)
+        .px(7)
+        .gap(5)
+        .flex_none()
+        .items_center()
+        .rounded(5)
+        .border_1()
+        .border_color(on ? t.accent : t.border)
+        .when(on, (el) => el.bg(t.selected))
+        .cursor_pointer()
+        .text_size(11.5)
+        .text_color(on ? t.foreground : t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_ev, cx) => {
+          cx.stop_propagation();
+          fn(cx);
+        })
+        .child(div().text_color(on ? t.accent : t.dim).child(on ? "☑" : "☐"))
+        .child(div().child(label));
+    const hunks = this.hunkRows?.length ?? 0;
+    return h_flex()
+      .h(32)
+      .flex_none()
+      .px(12)
+      .gap(8)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.chrome ?? t.background)
+      .child(
+        h_flex()
+          .flex_none()
+          .p(2)
+          .gap(2)
+          .rounded(7)
+          .border_1()
+          .border_color(t.border)
+          .children(
+            SOURCES.map(([id, label]) =>
+              seg(`sc-diff-src-${id}`, label, this.diffSource === id, id !== "commit" || Boolean(target?.commit), (cx) =>
+                this.setDiffSource(id, cx)
+              )
+            )
+          )
+      )
+      .child(toggle("sc-diff-ws", "Ignore whitespace", this.ignoreWs, (cx) => this.toggleIgnoreWs(cx)))
+      .child(toggle("sc-diff-viewed", "Viewed", this.isViewed(), (cx) => this.toggleViewed(cx)))
+      .child(div().flex_1())
+      .when(hunks > 0, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .text_size(11)
+            .text_color(t.dim)
+            .child(`${this.hunkAt >= 0 ? `${this.hunkAt + 1}/` : ""}${hunks} hunk${hunks === 1 ? "" : "s"}`)
+        )
+      )
+      .child(
+        div()
+          .flex_none()
+          .text_size(11)
+          .text_color(t.dim)
+          .child("Ctrl+F find · n/p hunk · [ ] file · v viewed · w spaces" + (this.canStageHunks() ? " · s stage hunk" : ""))
+      );
+  },
+
+  renderSearchBar(t) {
+    const count = this.matches.length;
+    return h_flex()
+      .flex_none()
+      .px(12)
+      .py(5)
+      .gap(8)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.chrome ?? t.background)
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .h(24)
+          .px(6)
+          .flex()
+          .items_center()
+          .rounded(5)
+          .border_1()
+          .border_color(t.accent)
+          .bg(t.background)
+          .child(Input.new(this.searchInput).w_full().text_size(11.5).text_color(t.foreground))
+      )
+      .child(
+        div()
+          .flex_none()
+          .text_size(11.5)
+          .text_color(count || !this.searchInput.value().trim() ? t.muted : t.ansi1)
+          .child(count ? `${this.matchAt + 1} of ${count}` : this.searchInput.value().trim() ? "No matches" : "")
+      )
+      .child(
+        div()
+          .id("sc-find-close")
+          .w(22)
+          .h(22)
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded(5)
+          .cursor_pointer()
+          .text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_mouse_down("left", (_ev, cx) => {
+            cx.stop_propagation();
+            this.closeSearch(cx);
+          })
+          .child("×")
+      );
+  },
+
+  matchBg(row, t) {
+    if (!this.matchSet?.has(row)) return null;
+    const rows = this.visibleRows();
+    return rows[this.matches[this.matchAt]] === row ? `${t.accent}66` : `${t.accent}26`;
   },
 
   // ── Review chips ──────────────────────────────────────────────────────────
@@ -643,16 +1030,38 @@ export const diffTabMethods = {
   },
 
   hunkRow(row, t) {
-    return div()
+    const n = row.kind === "@" ? (this.hunkRows ?? []).indexOf(row) : -1;
+    const current = n >= 0 && n === this.hunkAt;
+    const match = this.matchBg(row, t);
+    return h_flex()
       .h(rowHeight())
       .px(12)
+      .gap(8)
       .w_full()
-      .flex()
       .items_center()
-      .bg(t.raised)
+      .bg(match ?? (current ? t.selected : t.raised))
       .text_color(row.kind === "@" ? t.accent : t.dim)
       .whitespace_nowrap()
-      .child(row.text);
+      .child(div().flex_1().min_w(0).child(row.text))
+      .when(n >= 0 && this.canStageHunks(), (el) =>
+        el.child(
+          div()
+            .id(`sc-hunk-stage-${n}`)
+            .flex_none()
+            .px(6)
+            .rounded(4)
+            .cursor_pointer()
+            .text_size(11)
+            .text_color(t.muted)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", (_ev, cx) => {
+              cx.stop_propagation();
+              this.hunkAt = n;
+              this.stageHunk(row, cx);
+            })
+            .child(this.hunkBusy ? "…" : this.target?.staged ? "Unstage hunk" : "Stage hunk")
+        )
+      );
   },
 
   inlineRow(row, t) {
@@ -667,6 +1076,7 @@ export const diffTabMethods = {
       .gap(8)
       .items_center()
       .when(Boolean(background), (el) => el.bg(background))
+      .when(Boolean(this.matchBg(row, t)), (el) => el.bg(this.matchBg(row, t)))
       .when(this.inDraft(line), (el) => el.bg(t.selected))
       .child(this.commentGutter(key, line, row.text, t))
       .child(this.gutter(row.old, t))
@@ -713,6 +1123,7 @@ export const diffTabMethods = {
     return this.hoverable(h_flex(), key)
       .h(rowHeight())
       .w_full()
+      .when(Boolean(this.matchBg(row, t)), (el) => el.bg(this.matchBg(row, t)))
       .when(this.inDraft(line), (el) => el.bg(t.selected))
       .child(this.commentGutter(key, line, entry?.text, t))
       .child(side(row.left, row.left?.old, false))
@@ -950,7 +1361,9 @@ export const diffTabMethods = {
         rows
           .slice(range.start, range.end)
           .map((row) => (split ? this.splitRow(row, t) : this.inlineRow(row, t)))
-    ).size_full();
+    )
+      .track_scroll(this.diffScroll)
+      .size_full();
 
     const scroller = split
       ? div()
@@ -993,6 +1406,7 @@ export const diffTabMethods = {
         .text_color(error ? t.ansi1 : t.dim)
         .child(text);
     const split = this.diffLayout === "split";
+    const viewed = this.isViewed();
     return v_flex()
       .id("sc-diff-tab")
       .size_full()
@@ -1000,7 +1414,14 @@ export const diffTabMethods = {
       .overflow_hidden()
       .bg(t.background)
       .text_color(t.foreground)
+      .track_focus(this.diffFocus)
+      .on_mouse_down("left", () => {
+        if (!this.diffFocus.is_focused()) this.diffFocus.focus();
+      })
+      .on_key_down((e, cx) => this.onDiffKey(e, cx))
       .child(this.renderDiffHeader(t))
+      .when(Boolean(this.target), (el) => el.child(this.renderDiffTools(t)))
+      .when(this.searchOpen, (el) => el.child(this.renderSearchBar(t)))
       .when(reviewChips().length > 0, (el) => el.child(this.renderChipsBar(t)))
       .when(Boolean(this.draft), (el) => el.child(this.renderDraftBox(t)))
       .when(!this.target, (el) => el.child(message(tr("sc.no_file"))))
@@ -1010,7 +1431,10 @@ export const diffTabMethods = {
       .when(this.diffLoading && !this.rows.length && !this.diffNote, (el) =>
         el.child(message(tr("sc.loading_diff")))
       )
-      .when(split && this.rows.length > 0, (el) =>
+      .when(viewed && this.rows.length > 0, (el) =>
+        el.child(message("Viewed · collapsed. Press v or untick Viewed to expand."))
+      )
+      .when(split && !viewed && this.rows.length > 0, (el) =>
         el.child(
           h_flex()
             .h(24)
@@ -1033,7 +1457,7 @@ export const diffTabMethods = {
             )
         )
       )
-      .when(this.rows.length > 0, (el) => el.child(this.renderDiffBody(t)))
+      .when(!viewed && this.rows.length > 0, (el) => el.child(this.renderDiffBody(t)))
       .when(Boolean(this.truncated), (el) =>
         el.child(message(tr("sc.diff_truncated", { count: MAX_LINES.toLocaleString() })))
       );
