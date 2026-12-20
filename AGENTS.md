@@ -1,6 +1,6 @@
 # JamesHerdr — Agent Guidelines
 
-Personal Herdr desktop layout, mods, themes, and i18n repository (`/home/avw/Code/JamesHerdr`, symlinked into `~/.config/herdr-app/`).
+Personal Herdr desktop layout, mods, themes, and i18n repository (`/home/avw/Projects/JamesHerdr`, symlinked into `~/.config/herdr-app/`).
 
 ## Core Product Rules
 

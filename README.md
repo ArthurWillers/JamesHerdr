@@ -6,21 +6,32 @@ Personal [Herdr](https://herdr.dev) workspace layout, mods, and [Omarchy](https:
 
 ## Features
 
-- **`better-sidebar` (customized)**: Based on `munza/herdr-mods/better-sidebar`, extended with the JamesHerdr Cockpit dock (`Dashboard`, `To-do`, `Runbook`, `Notes`, `Routines`, `GitHub`, and **Central Agent**), native Herdr command palette entries (`Ctrl+Shift+P`) for JamesHerdr pages, right-panel views, settings, work focus, and Central Agent launch, per-machine collapsible **Projects** (grouping linked folders & Spaces with shared instructions) above standalone Spaces, startup auto-collapse (only the active Project and Space start expanded), `+` launch menus on every Project and Space, background routines ticker, `~/` home space creation, and live bidirectional CLI bridge syncing (`state.json` with spaces & running agents, `projects.json`, `notes.json`, `routines.json`, `config.json`, and `cmd-queue.jsonl`).
-- **`better-files` (customized)**: Based on `munza/herdr-mods/better-files`, adding a multi-folder Project switcher bar, a one-click whole-file `Copy` button, automatic native text selection on clean files, a `Select` toggle for modified files with git gutter marks, and an inline `Edit` / `Save` (`Ctrl+S`) / `Revert` mode for local and remote files.
-- **`james-dashboard`**: Cockpit-style agent-agnostic General Overview with live agent status counters, `Needs You` spotlight, `Apps` quick-launcher, General to-dos with priority picker, Global runbook shortcuts, and live General notes.
-- **`james-todos`**: Minimal agentic To-do list (`Space`, `General`, `All` tabs) with inline `@due` & `!high`/`!low` parsing, expandable task notes, double-click inline editing, collapsible `Done` section, `Send to agent` card (`Current conversation`, `Start a new one`, `Copy prompt with instructions`), and live disk sync with `~/.local/share/james-herdr/todos.json` + `jh todo`.
-- **`james-runbook`**: Project-aware and General command runbook with multi-folder script detection (`package.json`, `composer.json`, `Makefile`, `Cargo.toml`) across all folders in a Project, ignore/restore controls for detected scripts, per-folder `cwd` execution, Shell / Agent / Split (multi-terminal in one tab) commands, and inline editing.
-- **`james-routines`**: Scheduled commands and agent prompts supporting 24/7 OS-level execution (`crontab` / `systemd --user` on local or remote machines) or in-app Herdr timers, with remote log viewer and CLI control (`jh routine`).
-- **`james-github`**: Zero-config GitHub hub (`gh api graphql`) for Pull Requests, Issues, and CI & GitHub Pages failures across all accessible repos/orgs, with filters, alert muting, `Copy` prompt buttons, and 1-click Default Agent launch.
-- **`james-notes`**: Persistent Markdown scratchpad with per-Space and General scopes, auto-save, and live CLI sync (`jh note`). Each scope holds one or more titled pages (page list on the left; create/rename/delete from the title bar), with legacy single-note data migrated to a "Main" page.
-- **`source-control`**: VS Code-inspired multi-repository Source Control panel with a Project repo switcher bar (powered by parallel Go `git-scan`), header Pull/Push sync counters, AI commit message generation (Global + per-Space prompt & diff ignore patterns, including Ollama support, background generation & per-repo drafts), Commit/Push/Amend actions (`Ctrl+Enter` + 72-char counter), `Merge Conflicts` & `Stashes` sections, flat/tree file views with Material icons (`better-icons`) opening in `better-files`, a multi-lane interactive commit `Graph` (All/Branch toggle + commit actions), and a dedicated centre diff tab (inline & side-by-side, `Full file`, Stage/Unstage, prev/next file nav, and syntax highlighting).
-- **`better-alerts` (customized) & `james-toast`**: `better-alerts` dispatches native OS notifications (with Hyprland window focus on click, or 1-click **Copy error** on error alerts) when you are outside Herdr, while `james-toast` handles in-app toasts without duplicating agent-finished alerts and adds a **Copy** button on error toasts.
-- **`james-settings`**: Unified settings dialog for **Default Agent** (including **Auto-Prompt** toggle for `HERDR_AGENT.md` and optional **Long-Term Memory (`ai-memory`)** toggle), **Projects** (multi-folder groups, per-machine projects, attached spaces, shared instructions, `Copy Initial Prompt`), **AI Commit**, **Sidebar** (`better-sidebar`), **Files** (`better-files`), **Alerts** (`better-alerts`), and **Omarchy**.
-- **`james-tabs`, `james-pane` & `james-new-menu`**: Custom tab bar with smart auto-titling and `copy_prompt` shortcut, split-pane **Detach to own tab** button, startup Omarchy theme sync, and a `+` menu showing only genuinely installed CLIs with per-agent **Model picker** (`--model` / `-m`), `Prompt: ON/OFF` toggle (including custom Project instructions), `Copy` initial prompt button, optional `Mem: ON/OFF` toggle (`ai-memory run`), Project folder picker, and **Central Agent** launch.
-- **`cli/` (`jh` / `james-herdr`)**: Single native Go binary (`cli/main.go`) installed into `~/.local/bin/` via `./cli/install.sh` (zero Python dependencies), with global **`--agent`** compact JSON mode (`{"ok":true,"data":...}`), 1-call `context` snapshot, parallel Git scanning (`project status` / `git-scan`), and full control over Projects, Spaces, Agents (`list`/`launch`/`send`/`focus`), Notes, Routines, To-dos (`jh todo`), Config, and optional `ai-memory` (`jh memory`), documented in `~/.local/share/james-herdr/HERDR_AGENT.md`.
-- **`james-chrome`, `james-status`, `activity-bar`**: Top sidebar brand/chrome, shared icons & English UI dictionary, status bar (with one-click `copy prompt`), and right activity rail.
-- **`themes/`**: Bundled native Omarchy themes styled with unified sidebar/topbar chrome (`colors.chrome = background`) and darker panel contrast (`colors.canvas = dark_background`).
+JamesHerdr ships 20 mods in `mods/` and 23 bundled Omarchy themes in `themes/`.
+
+### Workspace & Navigation
+- **`better-sidebar` (customized)**: Based on `munza/herdr-mods/better-sidebar`, with the Cockpit dock (`Dashboard`, `To-do`, `Runbook`, `Notes`, `Routines`, `GitHub`, Central Agent), native command palette entries (`Ctrl+Shift+P`), per-machine collapsible Projects above standalone Spaces, startup auto-collapse (only the active Project and Space start expanded), `+` launch menus, inline reply on blocked agent badges via `hc send`, background routines ticker, `~/` home space creation, and live bidirectional CLI bridge syncing (`state.json`, `projects.json`, `notes.json`, `routines.json`, `config.json`, `cmd-queue.jsonl`). Local collapsed state lives in `project-prefs.json`, keeping `projects.json` limited to project definitions.
+- **Keyboard & undo (`keys.json`, `better-sidebar`, `james-toast`)**: `F6` cycles regions, `Ctrl+Tab` / `Ctrl+Shift+Tab` switches MRU spaces, `Ctrl+Shift+T` reopens a closed space, and `Ctrl+Z` triggers 5-second undo toasts.
+- **`james-dashboard` & `james-github`**: Both open as kept floating overlay windows (`1080×760` default). Dashboard prioritizes the cockpit above the fold, adds a `Tokens & RTK` snapshot card, and shows live agent counts, `Needs You`, `Apps`, General to-dos, Global runbook shortcuts, and General notes. GitHub queries `gh api graphql` for Pull Requests, Issues, and CI/Pages failures across accessible repos, with filters, alert muting, `Copy` prompt buttons, 1-click Default Agent launch, and a `Review Guide` sent to `james-artifacts`.
+- **`james-tasks` & `james-artifacts`**: `james-tasks` renders the Lead/Workers cockpit from the coordinator snapshot, with one-click worker actions (`Focus`, `Diff`, `Resume`, `Handoff`, `Merge` with checklist confirmation). `james-artifacts` displays agent artifacts, including the GitHub `Review Guide`.
+
+### Daily Panels
+All five panels share consistent headers, instant search filters, and clear empty states.
+- **`james-todos`**: `Space`, `General`, and `All` tabs, inline `@due` and `!high`/`!low` parsing, expandable task notes, double-click editing, collapsible `Done` section, `Send to agent` card, and live sync with `~/.local/share/james-herdr/todos.json` and `jh todo`.
+- **`james-runbook`**: Project-aware and General command runbook with multi-folder script detection (`package.json`, `composer.json`, `Makefile`, `Cargo.toml`), ignore/restore controls, per-folder `cwd`, Shell / Agent / Split execution, inline editing, `DANGER` badges, and run history.
+- **`james-routines`**: Scheduled commands and agent prompts via OS timers (`crontab` / `systemd --user`, local or remote) or in-app Herdr timers, failure-first sorting, semantic status colors, remote log viewer, and CLI control (`jh routine`). Use `jh routine migrate` (dry-run by default; pass `--apply` to write) to rewrite legacy JamesHerdr crontab/systemd entries to `launch-spec --exec`.
+- **`james-notes`**: Persistent Markdown scratchpad with per-Space and General scopes, titled pages, sidebar search filter, auto-save, and live CLI sync (`jh note`).
+
+### Code, Diff & Review
+- **`source-control`**: Multi-repository Source Control with a Project repo switcher (parallel Go `git-scan`), header Pull/Push counters, AI commit generation (Global + per-Space prompt & diff ignore patterns, Ollama support, background drafts), Commit/Push/Amend (`Ctrl+Enter` + 72-char counter), `Merge Conflicts` & `Stashes`, flat/tree file views (`better-icons`), interactive commit `Graph`, and a centre diff tab.
+- **Diff review & header (`source-control/diff-tab.js`)**: Review chips let you comment on diff lines, accumulate comments across files, and send them to an agent. The diff header adds a checkpoint source picker, find, ignore whitespace, viewed tracking, hunk staging, and keyboard navigation.
+- **`better-files` (customized) & `james-pane`**: Multi-folder Project switcher, whole-file `Copy`, automatic selection on clean files, `Select` toggle on modified files with git gutter marks, inline `Edit` / `Save` (`Ctrl+S`) / `Revert`, `file:line` link handler (`layouts/JamesHerdr.json`), worker ports badge, and pane scroll-to-bottom.
+
+### Coordinator, Alerts & Settings
+- **`james-status` (coordinator)**: Single snapshot loop publishing shared state (`james.harness.status`, `james.snapshot.workerMeta`, etc.) to panels, reloading `mod-settings.json` on mtime change, auto-capturing a checkpoint when an agent finishes a turn, and polling remote space snapshots via `--on`.
+- **`better-alerts` (customized) & `james-toast`**: Native OS notifications (with Hyprland window focus on click or **Copy error**) when outside Herdr; in-app toasts with **Copy** and undo actions inside Herdr.
+- **`james-settings`, `james-new-menu`, `james-tabs`, `james-chrome`, `activity-bar`**: Unified settings for Default Agent (Auto-Prompt and optional `ai-memory`), Projects, AI Commit, Sidebar, Files, Alerts, and Omarchy. The `+` menu shows only genuinely installed CLIs via `jh harness installed` and builds launch flags via `jh harness launch-spec`, with per-agent model picker, prompt toggle, optional `Mem: ON/OFF`, Project folder picker, and Central Agent launch. When a worker is launched, its PID is recorded automatically so the reconciler can release ports for dead PIDs. `activity-bar` displays discrete badges and keybinding tooltips.
+- **`cli/` (`jh` / `james-herdr`)**: Native Go binary (32 `.go` files in `cli/`) installed into `~/.local/bin/` via `./cli/install.sh`, with `--agent` JSON mode and rules in `~/.local/share/james-herdr/HERDR_AGENT.md`.
+- **`themes/`**: 23 bundled Omarchy themes (`colors.chrome = background`, `colors.canvas = dark_background`).
 
 ## External Mod Prerequisites
 
@@ -131,19 +142,38 @@ Update my JamesHerdr installation:
 
 ## CLI & Agent Mode (`jh`)
 
-`jh` (symlink to `james-herdr`) is a single native Go binary built via `./cli/install.sh`.
+`jh` (symlink to `james-herdr`) is a single native Go binary built via `./cli/install.sh` (32 `.go` files in `cli/`).
 
-- **Agent Mode (`--agent` or `JAMES_AGENT=1`)**: pass `--agent` to any command for compact, machine-readable JSON output (`{"ok":true,"data":...}` / `{"ok":false,"error":{"code":...,"message":...}}`) with zero interactive prompts or ANSI formatting.
-- **1-call workspace snapshot**: `jh --agent context` returns the active space, current project (folders & instructions), parallel git status, pending to-dos, notes, running agents, and `ai-memory` status in a single call.
-- **Full workspace control**:
-  - `jh project <list|status|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context>`
-  - `jh space <list|current|new|select>`
-  - `jh agent <list|launch|send|focus>` (`launch` supports `--space`, `--cli`, `--model`, `--prompt`, `--memory`, `--central`)
-  - `jh note <list|get|set|append>`
-  - `jh routine <list|run|toggle>`
-  - `jh todo <list|add|done|reopen|note|rm>`
-  - `jh config <get|set>` (`autoPrompt`, `useAiMemory`)
-  - `jh memory <status|...>`
+- **Agent Mode (`--agent` or `JAMES_AGENT=1`)**: returns compact JSON (`{"ok":true,"data":...}` or `{"ok":false,"error":{"code":...,"message":...}}`) with no interactive prompts or ANSI codes.
+- **Snapshots & coordination**:
+  - `jh --agent context` — active space, project (folders & instructions), parallel git status, pending to-dos, notes, running agents, and `ai-memory` status in one call.
+  - `jh --agent snapshot` — structured workspace snapshot consumed by the `james-status` coordinator loop and `james-tasks`.
+  - `jh --agent lead <init|status|tasks|record-error|checkpoint|check>` — lead/worker task coordination and error tracking.
+  - `jh --agent reconcile [--dry-run] [--project <id>]` — runs on startup and from Dashboard. Marks interrupted workers, releases dead-PID ports, flags blocked tasks, and quarantines orphaned state without deleting data.
+- **Checkpoints (per turn)**:
+  - `jh checkpoint capture --repo <path> --id <id>` — captures worktree state using an isolated temp index under `refs/james-checkpoints/`.
+  - `jh checkpoint list --repo <path>` / `diff --repo <path> --from <id> [--to <id|worktree>]` / `prune --repo <path> [--keep <n>] [--prefix <p>]` (dry-run by default).
+  - `james-status` auto-captures a checkpoint when an agent finishes a turn; `source-control/diff-tab.js` can diff from any checkpoint.
+- **Harness launch-spec & detection**:
+  - `jh harness installed` — cross-checks genuinely installed CLIs on a mise-free `PATH` (replaces duplicated shell checks).
+  - `jh harness launch-spec --harness <id> [--exec|--wrap-only ...]` — single source of truth for interactive flags, headless OS routine commands (`--exec`), and resume wrappers (`--wrap-only`).
+- **Workspace & agent control**:
+  - `jh project <list|create|rename|rm|instructions|add-folder|rm-folder|attach-space|detach-space|context|status|sync-agents>`
+  - `jh space <list|current|new|select|close|prune>`
+  - `jh agent <list|launch|delegate|workers|merge-worker|discard-worker|resume|handoff|send|focus>` (`launch` supports `--central`, `--space`, `--cli`, `--model`, `--prompt`, `--memory`; launched worker PIDs are recorded automatically)
+  - `jh note <list|get|set|append|add|rename|rm|activate>` / `jh runbook <list|add|rm>` / `jh todo <list|add|done|reopen|note|rm>`
+  - `jh routine <list|add|run|toggle|rm|logs|migrate>` (`migrate` defaults to dry-run; pass `--apply` to rewrite legacy JamesHerdr crontab/systemd entries to `launch-spec --exec`)
+  - `jh config <get [key] | set <key> <value>>` / `jh memory <status|run|search|...>` / `jh tool <list|add|run|rm>`
+  - `jh git <status|diff|log|commit>` / `jh git-scan` / `jh run` / `jh map` / `jh search` / `jh to-md` / `jh tokens [status|gain]` / `jh guide`
+- **MCP server & security boundaries**:
+  - `jh mcp` starts Herdr's stdio JSON-RPC 2.0 MCP server (distinct from `jh harness mcp`, which edits external harness MCP configs).
+  - **MCP permission ceiling**: `herdr_merge_worker` / `herdr_merge` require caller level `full`; `herdr_delegate` requires `delegate`. Denied calls are logged to `~/.local/share/james-herdr/mcp-audit.jsonl`.
+  - **Inherited session env stripping**: delegated workers drop host agent session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CODEX_*`, `OPENCODE_*`, `AGY_*`, `ANTIGRAVITY_*`, `CURSOR_*`) in addition to secret keys.
+  - **Git hooks disabled by default on worker merges**: `merge-worker` runs git with `-c core.hooksPath=/dev/null` unless the project explicitly opts in with `"allowAgentGitHooks": true` in `projects.json`.
+- **Verification**:
+  - Go tests: `cd cli && go test ./...`
+  - Pure JS tests: `node --test tests/pure.test.mjs`
+  - Mod check: `herdr-app check ~/.config/herdr-app/mods/<mod-name>`
 
 ### Remote Parity (`--on <machine>`)
 
