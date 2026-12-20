@@ -3948,6 +3948,8 @@ func main() {
 		os.Exit(runTokens(rest))
 	case "harness":
 		os.Exit(runHarness(rest))
+	case "snapshot":
+		os.Exit(runSnapshot(rest))
 	case "git-scan":
 		os.Exit(runGitScan(rest))
 	case "setup-rules":

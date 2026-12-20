@@ -1,0 +1,197 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"james-herdr/internal/harness"
+)
+
+type snapshotReq struct {
+	Since   string
+	Harness string
+	ConvID  string
+	Folder  string
+	Folders []string
+	Limit   int
+}
+
+type snapshotSubagents struct {
+	ConversationID string                `json:"conversationId"`
+	Title          string                `json:"title"`
+	Status         string                `json:"status"`
+	Model          string                `json:"model"`
+	Harness        string                `json:"harness"`
+	Items          []harness.SubagentRun `json:"items"`
+}
+
+type snapshotArtifacts struct {
+	ConversationID string             `json:"conversationId"`
+	Harness        string             `json:"harness"`
+	Artifacts      []harness.Artifact `json:"artifacts"`
+}
+
+type snapshotData struct {
+	Harness       *harness.SessionStatus `json:"harness"`
+	Subagents     snapshotSubagents      `json:"subagents"`
+	Artifacts     snapshotArtifacts      `json:"artifacts"`
+	Conversations []harness.Conversation `json:"conversations"`
+	Workers       []WorkerRecord         `json:"workers"`
+}
+
+type snapshotResponse struct {
+	Rev       string `json:"rev"`
+	Unchanged bool   `json:"unchanged,omitempty"`
+	*snapshotData
+}
+
+func computeSnapshotRev(d *snapshotData) string {
+	b, _ := json.Marshal(d)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func buildSnapshotResponse(d *snapshotData, since string) snapshotResponse {
+	if d.Subagents.Items == nil {
+		d.Subagents.Items = []harness.SubagentRun{}
+	}
+	if d.Artifacts.Artifacts == nil {
+		d.Artifacts.Artifacts = []harness.Artifact{}
+	}
+	if d.Conversations == nil {
+		d.Conversations = []harness.Conversation{}
+	}
+	if d.Workers == nil {
+		d.Workers = []WorkerRecord{}
+	}
+	rev := computeSnapshotRev(d)
+	if since != "" && since == rev {
+		return snapshotResponse{Rev: rev, Unchanged: true}
+	}
+	return snapshotResponse{Rev: rev, snapshotData: d}
+}
+
+func collectSnapshot(reg *harness.Registry, req snapshotReq, workers []WorkerRecord) (*snapshotData, error) {
+	ad, err := reg.Get(req.Harness)
+	if err != nil {
+		return nil, err
+	}
+	st, serr := ad.GetStatus(harness.StatusFilter{
+		ConversationID: req.ConvID,
+		Folder:         req.Folder,
+		Folders:        req.Folders,
+	})
+	if serr != nil {
+		st = nil
+	}
+	convID := req.ConvID
+	if convID == "" && st != nil {
+		convID = st.ConversationID
+	}
+	sub := snapshotSubagents{
+		ConversationID: convID,
+		Harness:        ad.ID(),
+		Status:         "none",
+		Items:          []harness.SubagentRun{},
+	}
+	art := snapshotArtifacts{
+		ConversationID: convID,
+		Harness:        ad.ID(),
+		Artifacts:      []harness.Artifact{},
+	}
+	if st != nil {
+		sub.Title = st.Title
+		sub.Status = st.Status
+		sub.Model = st.Model
+	}
+	if convID != "" {
+		if items, err := ad.ListSubagents(convID); err == nil && items != nil {
+			sub.Items = items
+		}
+		if arts, err := ad.ListArtifacts(convID); err == nil && arts != nil {
+			art.Artifacts = arts
+		}
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	convs, _ := reg.ListAllConversations(harness.ConvFilter{
+		Limit: limit,
+	})
+	if convs == nil {
+		convs = []harness.Conversation{}
+	}
+	if workers == nil {
+		workers = []WorkerRecord{}
+	}
+	return &snapshotData{
+		Harness:       st,
+		Subagents:     sub,
+		Artifacts:     art,
+		Conversations: convs,
+		Workers:       workers,
+	}, nil
+}
+
+func runSnapshot(args []string) int {
+	var req snapshotReq
+	var projArg string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--since":
+			if i+1 < len(args) {
+				i++
+				req.Since = args[i]
+			}
+		case "--harness", "-H":
+			if i+1 < len(args) {
+				i++
+				req.Harness = args[i]
+			}
+		case "--conv", "--conversation":
+			if i+1 < len(args) {
+				i++
+				req.ConvID = args[i]
+			}
+		case "--folder", "--cwd":
+			if i+1 < len(args) {
+				i++
+				req.Folder = args[i]
+			}
+		case "--project":
+			if i+1 < len(args) {
+				i++
+				projArg = args[i]
+			}
+		case "--limit", "-n":
+			if i+1 < len(args) {
+				i++
+				if n, err := strconv.Atoi(args[i]); err == nil && n > 0 {
+					req.Limit = n
+				}
+			}
+		}
+	}
+	req.Folders = projectFoldersByNeedle(projArg)
+	reg := newHarnessRegistry()
+	workers := loadWorkers().Workers
+	data, err := collectSnapshot(reg, req, workers)
+	if err != nil {
+		return harnessErr(err)
+	}
+	resp := buildSnapshotResponse(data, req.Since)
+	if agentMode {
+		return outOK(resp, "")
+	}
+	if resp.Unchanged {
+		fmt.Printf("rev=%s unchanged\n", resp.Rev)
+		return 0
+	}
+	fmt.Printf("rev=%s subagents=%d artifacts=%d conversations=%d workers=%d\n",
+		resp.Rev, len(resp.Subagents.Items), len(resp.Artifacts.Artifacts), len(resp.Conversations), len(resp.Workers))
+	return 0
+}
