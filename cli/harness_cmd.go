@@ -85,6 +85,9 @@ func runHarness(args []string) int {
 	case "launch-cmd":
 		return runHarnessLaunchCmd(reg, rest)
 
+	case "launch-spec":
+		return runHarnessLaunchSpec(reg, rest)
+
 	case "conversations", "conv", "convs":
 		return runHarnessConversations(reg, rest)
 
