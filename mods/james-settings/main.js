@@ -29,7 +29,7 @@ import {
   home,
   notify as appNotify,
 } from "herdr";
-import { tr, supportedLangs, currentLang } from "./i18n.js";
+import { tr } from "./i18n.js";
 import { writeJsonAtomic } from "./state-io.js";
 
 function notify(opts) {
@@ -228,29 +228,6 @@ export default class JamesSettings extends View {
       }
     });
 
-    this.langMenuOpen = false;
-    this.langScroll = ScrollHandle.new();
-    this.langPopupFocus = cx.focus_handle();
-    this.langSearch = "";
-    this.langHighlightIdx = 0;
-    this.langSearchInput = InputState.new({
-      placeholder: tr("set.lang_search"),
-    });
-    this.langSearchInput.on("change", (_ev, cx) => {
-      this.langSearch = this.langSearchInput.value();
-      this.langHighlightIdx = 0;
-      cx.notify();
-    });
-    this.langSearchInput.on("submit", (_ev, cx) => {
-      const list = this.filteredLangOptions();
-      const pick = list[this.langHighlightIdx] ?? list[0];
-      if (pick) {
-        setShared("james.langMode", pick.value);
-        this.langMenuOpen = false;
-        this.handle.focus();
-        cx.notify();
-      }
-    });
     this.omarchyInfo = {
       checked: false,
       supported: Boolean(shared("james-settings.omarchySupported")),
@@ -1518,36 +1495,19 @@ export default class JamesSettings extends View {
       : mapped;
   }
 
-  filteredLangOptions() {
-    const q = this.langSearch.trim().toLowerCase();
-    const mapped = supportedLangs().map((l) => ({
-      value: l.code,
-      label: l.name,
-      meta: l.code === "auto" ? l.englishName : `${l.englishName} · ${l.code}`,
-      searchText: `${l.code} ${l.name} ${l.englishName}`.toLowerCase(),
-    }));
-    return q ? mapped.filter((o) => o.searchText.includes(q)) : mapped;
-  }
-
   handleActiveSelectKey(e, cx) {
-    const isModel = this.modelMenuOpen;
-    const isLang = this.langMenuOpen;
-    if (!isModel && !isLang) return false;
+    if (!this.modelMenuOpen) return false;
 
-    const options = isModel
-      ? this.filteredModelOptions()
-      : this.filteredLangOptions();
-    const curIdx = isModel ? this.modelHighlightIdx : this.langHighlightIdx;
+    const options = this.filteredModelOptions();
+    const curIdx = this.modelHighlightIdx;
     const clampedIdx =
       options.length === 0 ? 0 : Math.max(0, Math.min(curIdx, options.length - 1));
-    const scrollHandle = isModel ? this.modelScroll : this.langScroll;
+    const scrollHandle = this.modelScroll;
     const setIdx = (next) => {
-      if (isModel) this.modelHighlightIdx = next;
-      else this.langHighlightIdx = next;
+      this.modelHighlightIdx = next;
     };
     const closeMenu = () => {
-      if (isModel) this.modelMenuOpen = false;
-      else this.langMenuOpen = false;
+      this.modelMenuOpen = false;
       this.handle.focus();
       cx.notify();
     };
@@ -1582,12 +1542,8 @@ export default class JamesSettings extends View {
       cx.stop_propagation();
       const pick = options[clampedIdx];
       if (pick) {
-        if (isModel) {
-          this.model = pick.value;
-          this.save();
-        } else {
-          setShared("james.langMode", pick.value);
-        }
+        this.model = pick.value;
+        this.save();
         closeMenu();
       }
       return true;
@@ -1790,7 +1746,6 @@ export default class JamesSettings extends View {
       setOpen: (next, cx) => {
         this.modelMenuOpen = next;
         if (next) {
-          this.langMenuOpen = false;
           this.modelSearch = "";
           this.modelSearchInput.set_value("");
           const curIdx = this.filteredModelOptions().findIndex(
@@ -1824,63 +1779,6 @@ export default class JamesSettings extends View {
       scrollHandle: this.modelScroll,
       highlightIdx: this.modelHighlightIdx,
       emptyText: tr("set.ai_model_empty"),
-    });
-  }
-
-  renderLanguageSelect(t) {
-    const mode = shared("james.langMode") ?? "auto";
-    const active = currentLang();
-    const langs = supportedLangs();
-    const activeObj = langs.find((l) => l.code === active);
-    const selectedObj = langs.find((l) => l.code === mode);
-    const triggerLabel =
-      mode === "auto"
-        ? `${selectedObj?.name ?? "Auto (System)"} — ${activeObj?.name ?? active}`
-        : selectedObj
-          ? `${selectedObj.name} (${selectedObj.code})`
-          : mode;
-    const options = this.filteredLangOptions();
-
-    return this.renderSearchableSelect(t, {
-      idPrefix: "settings-lang-select",
-      open: this.langMenuOpen,
-      popupFocus: this.langPopupFocus,
-      setOpen: (next, cx) => {
-        this.langMenuOpen = next;
-        if (next) {
-          this.modelMenuOpen = false;
-          this.langSearch = "";
-          this.langSearchInput.set_value("");
-          const curIdx = this.filteredLangOptions().findIndex(
-            (o) => o.value === mode
-          );
-          this.langHighlightIdx = curIdx >= 0 ? curIdx : 0;
-          this.langSearchInput.focus();
-          cx.timer.after(20, () => {
-            if (this.langMenuOpen) {
-              this.langSearchInput.focus();
-              this.langScroll.scroll_to_item(this.langHighlightIdx);
-            }
-          });
-          cx.timer.after(90, () => {
-            if (this.langMenuOpen) this.langSearchInput.focus();
-          });
-        } else {
-          this.handle.focus();
-        }
-        cx.notify();
-      },
-      triggerLabel,
-      triggerIcon: null,
-      options,
-      selectedValue: mode,
-      onSelect: (val) => {
-        setShared("james.langMode", val);
-      },
-      searchInput: this.langSearchInput,
-      scrollHandle: this.langScroll,
-      highlightIdx: this.langHighlightIdx,
-      emptyText: tr("set.lang_empty"),
     });
   }
 
@@ -4406,56 +4304,6 @@ export default class JamesSettings extends View {
                         )
                     )
                 )
-            );
-          })
-          .when(this.section === "language", (panel) => {
-            const active = currentLang();
-            const activeObj = supportedLangs().find((l) => l.code === active);
-            return panel.child(
-              v_flex()
-                .flex_1()
-                .min_w(0)
-                .h_full()
-                .min_h(0)
-                .justify_start()
-                .p(20)
-                .gap(16)
-                .overflow_y_scroll()
-                .child(
-                  v_flex()
-                    .w_full()
-                    .min_w(0)
-                    .gap(4)
-                    .child(
-                      div()
-                        .w_full()
-                        .text_size(12.5)
-                        .font_weight(600)
-                        .text_color(t.foreground)
-                        .child(tr("set.lang_title"))
-                    )
-                    .child(
-                      div()
-                        .w_full()
-                        .text_size(11.5)
-                        .text_color(t.muted)
-                        .child(tr("set.lang_desc"))
-                    )
-                    .child(
-                      div()
-                        .w_full()
-                        .text_size(11)
-                        .text_color(t.dim)
-                        .child(
-                          tr("set.lang_active", {
-                            lang: activeObj
-                              ? `${activeObj.name} (${active})`
-                              : active,
-                          })
-                        )
-                    )
-                )
-                .child(this.renderLanguageSelect(t))
             );
           })
           .when(this.section === "omarchy", (panel) => {

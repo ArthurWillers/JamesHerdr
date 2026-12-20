@@ -88,40 +88,6 @@ export default class Tabs extends View {
     this.dragName = "";
     this.dragTarget = null;
     this.scroll = ScrollHandle.new();
-    const langPath = `${home()}/.config/omarchy/language`;
-    const syncSystemLang = async () => {
-      try {
-        const raw = await readTextFile(langPath);
-        const code = (raw ?? "").trim();
-        if (code) {
-          if (code !== shared("james.lang")) setShared("james.lang", code);
-          return true;
-        }
-      } catch {
-        // not on Omarchy or file absent
-      }
-      if (!shared("james.lang")) {
-        let sysLocale = "";
-        try {
-          const r = await exec("sh", [
-            "-c",
-            'printf "%s" "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"',
-          ]);
-          sysLocale = (r.stdout ?? "").trim();
-        } catch {
-          // ignore on non-POSIX shells
-        }
-        if (!sysLocale) {
-          try {
-            sysLocale = Intl.DateTimeFormat().resolvedOptions().locale ?? "";
-          } catch {
-            sysLocale = "";
-          }
-        }
-        if (sysLocale) setShared("james.lang", sysLocale);
-      }
-      return false;
-    };
     if (!checking()) {
       cx.timer.every(100, (timerCx) => {
         const req = shared("james.detachRequest");
@@ -129,17 +95,6 @@ export default class Tabs extends View {
           setShared("james.detachRequest", null);
           this.detachPaneToTab(req.terminal, timerCx);
         }
-      });
-      cx.spawn(async () => {
-        const hasOmarchyLang = await syncSystemLang();
-        if (!hasOmarchyLang) return;
-        cx.timer.every(3000, () => {
-          if ((shared("james.langMode") ?? "auto") === "auto") {
-            cx.spawn(async () => {
-              await syncSystemLang();
-            });
-          }
-        });
       });
     }
     cx.spawn(async () => {
