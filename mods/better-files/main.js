@@ -15,7 +15,7 @@
 // files/model.js says what the data means; views/ui.js holds every look but the token
 // colours: syntax.js colours the file view's code, and Better Changes has the same file.
 import { View } from "gpui-kit";
-import { InputState, ScrollHandle, TextareaState } from "gpui-base";
+import { InputState, ScrollHandle, TextareaState, VirtualListScrollHandle } from "gpui-base";
 import { appHome, checking, exec, nextCommand, props, setShared, shared, spaces, window } from "herdr";
 import { loadSettings, duration } from "./settings.js";
 import { followFileIcons } from "./files/file-icons.js";
@@ -85,6 +85,10 @@ class BetterFiles extends View {
     this.openHunks = new Set();
     // The preview's position, so an `#anchor` link can scroll it. A handle must be made here.
     this.previewScroll = ScrollHandle.new();
+    this.linesScroll = VirtualListScrollHandle.new();
+    this.pendingLine = p.line > 0 ? p.line : null;
+    this.highlightLine = p.line > 0 ? p.line : null;
+    this.lastLineAt = p.lineAt ?? 0;
     this.syncViewer(cx);
     cx.timer.every(SYNC_MS, (timerCx) => {
       this.syncViewer(timerCx);
@@ -185,6 +189,8 @@ class BetterFiles extends View {
     if (cleanupWorker?.owner === this) cleanupWorker = null;
     this.watchRequest?.cancel?.();
     this.watchRequest = null;
+    this.linesScroll?.release?.();
+    this.linesScroll = null;
     if (this.imageReading || this.markdownLocalPending?.size) this.markCleanupPending(true);
     cacheOwners.delete(this.viewerId);
     if (cleanupProtectedOwners.delete(this.viewerId)) this.markCleanupPending(false);

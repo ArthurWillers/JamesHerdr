@@ -176,6 +176,7 @@ const EN = {
   "act.source_control": "Source Control",
   "pane.needs_you": "Needs you",
   "pane.detach_tab": "Detach to own tab",
+  "pane.scroll_bottom": "Bottom",
   "menu.default_suffix": "{name} (Default)",
   "menu.terminal": "Terminal",
   "menu.start_agent": "Start an agent",

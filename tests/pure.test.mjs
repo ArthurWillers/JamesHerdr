@@ -14,6 +14,7 @@ import {
   takeUndoEntry,
   nextRegion,
 } from "../mods/better-sidebar/keyboard-undo.js";
+import { parseLocalhostUrl, normalizePosixPath, resolveFileLink } from "../mods/better-files/files/link.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -140,4 +141,28 @@ test("keyboard-undo tracks MRU spaces, closed spaces, 5s undo expiry, and region
   assert.equal(nextRegion({ focusInTerminal: true, lastRegion: "sidebar" }), "panel");
   assert.equal(nextRegion({ focusInTerminal: false, lastRegion: "panel" }), "sidebar");
   assert.equal(nextRegion({ focusInTerminal: false, lastRegion: "sidebar" }), "terminal");
+});
+
+test("better-files link helpers parse localhost URLs and resolve file:line links", () => {
+  assert.deepEqual(parseLocalhostUrl("http://localhost:3000/app"), { port: 3000, url: "http://localhost:3000/app" });
+  assert.deepEqual(parseLocalhostUrl("https://127.0.0.1:8080"), { port: 8080, url: "https://127.0.0.1:8080" });
+  assert.deepEqual(parseLocalhostUrl("http://[::1]:5173/?a=1"), { port: 5173, url: "http://[::1]:5173/?a=1" });
+  assert.equal(parseLocalhostUrl("https://example.com:3000"), null);
+  assert.equal(parseLocalhostUrl("http://localhost:99999"), null);
+
+  assert.equal(normalizePosixPath("/a/b/../c/./d"), "/a/c/d");
+
+  assert.deepEqual(
+    resolveFileLink({ kind: "file", raw: "cli/main.go:42:7", path: "cli/main.go", line: 42, column: 7 }, { cwd: "/repo", machine: null }),
+    { path: "/repo/cli/main.go", root: "/repo", line: 42, column: 7, on: null }
+  );
+  assert.deepEqual(
+    resolveFileLink({ kind: "file", raw: "mods/a.js:12", path: null }, { cwd: "/repo/", machine: "devbox" }),
+    { path: "/repo/mods/a.js", root: "/repo", line: 12, column: null, on: "devbox" }
+  );
+  assert.deepEqual(
+    resolveFileLink({ kind: "file", raw: "~/notes.md:3", path: "~/notes.md", line: 3 }, { cwd: "/repo", machine: null }, "/home/u"),
+    { path: "/home/u/notes.md", root: "/home/u", line: 3, column: null, on: null }
+  );
+  assert.equal(resolveFileLink({ kind: "file", raw: "rel.go", path: "rel.go" }, { cwd: null }), null);
 });

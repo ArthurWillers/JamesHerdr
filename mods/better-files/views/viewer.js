@@ -89,7 +89,8 @@ export const viewerMethods = {
   syncViewer(cx) {
     this.retryCleanup(cx);
     this.claimTab();
-    const file = this.viewerEntry()?.file ?? this.viewerFile;
+    const entry = this.viewerEntry();
+    const file = entry?.file ?? this.viewerFile;
     if (!file) return;
     if (file.path !== this.file?.path || file.root !== this.file?.root || file.on !== this.file?.on) {
       this.file = { ...file };
@@ -111,8 +112,18 @@ export const viewerMethods = {
       this.copiedFile = false;
       this.hunks = [];
       this.openHunks = new Set();
+      this.pendingLine = entry?.line > 0 ? entry.line : null;
+      this.highlightLine = entry?.line > 0 ? entry.line : null;
+      this.lastLineAt = entry?.lineAt ?? 0;
       this.readFile(cx);
       this.readHunks(cx);
+      cx.notify();
+    } else if (entry?.line > 0 && entry.lineAt && entry.lineAt !== this.lastLineAt) {
+      this.lastLineAt = entry.lineAt;
+      this.pendingLine = entry.line;
+      this.highlightLine = entry.line;
+      this.selectMode = false;
+      this.editMode = false;
       cx.notify();
     }
     this.publishHead();
@@ -360,7 +371,17 @@ export const viewerMethods = {
     )
       // A handler per list, not per row: Herdr's virtual lists allow no handlers in a row.
       .on_item_click((key, cx) => this.toggleChange(rows.find((row) => row.key === key), cx))
+      .when(Boolean(this.linesScroll), (el) => el.track_scroll(this.linesScroll))
       .size_full();
+    if (this.pendingLine && rows.length && this.linesScroll) {
+      const targetIdx = rows.findIndex(
+        (r) => r.type !== "removed" && r.type !== "old" && r.number === this.pendingLine,
+      );
+      if (targetIdx !== -1) {
+        this.linesScroll.scroll_to_item(targetIdx, "center");
+        this.pendingLine = null;
+      }
+    }
     const widest = lines.reduce((most, line) => Math.max(most, line.length), 0);
     return div()
       .id("viewer-lines")
@@ -492,6 +513,7 @@ export const viewerMethods = {
       : row.hunk
         ? { added: t.ansi2, changed: open ? t.ansi2 : t.ansi3 }[row.hunk.kind]
         : null;
+    const highlighted = !old && this.highlightLine === row.number;
     const SYNTAX = syntaxColors(t);
     const runs = old ? [{ text: row.text, kind: "old" }] : this.rowRuns(row, lineRuns);
     return h_flex()
@@ -500,6 +522,7 @@ export const viewerMethods = {
       .w_full()
       .items_center()
       .when(Boolean(color), (el) => el.bg(`${color?.slice(0, 7)}26`))
+      .when(!color && highlighted, (el) => el.bg(t.accent + "22"))
       .when(Boolean(row.hunk?.old.length), (el) => el.cursor_pointer())
       .child(
         div()
@@ -507,7 +530,8 @@ export const viewerMethods = {
           .w(3)
           .h_full()
           .flex_none()
-          .when(Boolean(color), (el) => el.bg(color)),
+          .when(Boolean(color), (el) => el.bg(color))
+          .when(!color && highlighted, (el) => el.bg(t.accent)),
       )
       .child(
         div()

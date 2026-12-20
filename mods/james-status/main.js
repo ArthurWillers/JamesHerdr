@@ -463,6 +463,21 @@ export default class WorkspaceStatus extends View {
     const stateMeta = hasHarness ? turnStateMeta(st, t) : null;
     const work = hasHarness ? buildWorkSummary(st) : null;
     const hasTokens = hasHarness && ((st.inputTokens ?? 0) > 0 || (st.outputTokens ?? 0) > 0);
+    const workerPorts = Object.entries(shared("james.snapshot.workerMeta")?.ports ?? {}).filter(
+      ([, p]) => p && Number(p.start) > 0 && Number(p.end) >= Number(p.start),
+    );
+    const portsLabel =
+      workerPorts.length === 1
+        ? `ports ${workerPorts[0][1].start}-${workerPorts[0][1].end}`
+        : `${workerPorts.length} ports`;
+    const portsTooltip =
+      workerPorts.length > 0
+        ? [
+            "Active worker port blocks",
+            ...workerPorts.map(([wk, p]) => `${wk}: ${p.start}-${p.end}`),
+            "Click to open Subagents & Tasks",
+          ].join("\n")
+        : "";
     const contextUsed = hasHarness ? Number(st.contextUsedTokens) || 0 : 0;
     const contextWindow = hasHarness ? Number(st.contextWindowTokens) || 0 : 0;
     const contextPct =
@@ -629,6 +644,26 @@ export default class WorkspaceStatus extends View {
                 .child(`${formatTokens(st.inputTokens)}↑ ${formatTokens(st.outputTokens)}↓`)
             )
           )
+      )
+      .when(workerPorts.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .id("status-worker-ports")
+            .gap(5)
+            .px(6)
+            .py(1.5)
+            .rounded(4)
+            .items_center()
+            .cursor_pointer()
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .hover((s) => s.bg(t.hover))
+            .tooltip(portsTooltip)
+            .on_click(() => this.openTasksPanel())
+            .child(div().size(5).rounded(3).bg(t.accent))
+            .child(div().text_size(10.8).text_color(t.muted).child(portsLabel))
+        )
       )
       .child(div().flex_1().min_w(8))
       .child(

@@ -105,6 +105,7 @@ export default class Pane extends View {
     const pic = icon(p.program, 14, background || p.focused ? t.foreground : t.dim);
     const st = p.status;
     const pane = p.pane;
+    const scrolledUp = Boolean(p.terminal && p.scroll && p.scroll.from_bottom > 0);
     const siblings = panes().filter((x) => x.tab === p.tab);
     const canDetach = siblings.length > 1 && Boolean(p.terminal);
     const bottom = paneFrame(layout())?.header?.position === "bottom";
@@ -129,6 +130,32 @@ export default class Pane extends View {
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child(tr("pane.needs_you"))))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .when(scrolledUp, (el) =>
+        el.child(
+          div()
+            .id(`ph-bottom-${pane}`)
+            .flex_none()
+            .px(6)
+            .h(18)
+            .flex()
+            .items_center()
+            .rounded(4)
+            .cursor_pointer()
+            .border_1()
+            .border_color(st === "working" ? t.accent : t.border)
+            .when(st === "working", (d) => d.bg(t.accent + "22"))
+            .text_size(10.5)
+            .text_color(st === "working" ? t.accent : t.muted)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("Scroll to bottom")
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              run("terminal.scroll", { to: "bottom", terminal: p.terminal });
+            })
+            .child(`↓ ${tr("pane.scroll_bottom")}`),
+        ),
+      )
       .when(this.hovered, el => el
         .when(canDetach, (d) =>
           d.child(this.button(t, `ph-detach-${pane}`, "mods/james-pane/detach.svg", tr("pane.detach_tab"), () => this.detachToTab(p.terminal)))
