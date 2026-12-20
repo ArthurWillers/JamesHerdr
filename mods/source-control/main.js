@@ -3,6 +3,7 @@ import { tr } from "./i18n.js";
 import { openInBetterFiles } from "./open-files.js";
 import { followFileIcons, fileIcon, isLight } from "./file-icons.js";
 import { openDiffTab, diffTabMethods } from "./diff-tab.js";
+import { sortReposByUrgency } from "./repo-urgency.js";
 import {
   GRAPH_ROW,
   GRAPH_PAD,
@@ -46,39 +47,6 @@ const manualRepoBySpace = {};
 const REPO_BAR_MIN_H = 32; // 1 row of 20px chips + py(5)
 const REPO_BAR_DEFAULT_MAX_H = 104; // ~4 rows before vertical scroll kicks in
 const REPO_BAR_MAX_CAP_H = 360; // hard ceiling in px; runtime max also capped at 50% of panel height
-
-function repoUrgencyTier(repo) {
-  if ((repo.dirty ?? 0) > 0) return 0;
-  if ((repo.ahead ?? 0) > 0) return 1;
-  if ((repo.behind ?? 0) > 0) return 2;
-  return 3;
-}
-
-function repoChangeCount(repo) {
-  return (repo.dirty ?? 0) + (repo.ahead ?? 0) + (repo.behind ?? 0);
-}
-
-function sortReposByUrgency(repos, normRoot) {
-  return [...repos].sort((a, b) => {
-    const aActive = normRoot !== "" && normRoot === a.root.replace(/\/+$/, "");
-    const bActive = normRoot !== "" && normRoot === b.root.replace(/\/+$/, "");
-    if (aActive !== bActive) return aActive ? -1 : 1;
-
-    const tierDiff = repoUrgencyTier(a) - repoUrgencyTier(b);
-    if (tierDiff !== 0) return tierDiff;
-
-    const countDiff = repoChangeCount(b) - repoChangeCount(a);
-    if (countDiff !== 0) return countDiff;
-
-    const labelDiff = String(a.label ?? "").localeCompare(
-      String(b.label ?? ""),
-      undefined,
-      { sensitivity: "base" }
-    );
-    if (labelDiff !== 0) return labelDiff;
-    return String(a.root ?? "").localeCompare(String(b.root ?? ""));
-  });
-}
 let lastFocusFolderAt = 0;
 const isWindowAwake = () => {
   const w = window();
