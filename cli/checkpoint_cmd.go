@@ -21,7 +21,8 @@ const checkpointUsage = `Usage:
   jh checkpoint capture --repo <path> --id <id>
   jh checkpoint list --repo <path>
   jh checkpoint diff --repo <path> --from <id> [--to <id|worktree>]
-  jh checkpoint prune --repo <path> [--keep <n>] [--prefix <p>]`
+  jh checkpoint prune --repo <path> [--keep <n>] [--prefix <p>]
+  jh checkpoint remember <id> [--repo <path>] [--note TEXT]`
 
 func runCheckpoint(args []string) int {
 	if len(args) == 0 || hasHelpFlag(args) {
@@ -38,6 +39,8 @@ func runCheckpoint(args []string) int {
 		return runCheckpointDiff(rest)
 	case "prune":
 		return runCheckpointPrune(rest)
+	case "remember":
+		return runCheckpointRemember(rest)
 	default:
 		return outErr("usage", fmt.Sprintf("Unknown checkpoint subcommand: %s\n%s", sub, checkpointUsage))
 	}
@@ -586,4 +589,71 @@ func pruneCheckpoints(repo string, keep int, prefix string, dryRun bool) (checkp
 		}
 	}
 	return res, nil
+}
+
+func runCheckpointRemember(args []string) int {
+	var repo, id, note string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--repo":
+			if i+1 >= len(args) {
+				return outErr("usage", "--repo requires a path")
+			}
+			i++
+			repo = args[i]
+		case "--id":
+			if i+1 >= len(args) {
+				return outErr("usage", "--id requires a value")
+			}
+			i++
+			id = args[i]
+		case "--note":
+			if i+1 >= len(args) {
+				return outErr("usage", "--note requires text")
+			}
+			i++
+			note = args[i]
+		default:
+			if isFlagToken(args[i]) {
+				return unknownFlagErr("checkpoint remember", args[i])
+			}
+			if id == "" {
+				id = args[i]
+			} else {
+				return outErr("usage", fmt.Sprintf("Unexpected argument: %s", args[i]))
+			}
+		}
+	}
+	if repo == "" {
+		repo = "."
+	}
+	if strings.TrimSpace(id) == "" {
+		return outErr("usage", "checkpoint remember requires <id>")
+	}
+	root, err := resolveGitRepoRoot(repo)
+	if err != nil {
+		return outErr("checkpoint_failed", err.Error())
+	}
+	ref := checkpointRefPrefix + id
+	if _, stderr, err := runGitEnv(root, nil, "rev-parse", "--verify", ref); err != nil {
+		return outErr("not_found", fmt.Sprintf("checkpoint %q not found: %s", id, stderr))
+	}
+	body := strings.TrimSpace(note)
+	if body == "" {
+		stat, _, _ := runGitEnv(root, nil, "diff", "--stat", ref, "HEAD")
+		if stat == "" {
+			stat, _, _ = runGitEnv(root, nil, "show", "--stat", "--oneline", ref)
+		}
+		body = fmt.Sprintf("repo: %s\ncheckpoint: %s\n%s", filepath.Base(root), id, strings.TrimSpace(stat))
+	}
+	recorded, memNote := recordMemoryNote("checkpoint "+id, body)
+	res := map[string]any{
+		"id":       id,
+		"ref":      ref,
+		"repo":     root,
+		"recorded": recorded,
+		"note":     memNote,
+		"summary":  body,
+	}
+	return outOK(res, memNote)
 }

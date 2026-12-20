@@ -235,3 +235,36 @@ func TestCheckpointCaptureOutsideGitRepoFailsCleanly(t *testing.T) {
 		t.Fatalf("expected clear error message, got: %s", buf.String())
 	}
 }
+
+func TestCheckpointRememberWithFakeAiMemory(t *testing.T) {
+	repo := initTestGitRepo(t)
+	if _, err := captureCheckpoint(repo, "cp-mem-1"); err != nil {
+		t.Fatalf("captureCheckpoint failed: %v", err)
+	}
+	logPath := filepath.Join(t.TempDir(), "mem.log")
+	prevPath := os.Getenv("PATH")
+	bin := installFakeAiMemory(t, logPath, true)
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+prevPath)
+
+	prevAgent := agentMode
+	prevSink := outputSink
+	var buf bytes.Buffer
+	agentMode = true
+	outputSink = &buf
+	code := runCheckpointRemember([]string{"cp-mem-1", "--repo", repo, "--note", "auth refactor checkpoint"})
+	agentMode = prevAgent
+	outputSink = prevSink
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d (%s)", code, buf.String())
+	}
+	if !strings.Contains(buf.String(), `"recorded":true`) {
+		t.Fatalf("expected recorded=true, got %s", buf.String())
+	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read mem log: %v", err)
+	}
+	if !strings.Contains(string(logged), "auth refactor checkpoint") {
+		t.Fatalf("expected note in mem log, got %q", string(logged))
+	}
+}
