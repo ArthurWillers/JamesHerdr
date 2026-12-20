@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -173,6 +174,37 @@ func updateWorkerStatus(workerKey, status string) error {
 		}
 		return nil
 	})
+}
+
+func updateWorkerPID(workerKey string, pid int) (bool, error) {
+	found := false
+	err := withFileLock(workersFile()+".lock", func() error {
+		doc := loadWorkersUnlocked()
+		for i := range doc.Workers {
+			if doc.Workers[i].WorkerKey == workerKey {
+				doc.Workers[i].PID = pid
+				doc.Workers[i].UpdatedAt = time.Now().UnixMilli()
+				found = true
+				return saveWorkersUnlocked(doc)
+			}
+		}
+		return nil
+	})
+	if err != nil || !found {
+		return found, err
+	}
+	// Release workers lock before acquiring ports lock to match reconcile lock ordering.
+	err = withFileLock(portsFile()+".lock", func() error {
+		pdoc := loadPortsUnlocked()
+		alloc, ok := pdoc.Allocations[workerKey]
+		if !ok {
+			return nil
+		}
+		alloc.PID = pid
+		pdoc.Allocations[workerKey] = alloc
+		return savePortsUnlocked(pdoc)
+	})
+	return found, err
 }
 
 func findWorkerByKey(workerKey string) (*WorkerRecord, bool) {
@@ -535,9 +567,12 @@ func reconcileWorkers(projectID string, extraRepoRoots []string, projectSpaces m
 
 func runAgentWorkers(rest []string) int {
 	var (
-		projArg string
-		repoArg string
-		showAll bool
+		projArg      string
+		repoArg      string
+		workerKeyArg string
+		pidArg       int
+		hasPIDFlag   bool
+		showAll      bool
 	)
 	for i := 0; i < len(rest); i++ {
 		tok := rest[i]
@@ -570,6 +605,31 @@ func runAgentWorkers(rest []string) int {
 			} else {
 				return outErr("usage", "Missing value for --repo")
 			}
+		case "--worker":
+			if hasInline {
+				workerKeyArg = strings.TrimSpace(inlineVal)
+			} else if i+1 < len(rest) {
+				i++
+				workerKeyArg = strings.TrimSpace(rest[i])
+			} else {
+				return outErr("usage", "Missing value for --worker")
+			}
+		case "--pid":
+			rawPID := ""
+			if hasInline {
+				rawPID = strings.TrimSpace(inlineVal)
+			} else if i+1 < len(rest) {
+				i++
+				rawPID = strings.TrimSpace(rest[i])
+			} else {
+				return outErr("usage", "Missing value for --pid")
+			}
+			p, err := strconv.Atoi(rawPID)
+			if err != nil || p <= 0 {
+				return outErr("usage", fmt.Sprintf("Invalid --pid value %q (must be positive integer)", rawPID))
+			}
+			pidArg = p
+			hasPIDFlag = true
 		case "--all":
 			showAll = true
 		default:
@@ -577,6 +637,20 @@ func runAgentWorkers(rest []string) int {
 				return unknownFlagErr("agent workers", tok)
 			}
 		}
+	}
+
+	if hasPIDFlag || workerKeyArg != "" {
+		if workerKeyArg == "" || !hasPIDFlag {
+			return outErr("usage", "Both --worker <key> and --pid <pid> are required to record a worker PID.")
+		}
+		found, err := updateWorkerPID(workerKeyArg, pidArg)
+		if err != nil {
+			return outErr("worker_pid_failed", err.Error())
+		}
+		if !found {
+			return outErr("not_found", fmt.Sprintf("Worker not found: %s", workerKeyArg))
+		}
+		return outOK(map[string]any{"workerKey": workerKeyArg, "pid": pidArg}, fmt.Sprintf("Recorded PID %d for worker %s", pidArg, workerKeyArg))
 	}
 
 	doc := loadProjects()

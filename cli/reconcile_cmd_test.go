@@ -410,3 +410,69 @@ func TestAllocateWorkerPortsRecordsPIDAndFallback(t *testing.T) {
 		t.Fatalf("expected legacy port released via worker PID fallback, got %+v", summary.ReleasedPorts)
 	}
 }
+
+func TestAgentWorkersSetPIDAndReconcileReleasesDeadPID(t *testing.T) {
+	setupTestEnv(t)
+
+	// Allocate port without PID (simulates delegate called before terminal exists).
+	alloc, err := allocateWorkerPorts("wk-auto", "proj-auto")
+	if err != nil {
+		t.Fatalf("allocateWorkerPorts: %v", err)
+	}
+	if alloc.PID != 0 {
+		t.Fatalf("expected initial PID 0, got %d", alloc.PID)
+	}
+	if err := saveWorkers(WorkersDoc{
+		Version: currentWorkersVersion,
+		Workers: []WorkerRecord{
+			{WorkerKey: "wk-auto", ProjectID: "proj-auto", Role: "implementer", NoWorktree: true, WorkerStatus: "working"},
+		},
+	}); err != nil {
+		t.Fatalf("saveWorkers: %v", err)
+	}
+
+	// Missing counterpart flag or unknown worker fails cleanly.
+	if code := runAgentWorkers([]string{"--pid", "5555"}); code == 0 {
+		t.Fatalf("expected error for --pid without --worker")
+	}
+	if code := runAgentWorkers([]string{"--worker", "wk-auto"}); code == 0 {
+		t.Fatalf("expected error for --worker without --pid")
+	}
+	if code := runAgentWorkers([]string{"--worker", "wk-auto", "--pid", "0"}); code == 0 {
+		t.Fatalf("expected error for non-positive --pid")
+	}
+	if code := runAgentWorkers([]string{"--worker", "wk-nope", "--pid", "5555"}); code == 0 {
+		t.Fatalf("expected error for unknown worker")
+	}
+
+	// Record initial PID, then overwrite (simulates resume/handoff relaunch).
+	if code := runAgentWorkers([]string{"--worker", "wk-auto", "--pid", "5555"}); code != 0 {
+		t.Fatalf("expected runAgentWorkers --worker --pid to succeed")
+	}
+	if code := runAgentWorkers([]string{"--worker", "wk-auto", "--pid", "6666"}); code != 0 {
+		t.Fatalf("expected runAgentWorkers overwrite PID to succeed")
+	}
+
+	rec, ok := findWorkerByKey("wk-auto")
+	if !ok || rec.PID != 6666 {
+		t.Fatalf("expected worker PID 6666, got %+v (ok=%v)", rec, ok)
+	}
+	pdoc := loadPortsUnlocked()
+	if pdoc.Allocations["wk-auto"].PID != 6666 {
+		t.Fatalf("expected port allocation PID 6666, got %+v", pdoc.Allocations["wk-auto"])
+	}
+
+	// Dead PID releases port even when workerStatus is still "working" and hc is unavailable.
+	stubReconcileDeps(t, nil, false, map[int]bool{6666: false})
+	summary, err := runReconcileLogic("proj-auto", false)
+	if err != nil {
+		t.Fatalf("runReconcileLogic: %v", err)
+	}
+	if len(summary.ReleasedPorts) != 1 || summary.ReleasedPorts[0].Reason != "pid_dead" || summary.ReleasedPorts[0].PID != 6666 {
+		t.Fatalf("expected port released by dead PID regardless of status, got %+v", summary.ReleasedPorts)
+	}
+	pdoc = loadPortsUnlocked()
+	if _, exists := pdoc.Allocations["wk-auto"]; exists {
+		t.Fatalf("expected wk-auto port allocation removed after reconcile")
+	}
+}

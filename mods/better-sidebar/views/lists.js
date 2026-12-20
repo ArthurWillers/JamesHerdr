@@ -1101,6 +1101,17 @@ export class Lists {
                         finalArgv = ["env", ...envPairs, ...finalArgv];
                       }
                     }
+                    // Record the launched shell PID (preserved across exec) so reconcile can release ports on dead PID.
+                    if (cmd.workerKey && /^[A-Za-z0-9_.:-]+$/.test(String(cmd.workerKey)) && finalArgv.length > 0) {
+                      finalArgv = [
+                        "sh",
+                        "-c",
+                        'wk="$1"; shift; jh_bin="${HOME}/.local/bin/james-herdr"; [ -x "$jh_bin" ] || jh_bin=jh; "$jh_bin" --agent agent workers --worker "$wk" --pid "$$" >/dev/null 2>&1 || true; exec "$@"',
+                        "jh-worker",
+                        String(cmd.workerKey),
+                        ...finalArgv,
+                      ];
+                    }
                     const tabLabel = cmd.tabName || cmd.cli || def?.name || "Agent";
                     run("layout.select", { stack: "center-stage", child: "work" });
                     let targetSpaceId = cmd.spaceId || "";
