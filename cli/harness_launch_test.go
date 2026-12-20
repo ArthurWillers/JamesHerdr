@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"james-herdr/internal/harness"
 )
 
 func makeExec(t *testing.T, path string) {
@@ -285,5 +288,33 @@ func TestAiMemoryDefaultEnabled(t *testing.T) {
 	}
 	if aiMemoryDefaultEnabled(map[string]any{"useAiMemory": false}, true, true) {
 		t.Fatal("explicit false in config must override default")
+	}
+}
+
+func TestRunHarnessLaunchSpecDefaultAiMemoryWrapAndOverride(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "mem.log")
+	installFakeAiMemory(t, logPath, true)
+	reg := harness.NewDefaultRegistry("")
+
+	runCapture := func(args []string) (int, string) {
+		prevAgent := agentMode
+		prevSink := outputSink
+		var buf strings.Builder
+		agentMode = true
+		outputSink = &buf
+		code := runHarnessLaunchSpec(reg, args)
+		agentMode = prevAgent
+		outputSink = prevSink
+		return code, buf.String()
+	}
+
+	code, out := runCapture([]string{"--harness", "agy", "--mode", "headless", "--prompt", "nightly"})
+	if code != 0 || !strings.Contains(out, `"ai-memory","run"`) {
+		t.Fatalf("expected default ai-memory run wrap, code=%d out=%s", code, out)
+	}
+
+	code, out = runCapture([]string{"--harness", "agy", "--mode", "headless", "--prompt", "nightly", "--no-ai-memory"})
+	if code != 0 || strings.Contains(out, `"ai-memory","run"`) {
+		t.Fatalf("expected --no-ai-memory to disable wrap, code=%d out=%s", code, out)
 	}
 }

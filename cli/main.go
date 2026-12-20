@@ -3664,6 +3664,17 @@ func runContext(args []string) int {
 		}
 	}
 
+	if mem["installed"] == true && mem["running"] == true {
+		q := ""
+		if curProj != nil {
+			q = curProj.Name
+		} else if curSpace != nil {
+			q = curSpace.Name
+		}
+		if summary := aiMemorySearchBrief(q, 6); summary != "" {
+			mem["summary"] = summary
+		}
+	}
 	payload := map[string]any{
 		"space":   curSpace,
 		"project": curProj,
@@ -3737,6 +3748,9 @@ func runContext(args []string) int {
 		b.WriteString(fmt.Sprintf("- %s [%s] %s (%s)\n", a.Address, a.Status, a.Name, a.Cwd))
 	}
 	b.WriteString(fmt.Sprintf("\n## ai-memory\n- installed: %v, running: %v, enabled: %v\n", mem["installed"], mem["running"], mem["enabled"]))
+	if s, ok := mem["summary"].(string); ok && s != "" {
+		b.WriteString(s + "\n")
+	}
 	fmt.Print(b.String())
 	return 0
 }
