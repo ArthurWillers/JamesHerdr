@@ -175,13 +175,16 @@ export default class WorkspaceStatus extends View {
   init(_props, cx) {
     this.copied = false;
     this.harnessStatus = shared("james.harness.status") ?? null;
+    this.snapshotRev = "";
     this.inFlight = false;
     this.pendingRefresh = false;
     this.lastSpaceKey = "";
     if (checking()) return;
-    this.refreshHarnessStatus(cx);
+    this.refreshSnapshot(cx);
     cx.timer.every(POLL_MS, (timerCx) => {
-      this.refreshHarnessStatus(timerCx);
+      // Herdr exposes window()?.visible instead of isWindowAwake().
+      if (window()?.visible === false) return;
+      this.refreshSnapshot(timerCx);
     });
   }
 
@@ -213,20 +216,29 @@ export default class WorkspaceStatus extends View {
     return `${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
   }
 
-  refreshHarnessStatus(cx) {
+  refreshSnapshot(cx) {
     if (this.inFlight) return;
     const space = spaces().find((s) => s.active);
     if (space?.machine) {
       if (this.harnessStatus !== null) {
         this.harnessStatus = null;
+        this.snapshotRev = "";
         setShared("james.harness.status", null);
+        setShared("james.snapshot.harness", null);
         cx.notify();
       }
       return;
     }
     const proj = this.activeProjectForSpace(space);
     const { harness, cwd } = this.resolveActiveTarget(space);
-    const args = ["--agent", "harness", "status"];
+    const reqKey = `${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
+    if (reqKey !== this.lastSpaceKey) {
+      this.snapshotRev = "";
+    }
+    const args = ["--agent", "snapshot"];
+    if (this.snapshotRev) {
+      args.push("--since", this.snapshotRev);
+    }
     if (harness) {
       args.push("--harness", harness);
     }
@@ -235,7 +247,6 @@ export default class WorkspaceStatus extends View {
     } else if (cwd) {
       args.push("--cwd", cwd);
     }
-    const reqKey = `${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
     this.inFlight = true;
     this.lastSpaceKey = reqKey;
     cx.spawn(async (spawnCx) => {
@@ -243,19 +254,32 @@ export default class WorkspaceStatus extends View {
         const res = await exec(JH_BIN(), args);
         if (res && res.code === 0 && res.stdout) {
           const parsed = JSON.parse(res.stdout);
-          if (parsed?.ok && parsed.data) {
-            const snap = {
-              ...parsed.data,
-              spaceId: space?.id ?? "",
-              spaceName: space?.name ?? "",
-              folder: cwd,
-              projectName: proj?.name ?? "",
-              fetchedAt: Date.now(),
-            };
-            this.harnessStatus = snap;
-            setShared("james.harness.status", snap);
-            spawnCx.notify();
+          const d = parsed?.ok ? parsed.data : null;
+          if (!d || d.unchanged === true) return;
+          this.snapshotRev = d.rev || "";
+          const snap = d.harness
+            ? {
+                ...d.harness,
+                spaceId: space?.id ?? "",
+                spaceName: space?.name ?? "",
+                folder: cwd,
+                projectName: proj?.name ?? "",
+                fetchedAt: Date.now(),
+              }
+            : null;
+          this.harnessStatus = snap;
+          setShared("james.harness.status", snap);
+          setShared("james.snapshot.harness", snap);
+          if (d.subagents) setShared("james.snapshot.subagents", d.subagents);
+          if (d.artifacts) setShared("james.snapshot.artifacts", d.artifacts);
+          if (Array.isArray(d.conversations)) {
+            setShared("james.snapshot.conversations", d.conversations);
+            setShared("james.conversations.cache", d.conversations);
           }
+          if (Array.isArray(d.workers)) {
+            setShared("james.snapshot.workers", d.workers);
+          }
+          spawnCx.notify();
         }
       } catch {
         // Ignore transient CLI errors
@@ -263,7 +287,7 @@ export default class WorkspaceStatus extends View {
         this.inFlight = false;
         const nextSpace = spaces().find((s) => s.active);
         if (nextSpace && !nextSpace.machine && this.targetKeyForSpace(nextSpace) !== this.lastSpaceKey) {
-          this.refreshHarnessStatus(spawnCx);
+          this.refreshSnapshot(spawnCx);
         }
       }
     });
@@ -331,7 +355,7 @@ export default class WorkspaceStatus extends View {
       this.pendingRefresh = true;
       cx.timer.after(10, (timerCx) => {
         this.pendingRefresh = false;
-        this.refreshHarnessStatus(timerCx);
+        this.refreshSnapshot(timerCx);
       });
     }
     const list = agents();
