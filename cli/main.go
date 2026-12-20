@@ -47,6 +47,7 @@ type Project struct {
 	StuckTimeoutMinutes    int      `json:"stuckTimeoutMinutes,omitempty"`
 	WorkerTimeoutMinutes   int      `json:"workerTimeoutMinutes,omitempty"`
 	RequireApprovalForMain *bool    `json:"requireApprovalForMain,omitempty"`
+	AllowAgentGitHooks     bool     `json:"allowAgentGitHooks,omitempty"`
 }
 
 // currentProjectsVersion is the schema version this build writes for new or

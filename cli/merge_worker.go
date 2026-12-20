@@ -64,6 +64,27 @@ func defaultIntegrationBranch(baseBranch string) string {
 	return "jh/integration/" + b
 }
 
+func gitExecHooks(dir string, allowHooks bool, args ...string) (string, string, error) {
+	if allowHooks {
+		return gitExec(dir, args...)
+	}
+	full := make([]string, 0, len(args)+2)
+	full = append(full, "-c", "core.hooksPath=/dev/null")
+	full = append(full, args...)
+	return gitExec(dir, full...)
+}
+
+func projectAllowsAgentGitHooks(projectID string) bool {
+	if strings.TrimSpace(projectID) == "" {
+		return false
+	}
+	pdoc := loadProjects()
+	if idx := findProjectIdx(pdoc, projectID); idx >= 0 {
+		return pdoc.Projects[idx].AllowAgentGitHooks
+	}
+	return false
+}
+
 func gitBranchExists(repoRoot, branch string) bool {
 	_, _, err := gitExec(repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	return err == nil
@@ -1136,7 +1157,8 @@ func runAgentMergeWorker(rest []string) int {
 		} else {
 			mergeArgs = []string{"merge", "--no-commit", "--no-ff", rec.Branch}
 		}
-		mOut, mStderr, mErr := gitExec(mergeWT, mergeArgs...)
+		allowHooks := projectAllowsAgentGitHooks(rec.ProjectID)
+		mOut, mStderr, mErr := gitExecHooks(mergeWT, allowHooks, mergeArgs...)
 		conflictOut, _, _ := gitExec(mergeWT, "diff", "--name-only", "--diff-filter=U")
 		var conflictFiles []string
 		for _, l := range strings.Split(conflictOut, "\n") {
@@ -1277,7 +1299,7 @@ func runAgentMergeWorker(rest []string) int {
 				msg = fmt.Sprintf("merge(%s): %s into %s", rec.WorkerKey, rec.Branch, effectiveTarget)
 			}
 		}
-		if _, cStderr, err := gitExec(mergeWT, "commit", "-m", msg); err != nil {
+		if _, cStderr, err := gitExecHooks(mergeWT, allowHooks, "commit", "-m", msg); err != nil {
 			abortAndCleanupMergeWT(true)
 			if reqID != "" {
 				_ = releaseIdempotency(reqID)
