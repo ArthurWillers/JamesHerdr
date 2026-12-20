@@ -145,6 +145,15 @@ Update my JamesHerdr installation:
   - `jh config <get|set>` (`autoPrompt`, `useAiMemory`)
   - `jh memory <status|...>`
 
+### Remote Parity (`--on <machine>`)
+
+`jh --on <machine>` runs a narrow allowlist of inspection commands over SSH (`ControlMaster=auto`, `ControlPersist=60`, `BatchMode=yes`, `ConnectTimeout=5`, 15s command timeout):
+
+- Allowed commands: `snapshot`, `harness status|subagents|installed`, `checkpoint capture|list|ls|diff`, `lead status`, `agent workers`. Other commands return `unsupported_remote_command`.
+- Validated by unit/contract tests (`TestRemoteOnFlagContractAndFailure` in `cli/contract_r4_test.go`): `--on` / `--on=` flag extraction, machine name validation, allowlist enforcement, POSIX shell quoting, and structured JSON error handling.
+- Tested against a real SSH host in this environment (`avw-server`, `Linux x86_64`, also configured as `avw-server-vpn`): SSH reached the host in batch mode, and because `jh` is not installed there yet, both `jh --on avw-server --agent snapshot` and `jh --on avw-server --agent checkpoint list` exited `1` with `{"error":{"code":"remote_exec_failed","message":"Remote execution on avw-server failed: bash: line 1: jh: command not found"},"ok":false}`. An unreachable host (`nope.invalid`) exited `1` with `remote_exec_failed`.
+- **Not yet verified:** end-to-end `ok: true` responses from a remote host that actually has `jh` installed in `~/.local/bin` or `PATH` (including `ControlMaster` reuse and `checkpoint list` output parsing). Install `jh` on the target host and re-run those two commands before relying on remote parity.
+
 ## Optional Long-Term Memory (`ai-memory`)
 
 JamesHerdr includes built-in optional support for [akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory) (cross-agent long-term wiki memory and handoffs — **not required**):
