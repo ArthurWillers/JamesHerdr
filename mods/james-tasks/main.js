@@ -146,6 +146,10 @@ export default class JamesTasks extends View {
     this.unsupported = false;
     this.lastTargetAt = 0;
     this.lastSpaceKey = "";
+    this.manualTarget = false;
+    this.lastSnapKey = "";
+    this._inspectRefreshQueued = false;
+    this._explicitTargetQueued = false;
 
     // Inline TUFFUI-inspired Thread / Log inspector state
     this.inspectItem = null;
@@ -159,17 +163,53 @@ export default class JamesTasks extends View {
     this.mergeConfirm = null;
 
     if (!checking()) {
-      this.syncFromSnapshot();
+      this.syncFromSnapshot(cx);
     }
   }
 
-  syncFromSnapshot() {
-    const snap = shared("james.snapshot.subagents");
-    if (!snap || typeof snap !== "object") return;
+  syncFromSnapshot(cx) {
+    const sp = this.activeSpaceFolder();
+    const spaceKey = `${sp.id}|${sp.folder}`;
+    if (!this.lastSpaceKey) {
+      this.lastSpaceKey = spaceKey;
+    } else if (spaceKey !== this.lastSpaceKey) {
+      this.lastSpaceKey = spaceKey;
+      this.manualTarget = false;
+      this.convId = "";
+      this.convTitle = "";
+      this.convStatus = "";
+      this.convModel = "";
+      this.items = [];
+      this.inspectItem = null;
+      this.messages = [];
+      this.lastSnapKey = "";
+    }
+
     const explicit = shared("james.tasks.target");
+    if (explicit?.conversationId && explicit.at !== this.lastTargetAt) {
+      if (cx && !this._explicitTargetQueued) {
+        this._explicitTargetQueued = true;
+        cx.timer.after(0, (timerCx) => {
+          this._explicitTargetQueued = false;
+          this.resolveAndRefresh(timerCx, false);
+        });
+      }
+      return;
+    }
     if (explicit?.conversationId && explicit.at === this.lastTargetAt && this.convId === explicit.conversationId) {
       return;
     }
+
+    const snap = shared("james.snapshot.subagents");
+    if (!snap || typeof snap !== "object") return;
+
+    // Do not clobber an active manual refresh or open inspector when the snapshot points to a different conversation.
+    if ((this.manualTarget || this.inspectItem) && this.convId && snap.conversationId && snap.conversationId !== this.convId) {
+      return;
+    }
+
+    const snapItems = Array.isArray(snap.items) ? snap.items : [];
+    const snapKey = `${snap.conversationId || ""}|${snap.status || ""}|${snapItems.length}|${snapItems.map((i) => `${i.id}:${i.status}`).join(",")}`;
     this.loading = false;
     this.unsupported = false;
     this.convId = snap.conversationId || this.convId || "";
@@ -177,11 +217,22 @@ export default class JamesTasks extends View {
     this.convStatus = snap.status || "";
     this.convModel = snap.model || "";
     this.harness = snap.harness || this.harness || "antigravity";
-    this.items = Array.isArray(snap.items) ? snap.items : [];
+    this.items = snapItems;
     if (this.inspectItem) {
       const updated = this.items.find((it) => it.id === this.inspectItem.id);
       if (updated) this.inspectItem = updated;
+      const isRunning = ["running", "active", "in_progress", "working", "scheduled"].includes(
+        this.inspectItem?.status,
+      );
+      if (isRunning && snapKey !== this.lastSnapKey && cx && !this._inspectRefreshQueued) {
+        this._inspectRefreshQueued = true;
+        cx.timer.after(0, (timerCx) => {
+          this._inspectRefreshQueued = false;
+          if (this.inspectItem) this.loadMessages(this.inspectItem, timerCx, true);
+        });
+      }
     }
+    this.lastSnapKey = snapKey;
   }
 
   activeSpaceFolder() {
@@ -243,6 +294,7 @@ export default class JamesTasks extends View {
       this.loading = false;
       if (res?.ok && res.data) {
         this.unsupported = false;
+        this.manualTarget = true;
         this.convId = res.data.conversationId || this.convId || "";
         this.convTitle = res.data.title || this.convTitle || "";
         this.convStatus = res.data.status || "";
@@ -1388,9 +1440,9 @@ export default class JamesTasks extends View {
       );
   }
 
-  render() {
+  render(cx) {
     if (!checking()) {
-      this.syncFromSnapshot();
+      this.syncFromSnapshot(cx);
     }
     const t = theme();
     if (this.inspectItem) {
