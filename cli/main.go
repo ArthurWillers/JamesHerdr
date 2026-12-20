@@ -344,7 +344,12 @@ func enqueueCmd(payload map[string]any) {
 
 func loadProjects() ProjectsDoc {
 	ensureDirs()
-	raw, err := os.ReadFile(projectsFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(projectsFile()+".lock", func() error {
+		raw, err = os.ReadFile(projectsFile())
+		return nil
+	})
 	if err != nil {
 		return ProjectsDoc{Version: currentProjectsVersion, Projects: []Project{}}
 	}
@@ -391,7 +396,9 @@ func saveProjects(doc ProjectsDoc, notify bool) {
 		doc.Version = currentProjectsVersion
 	}
 	b, _ := json.MarshalIndent(doc, "", "  ")
-	_ = writeAtomic(projectsFile(), append(b, '\n'))
+	_ = withFileLock(projectsFile()+".lock", func() error {
+		return writeAtomic(projectsFile(), append(b, '\n'))
+	})
 	for _, p := range doc.Projects {
 		if p.ID != "" {
 			_ = os.WriteFile(filepath.Join(projectsMDDir(), p.ID+".md"), []byte(buildProjectMD(p)), 0o644)
@@ -418,7 +425,12 @@ func findProjectIdx(doc ProjectsDoc, needle string) int {
 }
 
 func loadState() StateDoc {
-	raw, err := os.ReadFile(stateFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(stateFile()+".lock", func() error {
+		raw, err = os.ReadFile(stateFile())
+		return nil
+	})
 	if err != nil {
 		return StateDoc{}
 	}
@@ -444,7 +456,12 @@ func resolveSpaceID(needle string) string {
 }
 
 func loadConfig() map[string]any {
-	raw, err := os.ReadFile(configFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(configFile()+".lock", func() error {
+		raw, err = os.ReadFile(configFile())
+		return nil
+	})
 	if err != nil {
 		return map[string]any{"autoPrompt": true}
 	}
@@ -457,7 +474,9 @@ func loadConfig() map[string]any {
 
 func saveConfig(m map[string]any) {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	_ = writeAtomic(configFile(), append(b, '\n'))
+	_ = withFileLock(configFile()+".lock", func() error {
+		return writeAtomic(configFile(), append(b, '\n'))
+	})
 }
 
 func syncAgentFiles(p Project) (int, error) {
@@ -1705,7 +1724,12 @@ func runConfig(args []string) int {
 // ── To-do CLI (100% compatible with james-todo) ─────────────────────────────
 
 func loadTodos() map[string][]TodoItem {
-	raw, err := os.ReadFile(todosFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(todosFile()+".lock", func() error {
+		raw, err = os.ReadFile(todosFile())
+		return nil
+	})
 	if err != nil {
 		return map[string][]TodoItem{}
 	}
@@ -1718,7 +1742,9 @@ func loadTodos() map[string][]TodoItem {
 
 func saveTodos(m map[string][]TodoItem) {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	_ = writeAtomic(todosFile(), append(b, '\n'))
+	_ = withFileLock(todosFile()+".lock", func() error {
+		return writeAtomic(todosFile(), append(b, '\n'))
+	})
 }
 
 func findProjectForContext(projArg, spaceArg string) *Project {
@@ -2352,7 +2378,12 @@ func newNoteID() string {
 // loadNotes reads notes.json, migrating the legacy shape
 // (bucket -> plain string) into a bucket holding a single "Main" note.
 func loadNotes() map[string]*NoteBucket {
-	raw, err := os.ReadFile(notesFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(notesFile()+".lock", func() error {
+		raw, err = os.ReadFile(notesFile())
+		return nil
+	})
 	if err != nil {
 		return map[string]*NoteBucket{}
 	}
@@ -2387,7 +2418,9 @@ func saveNotes(m map[string]*NoteBucket) {
 		m[k] = normalizeNoteBucket(m[k])
 	}
 	b, _ := json.MarshalIndent(m, "", "  ")
-	_ = writeAtomic(notesFile(), append(b, '\n'))
+	_ = withFileLock(notesFile()+".lock", func() error {
+		return writeAtomic(notesFile(), append(b, '\n'))
+	})
 }
 
 func ensureNoteBucket(notes map[string]*NoteBucket, bucket string) *NoteBucket {
@@ -2397,7 +2430,12 @@ func ensureNoteBucket(notes map[string]*NoteBucket, bucket string) *NoteBucket {
 }
 
 func loadRoutines() []RoutineItem {
-	raw, err := os.ReadFile(routinesFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(routinesFile()+".lock", func() error {
+		raw, err = os.ReadFile(routinesFile())
+		return nil
+	})
 	if err != nil {
 		return []RoutineItem{}
 	}
@@ -2410,7 +2448,9 @@ func loadRoutines() []RoutineItem {
 
 func saveRoutines(list []RoutineItem) {
 	b, _ := json.MarshalIndent(list, "", "  ")
-	_ = writeAtomic(routinesFile(), append(b, '\n'))
+	_ = withFileLock(routinesFile()+".lock", func() error {
+		return writeAtomic(routinesFile(), append(b, '\n'))
+	})
 }
 
 func findAiMemoryBin() string {
@@ -3621,7 +3661,12 @@ type RunbookItem struct {
 }
 
 func loadRunbooks() map[string][]RunbookItem {
-	raw, err := os.ReadFile(runbookFile())
+	var raw []byte
+	var err error
+	_ = withFileLock(runbookFile()+".lock", func() error {
+		raw, err = os.ReadFile(runbookFile())
+		return nil
+	})
 	if err != nil {
 		return map[string][]RunbookItem{}
 	}
@@ -3634,7 +3679,9 @@ func loadRunbooks() map[string][]RunbookItem {
 
 func saveRunbooks(m map[string][]RunbookItem) {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	_ = writeAtomic(runbookFile(), append(b, '\n'))
+	_ = withFileLock(runbookFile()+".lock", func() error {
+		return writeAtomic(runbookFile(), append(b, '\n'))
+	})
 }
 
 const runbookUsage = "Usage: james-herdr runbook <list|add|rm> [--general] [--project P] [--space S] [--all]"
