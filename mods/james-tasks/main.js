@@ -154,6 +154,10 @@ export default class JamesTasks extends View {
     this.expandedTools = {};
     this.copiedKey = "";
 
+    // Worker one-click action state
+    this.workerBusy = {};
+    this.mergeConfirm = null;
+
     if (!checking()) {
       this.syncFromSnapshot();
     }
@@ -331,6 +335,162 @@ export default class JamesTasks extends View {
     if (spaceId) run("space.select", { id: spaceId });
     if (tabId) run("tab.select", { id: tabId });
     if (address) run("pane.focus", { terminal: address });
+  }
+
+  findLiveWorkerTerminal(w) {
+    const allAgents = agents();
+    const allPanes = panes();
+    if (w?.address) {
+      const ag = allAgents.find((a) => a.address === w.address);
+      if (ag) {
+        const p = allPanes.find((pn) => pn.terminal === ag.address);
+        return { address: ag.address, spaceId: ag.space, tabId: p?.tab };
+      }
+      const p = allPanes.find((pn) => pn.terminal === w.address);
+      if (p) {
+        const sp = allSpacesFind(null, p.tab);
+        return { address: p.terminal, spaceId: sp?.id ?? w.spaceId, tabId: p.tab };
+      }
+    }
+    return null;
+  }
+
+  focusWorkerTerminal(w) {
+    const target = this.findLiveWorkerTerminal(w);
+    if (!target) {
+      notify({ title: "Worker terminal not live", body: `Use Resume to reopen ${w.workerKey}.` });
+      return;
+    }
+    this.focusAgentAddress(target.address, target.spaceId, target.tabId);
+  }
+
+  openWorkerDiff(w) {
+    const dir = w.worktreePath || w.repoRoot || "";
+    if (!dir) {
+      notify({ title: "No worktree path", body: `Worker ${w.workerKey} has no worktree or repo path.` });
+      return;
+    }
+    const sp = spaces().find((s) => s.active);
+    if (sp?.id) {
+      setShared("james.focusFolder", { spaceId: sp.id, path: dir, at: Date.now() });
+    }
+    run("layout.select", { stack: "panel-body", child: "source-control" });
+    run("layout.show", { id: "panel" });
+  }
+
+  resumeWorker(w, cx) {
+    const key = w.workerKey;
+    if (this.workerBusy[key]) return;
+    this.workerBusy = { ...this.workerBusy, [key]: "resume" };
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      const res = await runJHRaw(["agent", "resume", key]);
+      const next = { ...this.workerBusy };
+      delete next[key];
+      this.workerBusy = next;
+      if (res?.ok) {
+        notify({ title: "Worker resumed", body: key });
+      } else {
+        notify({ title: "Resume failed", body: res?.error?.message || key });
+      }
+      spawnCx.notify();
+    });
+  }
+
+  handoffWorker(w, cx) {
+    const key = w.workerKey;
+    if (this.workerBusy[key]) return;
+    const rawDefault = shared("james.defaultAgent");
+    const defaultAgent =
+      typeof rawDefault === "string"
+        ? rawDefault.trim()
+        : (typeof rawDefault?.id === "string" ? rawDefault.id.trim() : "");
+    const toHarness = defaultAgent || this.harness || w.cli || "";
+    if (!toHarness) {
+      notify({ title: "Handoff failed", body: "No target harness available." });
+      return;
+    }
+    this.workerBusy = { ...this.workerBusy, [key]: "handoff" };
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      const res = await runJHRaw(["agent", "handoff", key, "--to", toHarness]);
+      const next = { ...this.workerBusy };
+      delete next[key];
+      this.workerBusy = next;
+      if (res?.ok) {
+        notify({ title: "Handoff prepared", body: `${key} → ${toHarness}` });
+      } else {
+        notify({ title: "Handoff failed", body: res?.error?.message || key });
+      }
+      spawnCx.notify();
+    });
+  }
+
+  requestMergeConfirm(w, cx) {
+    const key = w.workerKey;
+    if (this.mergeConfirm?.workerKey === key) {
+      this.mergeConfirm = null;
+      cx.notify();
+      return;
+    }
+    this.mergeConfirm = {
+      workerKey: key,
+      loading: true,
+      ok: false,
+      error: "",
+      branch: w.branch || "",
+      integrationBranch: w.integrationBranch || "",
+      worktreePath: w.worktreePath || "",
+      gate: w.gate || "",
+      boundary: w.boundary || "",
+      checklist: [],
+    };
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      const res = await runJHRaw(["agent", "merge-worker", key, "--dry-run"]);
+      if (!this.mergeConfirm || this.mergeConfirm.workerKey !== key) return;
+      const d = res?.data ?? {};
+      const errDetails = res?.error?.details ?? {};
+      const checklist = Array.isArray(d.checklist)
+        ? d.checklist
+        : (Array.isArray(errDetails.checklist) ? errDetails.checklist : []);
+      this.mergeConfirm = {
+        ...this.mergeConfirm,
+        loading: false,
+        ok: Boolean(res?.ok),
+        error: res?.ok ? "" : (res?.error?.message || "Dry-run failed"),
+        integrationBranch: d.integrationBranch || this.mergeConfirm.integrationBranch,
+        checklist,
+      };
+      spawnCx.notify();
+    });
+  }
+
+  confirmMergeWorker(cx) {
+    const mc = this.mergeConfirm;
+    if (!mc || this.workerBusy[mc.workerKey]) return;
+    const key = mc.workerKey;
+    this.workerBusy = { ...this.workerBusy, [key]: "merge" };
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      const res = await runJHRaw(["agent", "merge-worker", key]);
+      const next = { ...this.workerBusy };
+      delete next[key];
+      this.workerBusy = next;
+      if (res?.ok) {
+        this.mergeConfirm = null;
+        notify({ title: "Worker merged", body: key });
+      } else {
+        this.mergeConfirm = {
+          ...mc,
+          loading: false,
+          ok: false,
+          error: res?.error?.message || "Merge failed",
+        };
+        notify({ title: "Merge failed", body: res?.error?.message || key });
+      }
+      spawnCx.notify();
+    });
   }
 
   focusItem(item, cx) {
@@ -957,6 +1117,31 @@ export default class JamesTasks extends View {
             w.branch,
             port ? `${port.start}-${port.end}` : "",
           ].filter(Boolean).join(" · ");
+          const busy = this.workerBusy[w.workerKey] || "";
+          const canMerge = Boolean(w.branch) && w.workerStatus !== "merged" && w.workerStatus !== "cleaned";
+          const isConfirming = this.mergeConfirm?.workerKey === w.workerKey;
+          const mc = isConfirming ? this.mergeConfirm : null;
+          const isLive = Boolean(this.findLiveWorkerTerminal(w));
+
+          const wBtn = (id, label, onClick, opts = {}) =>
+            div()
+              .id(id)
+              .px(6)
+              .py(2)
+              .rounded(4)
+              .border_1()
+              .border_color(opts.borderColor ?? t.border)
+              .bg(opts.bg ?? t.raised)
+              .cursor_pointer()
+              .text_size(9.5)
+              .font_weight(opts.bold ? 600 : 500)
+              .text_color(opts.color ?? t.foreground)
+              .hover((s) => s.bg(t.hover))
+              .on_mouse_down("left", (_e, icx) => {
+                icx.stop_propagation();
+                onClick(icx);
+              })
+              .child(label);
 
           return v_flex()
             .id(`worker-card-${w.workerKey}`)
@@ -1033,6 +1218,169 @@ export default class JamesTasks extends View {
                         .truncate()
                         .child(line),
                     ),
+                  ),
+              ),
+            )
+            // One-click worker actions
+            .child(
+              h_flex()
+                .gap(4)
+                .flex_wrap()
+                .items_center()
+                .when(isLive, (el) =>
+                  el.child(
+                    wBtn(`worker-focus-${w.workerKey}`, "Focus", () => this.focusWorkerTerminal(w)),
+                  ),
+                )
+                .when(Boolean(w.worktreePath || w.repoRoot), (el) =>
+                  el.child(
+                    wBtn(`worker-diff-${w.workerKey}`, "Diff", () => this.openWorkerDiff(w)),
+                  ),
+                )
+                .child(
+                  wBtn(
+                    `worker-resume-${w.workerKey}`,
+                    busy === "resume" ? "Resuming…" : "Resume",
+                    (icx) => this.resumeWorker(w, icx),
+                  ),
+                )
+                .child(
+                  wBtn(
+                    `worker-handoff-${w.workerKey}`,
+                    busy === "handoff" ? "Handing off…" : "Handoff",
+                    (icx) => this.handoffWorker(w, icx),
+                  ),
+                )
+                .when(canMerge, (el) =>
+                  el.child(
+                    wBtn(
+                      `worker-merge-${w.workerKey}`,
+                      isConfirming ? "Cancel" : "Merge",
+                      (icx) => this.requestMergeConfirm(w, icx),
+                      { color: isConfirming ? t.muted : t.accent, bold: !isConfirming },
+                    ),
+                  ),
+                ),
+            )
+            // Inline merge confirmation with dry-run checklist preview
+            .when(isConfirming, (el) =>
+              el.child(
+                v_flex()
+                  .id(`worker-merge-confirm-${w.workerKey}`)
+                  .p(6)
+                  .gap(4)
+                  .rounded(5)
+                  .border_1()
+                  .border_color(mc.ok ? t.accent : (t.ansi3 ?? "#cca700"))
+                  .bg(t.raised)
+                  .child(
+                    div()
+                      .text_size(9.5)
+                      .font_weight(600)
+                      .text_color(t.foreground)
+                      .truncate()
+                      .child(
+                        `Merge ${mc.branch || w.workerKey}` +
+                          (mc.integrationBranch ? ` → ${mc.integrationBranch}` : ""),
+                      ),
+                  )
+                  .when(Boolean(mc.worktreePath || mc.gate || mc.boundary), (b) =>
+                    b.child(
+                      div()
+                        .text_size(9)
+                        .text_color(t.dim)
+                        .truncate()
+                        .child(
+                          [
+                            mc.gate ? `gate: ${mc.gate}` : "",
+                            mc.boundary ? `boundary: ${mc.boundary}` : "",
+                          ].filter(Boolean).join(" · ") || mc.worktreePath,
+                        ),
+                    ),
+                  )
+                  .when(mc.loading, (b) =>
+                    b.child(
+                      div()
+                        .text_size(9.5)
+                        .text_color(t.muted)
+                        .child("Running merge dry-run checklist…"),
+                    ),
+                  )
+                  .when(!mc.loading && mc.checklist.length > 0, (b) =>
+                    b.child(
+                      v_flex()
+                        .gap(2)
+                        .children(
+                          mc.checklist.map((ck, ci) => {
+                            const cColor =
+                              ck.status === "pass"
+                                ? (t.done ?? t.ansi2 ?? "#73c991")
+                                : ck.status === "fail"
+                                  ? (t.blocked ?? "#f14c4c")
+                                  : ck.status === "warn" || ck.status === "unverified"
+                                    ? (t.ansi3 ?? "#cca700")
+                                    : t.dim;
+                            return h_flex()
+                              .id(`merge-ck-${w.workerKey}-${ci}`)
+                              .gap(4)
+                              .items_center()
+                              .child(div().size(5).rounded(3).flex_none().bg(cColor))
+                              .child(
+                                div()
+                                  .text_size(9)
+                                  .font_weight(600)
+                                  .text_color(cColor)
+                                  .child(ck.status || "?"),
+                              )
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .text_size(9)
+                                  .text_color(t.muted)
+                                  .truncate()
+                                  .child(`${ck.name}: ${ck.message || ""}`),
+                              );
+                          }),
+                        ),
+                    ),
+                  )
+                  .when(!mc.loading && Boolean(mc.error), (b) =>
+                    b.child(
+                      div()
+                        .text_size(9.5)
+                        .text_color(t.blocked ?? "#f14c4c")
+                        .child(mc.error),
+                    ),
+                  )
+                  .child(
+                    h_flex()
+                      .gap(5)
+                      .items_center()
+                      .child(
+                        wBtn(
+                          `worker-merge-go-${w.workerKey}`,
+                          busy === "merge" ? "Merging…" : "Confirm merge",
+                          (icx) => this.confirmMergeWorker(icx),
+                          {
+                            bg: t.selected,
+                            borderColor: mc.ok ? t.accent : (t.blocked ?? "#f14c4c"),
+                            color: mc.ok ? t.foreground : (t.blocked ?? "#f14c4c"),
+                            bold: true,
+                          },
+                        ),
+                      )
+                      .child(
+                        wBtn(
+                          `worker-merge-cancel-${w.workerKey}`,
+                          "Cancel",
+                          (icx) => {
+                            this.mergeConfirm = null;
+                            icx.notify();
+                          },
+                          { color: t.muted },
+                        ),
+                      ),
                   ),
               ),
             );
