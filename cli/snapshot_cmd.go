@@ -58,6 +58,16 @@ type snapshotTokens struct {
 	Rtk       *rtkGainResult `json:"rtk,omitempty"`
 }
 
+type snapshotAiMemory struct {
+	Installed  bool   `json:"installed"`
+	Running    bool   `json:"running"`
+	Enabled    bool   `json:"enabled"`
+	Configured bool   `json:"configured"`
+	Path       string `json:"path,omitempty"`
+	Version    string `json:"version,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+}
+
 type snapshotData struct {
 	Harness       *harness.SessionStatus   `json:"harness"`
 	Subagents     snapshotSubagents        `json:"subagents"`
@@ -68,6 +78,7 @@ type snapshotData struct {
 	ProgressTails map[string][]string      `json:"progressTails,omitempty"`
 	Ports         map[string]snapshotPorts `json:"ports,omitempty"`
 	Tokens        *snapshotTokens          `json:"tokens,omitempty"`
+	AiMemory      *snapshotAiMemory        `json:"aiMemory,omitempty"`
 }
 
 type snapshotResponse struct {
@@ -297,6 +308,26 @@ func collectSnapshot(reg *harness.Registry, req snapshotReq, workers []WorkerRec
 	}, nil
 }
 
+func buildAiMemorySnapshot(projQuery string) *snapshotAiMemory {
+	info := detectAiMemory()
+	snap := &snapshotAiMemory{
+		Installed:  info["installed"] == true,
+		Running:    info["running"] == true,
+		Enabled:    info["enabled"] == true,
+		Configured: info["configured"] == true,
+	}
+	if p, ok := info["path"].(string); ok {
+		snap.Path = p
+	}
+	if v, ok := info["version"].(string); ok {
+		snap.Version = v
+	}
+	if snap.Installed && snap.Running && strings.TrimSpace(projQuery) != "" {
+		snap.Summary = aiMemorySearchBrief(projQuery, 4)
+	}
+	return snap
+}
+
 func runSnapshot(args []string) int {
 	var req snapshotReq
 	var projArg string
@@ -358,6 +389,7 @@ func runSnapshot(args []string) int {
 	}
 	data.ProgressTails, data.Ports = buildWorkerMeta(workers)
 	data.Tokens = buildTokensSnapshot()
+	data.AiMemory = buildAiMemorySnapshot(projArg)
 	resp := buildSnapshotResponse(data, req.Since)
 	if agentMode {
 		return outOK(resp, "")

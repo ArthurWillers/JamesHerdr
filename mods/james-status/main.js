@@ -376,6 +376,11 @@ export default class WorkspaceStatus extends View {
           if (d.tokens !== undefined) {
             setShared("james.snapshot.tokens", d.tokens ?? null);
           }
+          if (d.aiMemory !== undefined) {
+            setShared("james.snapshot.aiMemory", d.aiMemory ?? null);
+            setShared("james.aiMemoryAvailable", Boolean(d.aiMemory?.installed));
+            setShared("james.aiMemoryRunning", Boolean(d.aiMemory?.running));
+          }
           spawnCx.notify();
         } else if (machine) {
           this.harnessStatus = null;

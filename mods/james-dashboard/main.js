@@ -2557,6 +2557,59 @@ export default class JamesDashboard extends View {
                 )
               )
           )
+          // Long-term memory (ai-memory) compact card via snapshot
+          .child((() => {
+            const mem = shared("james.snapshot.aiMemory") ?? null;
+            if (!mem?.installed) {
+              return h_flex()
+                .id("dash-ai-memory-card")
+                .w_full()
+                .px(12)
+                .py(7)
+                .gap(8)
+                .items_center()
+                .rounded(8)
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.border)
+                .child(div().text_size(10.5).font_weight(600).text_color(t.dim).child("AI-MEMORY"))
+                .child(
+                  div()
+                    .text_size(11)
+                    .text_color(t.muted)
+                    .child("Not installed · install akitaonrails/ai-memory (https://aimemory.sh/install/) to enable shared agent memory")
+                );
+            }
+            const statusText = mem.running ? "Running" : "Stopped";
+            const statusColor = mem.running ? (t.done ?? t.accent) : t.muted;
+            const wrapText = mem.enabled ? "Wrap: ON" : "Wrap: OFF";
+            return h_flex()
+              .id("dash-ai-memory-card")
+              .w_full()
+              .px(12)
+              .py(9)
+              .gap(10)
+              .items_center()
+              .rounded(8)
+              .bg(t.surface)
+              .border_1()
+              .border_color(t.border)
+              .child(div().text_size(10.5).font_weight(600).text_color(t.dim).child("AI-MEMORY"))
+              .child(
+                div()
+                  .text_size(11.5)
+                  .font_weight(600)
+                  .text_color(statusColor)
+                  .child(statusText)
+              )
+              .child(div().text_size(11).text_color(t.muted).child(wrapText))
+              .when(Boolean(mem.version), (el) =>
+                el.child(div().text_size(10.5).text_color(t.dim).child(mem.version))
+              )
+              .when(Boolean(mem.summary), (el) =>
+                el.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.muted).child(mem.summary.split("\n")[0]))
+              );
+          })())
       );
   }
 }

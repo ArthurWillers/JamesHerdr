@@ -14,7 +14,7 @@ import {
   Popup,
   TextView,
 } from "gpui-base";
-import { spaces, panes, focused, theme, settings, shared, setShared, props, notify as appNotify } from "herdr";
+import { spaces, panes, focused, theme, settings, shared, setShared, props, notify as appNotify, exec, home } from "herdr";
 import { tr } from "./i18n.js";
 
 const UNDO_TTL_MS = 5000;
@@ -183,6 +183,11 @@ export default class JamesNotes extends View {
     this.suppressChange = false;
     this.saveSeq = 0;
     this.saveStatus = "";
+    this.memSearchOpen = false;
+    this.memSearchBusy = false;
+    this.memSearchResult = "";
+    this.memSearchInput = InputState.new({ placeholder: "Search ai-memory..." });
+    this.memSearchInput.on("submit", (_ev, cx) => this.runMemorySearch(cx));
 
     this.lineInput = InputState.new({ placeholder: "" });
     this.blockInput = TextareaState.new({ placeholder: "", rows: 4 });
@@ -387,6 +392,28 @@ export default class JamesNotes extends View {
       this.titleInput.set_selected_range({ start: 0, end: len });
     });
     cx.notify();
+  }
+
+  runMemorySearch(cx) {
+    const q = (this.memSearchInput?.value() ?? "").trim();
+    if (!q || this.memSearchBusy) return;
+    this.memSearchBusy = true;
+    this.memSearchResult = "";
+    cx.notify();
+    cx.spawn(async (spawnCx) => {
+      try {
+        const res = await exec(`${home()}/.local/bin/james-herdr`, ["--agent", "memory", "search", q]);
+        this.memSearchResult =
+          res && res.code === 0 && res.stdout?.trim()
+            ? res.stdout.trim().slice(0, 1500)
+            : (res?.stderr?.trim() || "No memory results found.");
+      } catch {
+        this.memSearchResult = "Memory search failed.";
+      } finally {
+        this.memSearchBusy = false;
+        spawnCx.notify();
+      }
+    });
   }
 
   deleteCurrentNote(cx) {
@@ -1037,6 +1064,30 @@ export default class JamesNotes extends View {
                       .font_weight(600)
                       .text_color(t.foreground)
                   )
+                  .when(shared("james.aiMemoryAvailable") === true, (el) =>
+                    el.child(
+                      h_flex()
+                        .id("notes-mem-search-btn")
+                        .h(22)
+                        .px(8)
+                        .rounded(5)
+                        .items_center()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(this.memSearchOpen ? t.accent : t.border)
+                        .bg(this.memSearchOpen ? t.selected : t.raised)
+                        .text_size(11)
+                        .font_weight(500)
+                        .text_color(this.memSearchOpen ? t.accent : t.muted)
+                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.memSearchOpen = !this.memSearchOpen;
+                          cx.notify();
+                        })
+                        .child("Memory")
+                    )
+                  )
                   .child(
                     h_flex()
                       .id("notes-delete-btn")
@@ -1079,6 +1130,59 @@ export default class JamesNotes extends View {
           .child(fmtBtn("list", "• List", "- ", true))
           .child(fmtBtn("task", "☐ Task", "- [ ] ", true))
           .child(fmtBtn("quote", ">", "> ", true))
+      )
+      .when(this.memSearchOpen && shared("james.aiMemoryAvailable") === true, (el) =>
+        el.child(
+          v_flex()
+            .flex_none()
+            .px(10)
+            .py(6)
+            .gap(4)
+            .border_b(1)
+            .border_color(t.border)
+            .bg(t.raised)
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(
+                  Input.new(this.memSearchInput)
+                    .flex_1()
+                    .min_w(0)
+                    .font_family(settings().font_family)
+                    .text_size(11.5)
+                    .text_color(t.foreground)
+                )
+                .child(
+                  h_flex()
+                    .id("notes-mem-search-go")
+                    .h(22)
+                    .px(8)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(10.5)
+                    .text_color(t.foreground)
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.runMemorySearch(cx);
+                    })
+                    .child(this.memSearchBusy ? "…" : "Search")
+                )
+            )
+            .when(Boolean(this.memSearchResult), (resEl) =>
+              resEl.child(
+                div()
+                  .text_size(11)
+                  .text_color(t.muted)
+                  .max_h(120)
+                  .overflow_y_scrollbar()
+                  .child(this.memSearchResult)
+              )
+            )
+        )
       )
       // Raw Editor Mode (also entered automatically on Ctrl+A with full text selected!)
       .when(this.mode === "raw", (el) =>
