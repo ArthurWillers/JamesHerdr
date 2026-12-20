@@ -17,7 +17,23 @@ const ICON = {
 
 const STORE_KEY = "james-runbook.custom";
 const IGNORED_KEY = "james-runbook.ignored";
+const HISTORY_KEY = "james-runbook.history";
 const GLOBAL_KEY = "__global__";
+const DANGER_RE = /\b(rm\s+-[a-z]*r[a-z]*f?|rm\s+--recursive|sudo\s+|git\s+push\s+(--force|-f)\b|git\s+reset\s+--hard\b|git\s+clean\s+-[a-z]*f|drop\s+table\b|truncate\s+|chmod\s+-R\b|chown\s+-R\b|mkfs\b|dd\s+if=|docker\s+system\s+prune\b)/i;
+
+function isDangerousCmd(item) {
+  const parts = item?.kind === "split" ? item.cmds ?? [] : [item?.cmd ?? ""];
+  return parts.some((c) => DANGER_RE.test(String(c)));
+}
+
+function shortTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 const tipState = { id: null };
 
 function tipAbove(id, label, triggerEl, t, anchor = "bottom_center") {
@@ -147,6 +163,12 @@ export default class JamesRunbook extends View {
     this.nameInput = InputState.new({ placeholder: tr("runbook.name_placeholder") });
     this.cmdInput = InputState.new({ placeholder: tr("runbook.cmd_placeholder") });
     this.cmdInput.on("submit", (_ev, cx) => this.addCommand(cx));
+    this.searchQuery = "";
+    this.searchInput = InputState.new({ placeholder: "Filter commands… (/)" });
+    this.searchInput.on("change", (_ev, cx) => {
+      this.searchQuery = this.searchInput.value() ?? "";
+      cx.notify();
+    });
     if (!checking()) {
       this.detectProjectScripts(cx);
       this.loadAgents(cx);
@@ -542,7 +564,21 @@ export default class JamesRunbook extends View {
     }
   }
 
+  recordHistory(item, spaceLabel) {
+    const prev = Array.isArray(shared(HISTORY_KEY)) ? shared(HISTORY_KEY) : [];
+    const entry = {
+      id: item.id ?? `${item.name}::${item.cmd}`,
+      name: item.name || "Command",
+      kind: item.kind || "shell",
+      space: spaceLabel || "General",
+      ts: Date.now(),
+    };
+    setShared(HISTORY_KEY, [entry, ...prev.filter((h) => h.id !== entry.id)].slice(0, 5));
+  }
+
   runCommand(item, cx) {
+    const { space, folder, label } = activeSpaceInfo();
+    this.recordHistory(item, label);
     if (item.kind === "split") {
       this.runSplit(item, cx);
       return;
@@ -551,7 +587,6 @@ export default class JamesRunbook extends View {
       this.runWithAgent(item);
       return;
     }
-    const { space, folder } = activeSpaceInfo();
     const targetFolder = item.cwd || folder || "";
     if (this.fixedGeneral) {
       run("layout.select", { stack: "center-stage", child: "work" });
@@ -589,6 +624,9 @@ export default class JamesRunbook extends View {
   }
 
   renderRow(item, isCustom, t, { ignored = false, scopeId = "", info = null } = {}) {
+    const dangerous = isDangerousCmd(item);
+    const history = Array.isArray(shared(HISTORY_KEY)) ? shared(HISTORY_KEY) : [];
+    const lastRun = history.find((h) => h.id === (item.id ?? `${item.name}::${item.cmd}`));
     const playBtn = h_flex()
       .id(`rb-play-${item.id}`)
       .w(24)
@@ -599,7 +637,7 @@ export default class JamesRunbook extends View {
       .justify_center()
       .cursor_pointer()
       .border_1()
-      .border_color(t.accent + "66")
+      .border_color(dangerous ? (t.blocked ?? t.ansi1) : t.accent + "66")
       .bg(t.selected)
       .hover((s) => s.bg(t.hover))
       .on_mouse_down("left", (_ev, cx) => {
@@ -607,7 +645,7 @@ export default class JamesRunbook extends View {
         tipState.id = null;
         this.runCommand(item, cx);
       })
-      .child(svg(ICON.play).size(11).text_color(t.accent));
+      .child(svg(ICON.play).size(11).text_color(dangerous ? (t.blocked ?? t.ansi1) : t.accent));
 
     return h_flex()
       .id(`rb-row-${item.id}`)
@@ -637,6 +675,28 @@ export default class JamesRunbook extends View {
                   .text_color(t.foreground)
                   .truncate()
                   .child(item.name)
+              )
+              .when(dangerous, (el) =>
+                el.child(
+                  div()
+                    .px(5)
+                    .py(1)
+                    .rounded(4)
+                    .border_1()
+                    .border_color(t.blocked ?? t.ansi1)
+                    .text_size(9.5)
+                    .font_weight(600)
+                    .text_color(t.blocked ?? t.ansi1)
+                    .child("DANGER")
+                )
+              )
+              .when(Boolean(lastRun), (el) =>
+                el.child(
+                  div()
+                    .text_size(9.5)
+                    .text_color(t.dim)
+                    .child(shortTime(lastRun.ts))
+                )
               )
               .when(item.kind === "agent", (el) =>
                 el.child(
@@ -804,7 +864,15 @@ export default class JamesRunbook extends View {
 
     const t = theme();
     const data = this.getData();
-    const customList = this.customCommands(info, data);
+    const q = (this.searchQuery ?? "").trim().toLowerCase();
+    const matchesQ = (item) => {
+      if (!q) return true;
+      const hay = `${item.name ?? ""} ${item.cmd ?? ""} ${(item.cmds ?? []).join(" ")} ${item.source ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    };
+    const allCustom = this.customCommands(info, data);
+    const customList = allCustom.filter(matchesQ);
+    const history = Array.isArray(shared(HISTORY_KEY)) ? shared(HISTORY_KEY) : [];
 
     const tabBtn = (id, label) => {
       const active = this.tab === id;
@@ -903,31 +971,108 @@ export default class JamesRunbook extends View {
       .bg(t.background)
       .text_color(t.foreground)
       .text_size(13)
-      // Header
+      .on_key_down((e, cx) => {
+        if (e.key === "/") {
+          this.searchInput.focus();
+          cx.stop_propagation();
+          return;
+        }
+        if (e.key === "escape" && this.searchQuery) {
+          this.searchQuery = "";
+          this.searchInput.set_value("");
+          cx.stop_propagation();
+          cx.notify();
+        }
+      })
+      // Consistent Panel Header
       .child(
         h_flex()
-          .h(this.fixedGeneral ? 46 : 36)
+          .h(this.fixedGeneral ? 44 : 36)
           .flex_none()
-          .px(this.fixedGeneral ? 18 : 12)
+          .px(this.fixedGeneral ? 16 : 12)
           .gap(8)
           .items_center()
           .when(!this.fixedGeneral, (el) => el.rounded_t(9))
           .border_b(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().font_semibold().child(tr("runbook.title")))
+          .child(div().font_semibold().text_size(this.fixedGeneral ? 14 : 13).child(tr("runbook.title")))
+          .child(
+            div()
+              .px(6)
+              .py(1)
+              .rounded(999)
+              .border_1()
+              .border_color(t.border)
+              .bg(t.background)
+              .text_size(10.5)
+              .text_color(t.muted)
+              .child(`${allCustom.length} saved`)
+          )
           .child(
             div()
               .flex_1()
               .min_w(0)
               .truncate()
               .text_right()
-              .text_size(11.5)
+              .text_size(11)
               .text_color(t.dim)
-              .child(this.tab === "general" ? tr("todos.general") : info.label)
+              .child(
+                this.fixedGeneral
+                  ? "/ search · " + tr("todos.general")
+                  : this.tab === "general"
+                    ? tr("todos.general")
+                    : info.label
+              )
           )
           .when(this.tab === "space", (el) => el.child(refreshBtn))
           .child(addToggleBtn)
+      )
+      // Instant Search Strip
+      .child(
+        h_flex()
+          .flex_none()
+          .px(10)
+          .py(6)
+          .gap(8)
+          .items_center()
+          .border_b(1)
+          .border_color(t.border)
+          .child(
+            h_flex()
+              .flex_1()
+              .h(30)
+              .px(8)
+              .gap(6)
+              .rounded(7)
+              .items_center()
+              .bg(t.raised)
+              .border_1()
+              .border_color(t.border)
+              .child(
+                Input.new(this.searchInput)
+                  .flex_1()
+                  .text_size(12)
+                  .text_color(t.foreground)
+              )
+              .when(Boolean(q), (c) =>
+                c.child(
+                  div()
+                    .id("rb-search-clear")
+                    .text_size(11)
+                    .text_color(t.dim)
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .on_mouse_down("left", (_ev, cx) => {
+                      cx.stop_propagation();
+                      this.searchQuery = "";
+                      this.searchInput.set_value("");
+                      cx.notify();
+                    })
+                    .child("×")
+                )
+              )
+          )
       )
       // Scope Tabs
       .when(!this.fixedGeneral, (el) =>
@@ -1349,21 +1494,71 @@ export default class JamesRunbook extends View {
               )
               .when(customList.length === 0, (c) =>
                 c.child(
-                  div()
-                    .px(6)
-                    .py(4)
-                    .text_size(11.5)
-                    .text_color(t.dim)
-                    .child(tr("runbook.empty_saved"))
+                  v_flex()
+                    .p(16)
+                    .gap(6)
+                    .rounded(8)
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .child(
+                      div()
+                        .text_size(13)
+                        .font_weight(600)
+                        .text_color(t.foreground)
+                        .child(q ? "No matching commands" : "No saved commands yet")
+                    )
+                    .child(
+                      div()
+                        .text_size(12)
+                        .text_color(t.muted)
+                        .child(
+                          q
+                            ? `Nothing matches "${this.searchQuery.trim()}". Press Esc to clear.`
+                            : `Click "${tr("runbook.add_command")}" to save a reusable shell, agent, or split command.`
+                        )
+                    )
                 )
               )
               .children(customList.map((item) => this.renderRow(item, true, t, { info })))
           )
+          // Recent Run History (in-session)
+          .when(history.length > 0 && !q, (col) =>
+            col.child(
+              v_flex()
+                .gap(4)
+                .child(
+                  div()
+                    .px(4)
+                    .text_size(10.5)
+                    .font_weight(600)
+                    .text_color(t.dim)
+                    .child("RECENT")
+                )
+                .children(
+                  history.map((h) =>
+                    h_flex()
+                      .id(`rb-hist-${h.id}-${h.ts}`)
+                      .px(8)
+                      .py(4)
+                      .gap(8)
+                      .rounded(6)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.border)
+                      .items_center()
+                      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(h.name))
+                      .child(div().flex_none().text_size(10.5).text_color(t.muted).child(h.space))
+                      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(shortTime(h.ts)))
+                  )
+                )
+            )
+          )
           // Auto-detected Project Scripts (Space tab only)
           .when(this.tab === "space", (col) => {
             const ign = this.ignoredSet(info.scopeId);
-            const visibleDetected = this.detected.filter((item) => !ign.has(this.ignoreKey(item)));
-            const ignoredDetected = this.detected.filter((item) => ign.has(this.ignoreKey(item)));
+            const visibleDetected = this.detected.filter((item) => !ign.has(this.ignoreKey(item)) && matchesQ(item));
+            const ignoredDetected = this.detected.filter((item) => ign.has(this.ignoreKey(item)) && matchesQ(item));
             return col.child(
               v_flex()
                 .gap(5)
