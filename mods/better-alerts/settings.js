@@ -3,7 +3,7 @@
 // mod when that file is saved, so an edit applies at once. Unknown keys and
 // values of the wrong type are reported, never fatal. Shared byte for byte
 // between the mods in this repository.
-import { readTextFile, appHome } from "herdr";
+import { readTextFile, appHome, home } from "herdr";
 
 const UNITS = { ms: 1, s: 1000, m: 60000, h: 3600000 };
 // "450ms", "60s", "5m", or a plain number of milliseconds. Zero falls back,
@@ -57,6 +57,19 @@ export async function loadSettings(name, defaults) {
     given = JSON.parse(raw ?? "{}").settings ?? {};
   } catch (e) {
     problems.push(`mod.json could not be read: ${e.message}`);
+  }
+  try {
+    const ovRaw = await readTextFile(`${home()}/.local/share/james-herdr/mod-settings.json`);
+    const ov = JSON.parse(ovRaw ?? "{}")?.[name];
+    if (isObject(ov)) {
+      const merged = { ...given, ...ov };
+      for (const [k, v] of Object.entries(ov)) {
+        if (isObject(v) && isObject(given[k])) merged[k] = { ...given[k], ...v };
+      }
+      given = merged;
+    }
+  } catch {
+    // No external override file or unreadable; fall back to mod.json.
   }
   return { settings: mergeSettings(defaults, given, problems), problems };
 }

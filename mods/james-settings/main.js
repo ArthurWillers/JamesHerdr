@@ -867,38 +867,68 @@ export default class JamesSettings extends View {
   loadExternalModConfigs(cx) {
     cx.spawn(async (spawnCx) => {
       try {
-        const [sbRaw, bfRaw, baRaw] = await Promise.all([
+        const modNames = ["better-sidebar", "better-files", "better-alerts"];
+        const overridesPath = `${PROJECTS_DIR()}/mod-settings.json`;
+        const [ovRaw, sbRaw, bfRaw, baRaw] = await Promise.all([
+          readTextFile(overridesPath).catch(() => null),
           readTextFile(`${appHome()}/mods/better-sidebar/mod.json`).catch(() => null),
           readTextFile(`${appHome()}/mods/better-files/mod.json`).catch(() => null),
           readTextFile(`${appHome()}/mods/better-alerts/mod.json`).catch(() => null),
         ]);
-        if (sbRaw) {
-          const s = JSON.parse(sbRaw).settings ?? {};
-          this.sidebarCfg = {
-            combined: s.combined !== false,
-            pull_request_status: s.pull_request_status !== false,
-            agent_name: s.agent_name === "title" ? "title" : "tab",
-          };
+        const raws = { "better-sidebar": sbRaw, "better-files": bfRaw, "better-alerts": baRaw };
+        let overrides = {};
+        if (ovRaw && ovRaw.trim()) {
+          try {
+            const parsed = JSON.parse(ovRaw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) overrides = parsed;
+          } catch {}
         }
-        if (bfRaw) {
-          const f = JSON.parse(bfRaw).settings ?? {};
-          this.filesCfg = {
-            gutter: f.gutter !== false,
-            markdown: f.markdown === "code" ? "code" : "preview",
-            refresh: {
-              tree: f.refresh?.tree ?? "10s",
-              file: f.refresh?.file ?? "2s",
-            },
-          };
+        // Migrate legacy overrides out of repo-tracked mod.json once on first read.
+        let migrated = false;
+        const effective = {};
+        for (const name of modNames) {
+          let base = {};
+          if (raws[name]) {
+            try {
+              base = JSON.parse(raws[name]).settings ?? {};
+            } catch {}
+          }
+          if (!(name in overrides) && Object.keys(base).length > 0) {
+            overrides[name] = base;
+            migrated = true;
+          }
+          effective[name] = { ...base, ...(overrides[name] ?? {}) };
+          if (base.refresh && overrides[name]?.refresh) {
+            effective[name].refresh = { ...base.refresh, ...overrides[name].refresh };
+          }
+          if (base.alerts && overrides[name]?.alerts) {
+            effective[name].alerts = { ...base.alerts, ...overrides[name].alerts };
+          }
         }
-        if (baRaw) {
-          const a = JSON.parse(baRaw).settings?.alerts ?? {};
-          this.alertsCfg = {
-            blocked: a.blocked !== false,
-            done: a.done !== false,
-            harness: a.harness !== false,
-          };
+        if (migrated) {
+          await writeJsonAtomic(overridesPath, overrides);
         }
+        const s = effective["better-sidebar"] ?? {};
+        this.sidebarCfg = {
+          combined: s.combined !== false,
+          pull_request_status: s.pull_request_status !== false,
+          agent_name: s.agent_name === "title" ? "title" : "tab",
+        };
+        const f = effective["better-files"] ?? {};
+        this.filesCfg = {
+          gutter: f.gutter !== false,
+          markdown: f.markdown === "code" ? "code" : "preview",
+          refresh: {
+            tree: f.refresh?.tree ?? "10s",
+            file: f.refresh?.file ?? "2s",
+          },
+        };
+        const a = effective["better-alerts"]?.alerts ?? {};
+        this.alertsCfg = {
+          blocked: a.blocked !== false,
+          done: a.done !== false,
+          harness: a.harness !== false,
+        };
         spawnCx.notify();
       } catch {
         // ignore
@@ -909,10 +939,25 @@ export default class JamesSettings extends View {
   saveExternalModConfig(modName, patch, cx) {
     cx.spawn(async (spawnCx) => {
       try {
-        const path = `${appHome()}/mods/${modName}/mod.json`;
-        const raw = await readTextFile(path);
-        const doc = raw ? JSON.parse(raw) : {};
-        const prev = doc.settings && typeof doc.settings === "object" ? doc.settings : {};
+        const overridesPath = `${PROJECTS_DIR()}/mod-settings.json`;
+        const [ovRaw, modRaw] = await Promise.all([
+          readTextFile(overridesPath).catch(() => null),
+          readTextFile(`${appHome()}/mods/${modName}/mod.json`).catch(() => null),
+        ]);
+        let overrides = {};
+        if (ovRaw && ovRaw.trim()) {
+          try {
+            const parsed = JSON.parse(ovRaw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) overrides = parsed;
+          } catch {}
+        }
+        let base = {};
+        if (modRaw) {
+          try {
+            base = JSON.parse(modRaw).settings ?? {};
+          } catch {}
+        }
+        const prev = overrides[modName] && typeof overrides[modName] === "object" ? overrides[modName] : base;
         const nextSettings = { ...prev, ...patch };
         if (patch.refresh && prev.refresh) {
           nextSettings.refresh = { ...prev.refresh, ...patch.refresh };
@@ -920,8 +965,8 @@ export default class JamesSettings extends View {
         if (patch.alerts && prev.alerts) {
           nextSettings.alerts = { ...prev.alerts, ...patch.alerts };
         }
-        doc.settings = nextSettings;
-        await writeTextFile(path, JSON.stringify(doc, null, 2) + "\n", raw);
+        overrides[modName] = nextSettings;
+        await writeJsonAtomic(overridesPath, overrides);
         spawnCx.notify();
       } catch {
         // ignore
