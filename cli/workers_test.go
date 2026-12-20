@@ -623,3 +623,46 @@ func TestProjectOrchestrationConfigRoundTripAndDelegate(t *testing.T) {
 		t.Fatalf("expected main_approval_required, got %q (%s)", errEnv.Error.Code, rawMerge)
 	}
 }
+
+func TestLegacyWorkerLoadsLosslesslyIntoUnifiedDelegations(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ensureDirs()
+	legacy := `{
+  "version": 1,
+  "workers": [
+    {
+      "workerKey": "wk_legacy_1",
+      "projectId": "proj_legacy",
+      "role": "builder",
+      "task": "old task",
+      "branch": "jh/builder/legacy",
+      "worktreePath": "/tmp/wt-legacy",
+      "workerStatus": "working",
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000001000
+    }
+  ]
+}`
+	if err := os.WriteFile(workersFile(), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := loadWorkers()
+	if len(doc.Workers) != 1 {
+		t.Fatalf("expected 1 legacy worker, got %d", len(doc.Workers))
+	}
+	w := doc.Workers[0]
+	if w.WorkerKey != "wk_legacy_1" || w.ProjectID != "proj_legacy" || w.Branch != "jh/builder/legacy" {
+		t.Fatalf("legacy worker fields lost: %+v", w)
+	}
+	if w.ParentSessionID != "" || w.ParentSpaceID != "" {
+		t.Fatalf("must not invent fake parent for legacy worker: %+v", w)
+	}
+
+	del := buildUnifiedDelegations(snapshotSubagents{}, doc.Workers, &snapshotLead{ProjectID: "proj_legacy"})
+	if len(del) != 1 || del[0].Origin != "jh" || del[0].WorkerKey != "wk_legacy_1" {
+		t.Fatalf("expected legacy worker in unified delegations, got %+v", del)
+	}
+	if del[0].ParentSessionID != "" || del[0].ParentSpaceID != "" {
+		t.Fatalf("must not invent fake parent in delegation: %+v", del[0])
+	}
+}
