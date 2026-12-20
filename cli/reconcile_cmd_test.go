@@ -371,3 +371,42 @@ func TestReconcileConsistentNoChanges(t *testing.T) {
 		t.Fatalf("expected clean reconcile with no changes/quarantine, got %+v", summary)
 	}
 }
+
+func TestAllocateWorkerPortsRecordsPIDAndFallback(t *testing.T) {
+	setupTestEnv(t)
+
+	alloc, err := allocateWorkerPorts("wk-pid", "proj-pid", 4242)
+	if err != nil {
+		t.Fatalf("allocateWorkerPorts: %v", err)
+	}
+	if alloc.PID != 4242 {
+		t.Fatalf("expected PID 4242 in allocation, got %d", alloc.PID)
+	}
+
+	// Legacy entry without PID in ports.json still works and falls back to worker.PID.
+	if err := savePortsUnlocked(PortsDoc{
+		Version: currentPortsVersion,
+		Allocations: map[string]PortAllocation{
+			"wk-legacy": {WorkerKey: "wk-legacy", ProjectID: "proj-pid", Start: 10300, End: 10309, Size: 10},
+		},
+	}); err != nil {
+		t.Fatalf("savePortsUnlocked: %v", err)
+	}
+	if err := saveWorkers(WorkersDoc{
+		Version: currentWorkersVersion,
+		Workers: []WorkerRecord{
+			{WorkerKey: "wk-legacy", ProjectID: "proj-pid", Role: "implementer", Address: "t-leg", NoWorktree: true, PID: 9876, WorkerStatus: "working"},
+		},
+	}); err != nil {
+		t.Fatalf("saveWorkers: %v", err)
+	}
+
+	stubReconcileDeps(t, map[string]bool{"t-leg": true}, true, map[int]bool{9876: false})
+	summary, err := runReconcileLogic("proj-pid", false)
+	if err != nil {
+		t.Fatalf("runReconcileLogic: %v", err)
+	}
+	if len(summary.ReleasedPorts) != 1 || summary.ReleasedPorts[0].Reason != "pid_dead" || summary.ReleasedPorts[0].PID != 9876 {
+		t.Fatalf("expected legacy port released via worker PID fallback, got %+v", summary.ReleasedPorts)
+	}
+}

@@ -145,13 +145,25 @@ func findFreePortBlock(doc PortsDoc) (int, int, bool) {
 	return 0, 0, false
 }
 
-func allocateWorkerPorts(workerKey, projectID string) (PortAllocation, error) {
+func allocateWorkerPorts(workerKey, projectID string, pidOpt ...int) (PortAllocation, error) {
+	pid := 0
+	if len(pidOpt) > 0 && pidOpt[0] > 0 {
+		pid = pidOpt[0]
+	}
 	var lastErr error
 	for attempt := 1; attempt <= maxPortAllocTries; attempt++ {
 		var result PortAllocation
 		err := withFileLock(portsFile()+".lock", func() error {
 			doc := loadPortsUnlocked()
 			if existing, ok := doc.Allocations[workerKey]; ok {
+				if pid > 0 && existing.PID == 0 {
+					existing.PID = pid
+					existing.UpdatedAt = time.Now().UnixMilli()
+					doc.Allocations[workerKey] = existing
+					if err := savePortsUnlocked(doc); err != nil {
+						return err
+					}
+				}
 				result = existing
 				return nil
 			}
@@ -163,6 +175,7 @@ func allocateWorkerPorts(workerKey, projectID string) (PortAllocation, error) {
 			alloc := PortAllocation{
 				WorkerKey: workerKey,
 				ProjectID: projectID,
+				PID:       pid,
 				Start:     start,
 				End:       end,
 				Size:      portBlockSize,
@@ -978,6 +991,7 @@ func runAgentDelegate(rest []string) int {
 		boundary       string
 		envAllow       string
 		reqID          string
+		workerPID      int
 		dryRun         bool
 		waitFlag       bool
 		noWorktree     bool
@@ -1056,6 +1070,16 @@ func runAgentDelegate(rest []string) int {
 			targetBranch = strings.TrimSpace(v)
 		case "--no-worktree":
 			noWorktree = true
+		case "--pid":
+			v, ok := parseFlagVal(&i, name, inlineVal, hasInline)
+			if !ok {
+				return outErr("usage", "Missing value for --pid")
+			}
+			p, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil || p <= 0 {
+				return outErr("usage", fmt.Sprintf("Invalid --pid value %q (must be positive integer)", v))
+			}
+			workerPID = p
 		case "--gate":
 			v, ok := parseFlagVal(&i, name, inlineVal, hasInline)
 			if !ok {
@@ -1387,7 +1411,7 @@ func runAgentDelegate(rest []string) int {
 		return outErr("invalid_worktree_base", fmt.Sprintf("Worktree path %q must be outside git repository %q.", worktreePath, repoRoot))
 	}
 
-	portAlloc, err := allocateWorkerPorts(workerKey, projID)
+	portAlloc, err := allocateWorkerPorts(workerKey, projID, workerPID)
 	if err != nil {
 		_ = releaseIdempotency(reqID)
 		return outErr("port_allocation_failed", err.Error())
@@ -1483,6 +1507,7 @@ func runAgentDelegate(rest []string) int {
 		Gate:              gate,
 		PortStart:         portAlloc.Start,
 		PortEnd:           portAlloc.End,
+		PID:               workerPID,
 		SandboxMode:       sandboxPlan.Mode,
 		WorkerStatus:      "spawning",
 		RequestID:         reqID,

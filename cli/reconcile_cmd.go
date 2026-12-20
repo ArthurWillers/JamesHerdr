@@ -227,6 +227,7 @@ func runReconcileLogic(projectID string, dryRun bool) (ReconcileSummary, error) 
 
 	now := time.Now().UnixMilli()
 	workerStatusByKey := map[string]string{}
+	workerPIDByKey := map[string]int{}
 	interruptedKeys := map[string]bool{}
 	var allWorkers []WorkerRecord
 
@@ -250,6 +251,9 @@ func runReconcileLogic(projectID string, dryRun bool) (ReconcileSummary, error) 
 				dirty = true
 			}
 			workerStatusByKey[w.WorkerKey] = w.WorkerStatus
+			if w.PID > 0 {
+				workerPIDByKey[w.WorkerKey] = w.PID
+			}
 			if strings.EqualFold(strings.TrimSpace(w.WorkerStatus), "interrupted") {
 				interruptedKeys[w.WorkerKey] = true
 			}
@@ -281,7 +285,11 @@ func runReconcileLogic(projectID string, dryRun bool) (ReconcileSummary, error) 
 				continue
 			}
 			reason := ""
-			if alloc.PID > 0 && !isPIDAliveFunc(alloc.PID) {
+			pid := alloc.PID
+			if pid == 0 {
+				pid = workerPIDByKey[alloc.WorkerKey]
+			}
+			if pid > 0 && !isPIDAliveFunc(pid) {
 				reason = "pid_dead"
 			} else if st, ok := workerStatusByKey[alloc.WorkerKey]; ok {
 				if isReleasedPortWorkerStatus(st) {
@@ -296,7 +304,7 @@ func runReconcileLogic(projectID string, dryRun bool) (ReconcileSummary, error) 
 			summary.ReleasedPorts = append(summary.ReleasedPorts, ReconciledReleasedPort{
 				WorkerKey: alloc.WorkerKey,
 				ProjectID: alloc.ProjectID,
-				PID:       alloc.PID,
+				PID:       pid,
 				Start:     alloc.Start,
 				End:       alloc.End,
 				Reason:    reason,

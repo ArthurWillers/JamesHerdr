@@ -35,6 +35,7 @@ type WorkerRecord struct {
 	Gate              string `json:"gate,omitempty"`
 	PortStart         int    `json:"portStart,omitempty"`
 	PortEnd           int    `json:"portEnd,omitempty"`
+	PID               int    `json:"pid,omitempty"`
 	SandboxMode       string `json:"sandboxMode,omitempty"`
 	GateVerdict       string `json:"gateVerdict,omitempty"`
 	GateExitCode      *int   `json:"gateExitCode,omitempty"`
