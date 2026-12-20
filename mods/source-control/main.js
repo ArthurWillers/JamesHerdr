@@ -628,6 +628,7 @@ fi
       this.conflicts = snap.conflicts;
       this.staged = snap.staged;
       this.unstaged = snap.unstaged;
+      setShared("james.sourceControl.changedCount", this.staged.length + this.unstaged.length);
       this.stashes = snap.stashes;
       this.commits = snap.commits;
       this.lanes = snap.lanes;
@@ -636,6 +637,7 @@ fi
       this.conflicts = [];
       this.staged = [];
       this.unstaged = [];
+      setShared("james.sourceControl.changedCount", 0);
       this.stashes = [];
       this.commits = [];
       this.lanes = 1;
@@ -887,6 +889,7 @@ fi
         this.conflicts = conflicts;
         this.staged = staged;
         this.unstaged = unstaged;
+        setShared("james.sourceControl.changedCount", staged.length + unstaged.length);
         this.stashes = stashes;
         this.commits = commits;
         this.lanes = lanes;

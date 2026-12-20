@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { layout, run, theme } from "herdr";
+import { layout, run, theme, shared, keys, window } from "herdr";
 import { tr } from "./i18n.js";
 
 const ITEMS = [
@@ -50,6 +50,69 @@ function find(node, id) {
   return null;
 }
 
+function formatKey(b) {
+  if (!b?.keys) return "";
+  const mac = window()?.platform === "macos";
+  const mod = {
+    cmd: mac ? "⌘" : "Ctrl+",
+    ctrl: mac ? "⌃" : "Ctrl+",
+    shift: mac ? "⇧" : "Shift+",
+    alt: mac ? "⌥" : "Alt+",
+    option: mac ? "⌥" : "Alt+",
+  };
+  const parts = b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b.keys.split("-");
+  return parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
+}
+
+function panelKeyHint(id) {
+  const list = keys();
+  if (!Array.isArray(list)) return "";
+  const b = list.find(
+    (k) =>
+      k?.action === `show-panel-${id}` ||
+      k?.action === `layout.select:panel-body:${id}` ||
+      k?.action === `activity-bar.${id}`,
+  );
+  return formatKey(b);
+}
+
+const ACTIVE_OR_BLOCKED_WORKER_STATUS = new Set([
+  "running",
+  "active",
+  "in_progress",
+  "working",
+  "blocked",
+  "interrupted",
+  "stuck",
+  "failed",
+  "error",
+]);
+
+function badgeCountFor(id) {
+  if (id === "tasks") {
+    const workers = shared("james.snapshot.workers");
+    if (!Array.isArray(workers)) return 0;
+    return workers.filter((w) => ACTIVE_OR_BLOCKED_WORKER_STATUS.has(w?.workerStatus)).length;
+  }
+  if (id === "source-control") {
+    const n = Number(shared("james.sourceControl.changedCount")) || 0;
+    return n > 0 ? n : 0;
+  }
+  if (id === "todos") {
+    const data = shared("james-todos.data");
+    if (!data || typeof data !== "object") return 0;
+    let n = 0;
+    for (const list of Object.values(data)) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (item && !item.done && item.priority === "high") n++;
+      }
+    }
+    return n;
+  }
+  return 0;
+}
+
 export default class ActivityBar extends View {
   init() {
     this.hoveredTip = null;
@@ -75,6 +138,10 @@ export default class ActivityBar extends View {
       .children(
         ITEMS.map((item) => {
           const on = activeId === item.id;
+          const badge = badgeCountFor(item.id);
+          const badgeLabel = badge > 99 ? "99+" : String(badge);
+          const keyHint = panelKeyHint(item.id);
+          const tipText = keyHint ? `${keyHint}  ${tr(item.labelKey)}` : tr(item.labelKey);
           const btn = h_flex()
             .id(`activity-${item.id}`)
             .w(30)
@@ -118,6 +185,26 @@ export default class ActivityBar extends View {
               svg(item.icon)
                 .size(16)
                 .text_color(on ? t.foreground : t.muted)
+            )
+            .when(badge > 0, (e) =>
+              e.child(
+                div()
+                  .absolute()
+                  .top(1)
+                  .right(1)
+                  .min_w(13)
+                  .h(13)
+                  .px(3)
+                  .rounded(7)
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .bg(item.id === "todos" ? (t.blocked ?? "#f14c4c") : (t.accent ?? t.selected))
+                  .text_size(8.5)
+                  .font_weight(700)
+                  .text_color(t.background ?? "#111")
+                  .child(badgeLabel)
+              )
             );
 
           return Popup.new(`tip-act-${item.id}`, btn)
@@ -134,7 +221,7 @@ export default class ActivityBar extends View {
                   .bg(t.popover ?? t.surface)
                   .text_size(11.5)
                   .text_color(t.foreground)
-                  .child(tr(item.labelKey))
+                  .child(tipText)
               )
             );
         })
