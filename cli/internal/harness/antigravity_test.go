@@ -357,3 +357,17 @@ func TestMatchesFoldersStrictScoping(t *testing.T) {
 		t.Errorf("chat with empty workspaces should not match project filter")
 	}
 }
+
+func TestParseAnnotationPbtxtSingleLine(t *testing.T) {
+	raw := `title:"JamesHerdr Project \"Setup\"" last_user_view_time:{seconds:1797809275 nanos:134829850} marked_as_unread:false pinned:true tags:"alpha" tags:"beta"`
+	ann := parseAnnotationPbtxt(raw)
+	if ann.Title != `JamesHerdr Project "Setup"` {
+		t.Fatalf("title = %q, want %q", ann.Title, `JamesHerdr Project "Setup"`)
+	}
+	if !ann.Pinned {
+		t.Fatalf("expected pinned=true")
+	}
+	if len(ann.Tags) != 2 || ann.Tags[0] != "alpha" || ann.Tags[1] != "beta" {
+		t.Fatalf("tags = %v, want [alpha beta]", ann.Tags)
+	}
+}

@@ -130,34 +130,99 @@ func (a *AntigravityAdapter) readAnnotationPbtxt(convID string) pbtxtAnnotation 
 	if err != nil {
 		return pbtxtAnnotation{}
 	}
+	return parseAnnotationPbtxt(string(raw))
+}
+
+func parseAnnotationPbtxt(text string) pbtxtAnnotation {
 	var ann pbtxtAnnotation
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	i := 0
+	n := len(text)
+	for i < n {
+		for i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') {
+			i++
 		}
-		colon := strings.IndexByte(line, ':')
-		if colon < 0 {
-			continue
+		if i >= n {
+			break
 		}
-		k := strings.TrimSpace(line[:colon])
-		v := strings.TrimSpace(line[colon+1:])
-		switch k {
-		case "title":
-			if unq, err := strconv.Unquote(v); err == nil {
-				ann.Title = unq
-			} else {
-				ann.Title = strings.Trim(v, `"`)
+		kStart := i
+		for i < n && (text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z' || text[i] >= '0' && text[i] <= '9' || text[i] == '_') {
+			i++
+		}
+		key := text[kStart:i]
+		for i < n && (text[i] == ' ' || text[i] == '\t') {
+			i++
+		}
+		if i >= n || text[i] != ':' {
+			// Skip unrecognized token.
+			for i < n && text[i] != ' ' && text[i] != '\t' && text[i] != '\n' && text[i] != '\r' {
+				i++
 			}
+			continue
+		}
+		i++ // skip ':'
+		for i < n && (text[i] == ' ' || text[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		var val string
+		quoted := false
+		if text[i] == '"' {
+			quoted = true
+			start := i
+			i++
+			for i < n {
+				if text[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if text[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			rawVal := text[start:i]
+			if unq, err := strconv.Unquote(rawVal); err == nil {
+				val = unq
+			} else {
+				val = strings.Trim(rawVal, `"`)
+			}
+		} else if text[i] == '{' {
+			depth := 0
+			for i < n {
+				if text[i] == '{' {
+					depth++
+				} else if text[i] == '}' {
+					depth--
+					if depth == 0 {
+						i++
+						break
+					}
+				}
+				i++
+			}
+			continue
+		} else {
+			start := i
+			for i < n && text[i] != ' ' && text[i] != '\t' && text[i] != '\n' && text[i] != '\r' {
+				i++
+			}
+			val = text[start:i]
+		}
+		switch key {
+		case "title":
+			ann.Title = val
 		case "archived":
-			ann.Archived = (v == "true" || v == "1")
+			ann.Archived = (val == "true" || val == "1")
 		case "pinned":
-			ann.Pinned = (v == "true" || v == "1")
+			ann.Pinned = (val == "true" || val == "1")
 		case "starred":
-			ann.Starred = (v == "true" || v == "1")
+			ann.Starred = (val == "true" || val == "1")
 		case "tags":
-			if unq, err := strconv.Unquote(v); err == nil {
-				ann.Tags = append(ann.Tags, unq)
+			if quoted || val != "" {
+				ann.Tags = append(ann.Tags, val)
 			}
 		}
 	}
