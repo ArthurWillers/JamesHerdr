@@ -225,8 +225,7 @@ export class Lists {
     this.lastRoutinesShared = "";
     this.lastRunbookDisk = "";
     this.lastRunbookShared = "";
-    this.pendingAttachProjId = null;
-    this.pendingSpaceIdsBefore = null;
+    this.pendingAttach = null;
     this.pendingLaunchSpec = null;
     this.lastProjectLaunchAt = 0;
     if (!checking()) {
@@ -243,6 +242,9 @@ export class Lists {
       cx.timer.every(15000, (timerCx) => this.tickRoutines(timerCx));
       cx.timer.every(2000, (timerCx) => this.pollCliBridge(timerCx));
       cx.timer.every(250, (timerCx) => {
+        if (this.pendingAttach) {
+          this.tryResolvePendingAttach(spaces(), timerCx);
+        }
         const req = shared("james.projectLaunchReq");
         if (req && req.at !== this.lastProjectLaunchAt) {
           this.handleProjectLaunchReq(req, timerCx);
@@ -380,8 +382,7 @@ export class Lists {
         ...(launch.task ? { task: launch.task } : {}),
       });
     } else {
-      this.pendingAttachProjId = proj.id;
-      this.pendingSpaceIdsBefore = new Set(openSpaces.map((s) => s.id));
+      this.queuePendingAttach(proj.id, folder, proj.machine ?? null, openSpaces.map((s) => s.id), cx);
       this.pendingLaunchSpec = null;
       run("space.new", {
         ...(folder ? { folder } : {}),
@@ -391,8 +392,6 @@ export class Lists {
         argv: finalArgv,
         ...(launch.task ? { task: launch.task } : {}),
       });
-      cx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
-      cx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
     }
 
     // Initialize lead ledger in background (non-blocking).
@@ -423,8 +422,7 @@ export class Lists {
           ? home()
           : rawFolder
       : rawFolder;
-    this.pendingAttachProjId = proj.id;
-    this.pendingSpaceIdsBefore = new Set(spaces().map((s) => s.id));
+    this.queuePendingAttach(proj.id, folder, proj.machine ?? null, spaces().map((s) => s.id), cx);
     this.pendingLaunchSpec = null;
     run("layout.select", { stack: "center-stage", child: "work" });
     const spaceArgs = {
@@ -443,10 +441,60 @@ export class Lists {
       if (launch.task) spaceArgs.task = launch.task;
     }
     run("space.new", spaceArgs);
-    // Attach fast (120ms, then 600ms) so the space lands in the project
-    // almost immediately instead of lingering standalone until the 2s poll.
-    cx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
-    cx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
+  }
+
+  queuePendingAttach(projId, expectedFolder, machine, beforeIds, cx) {
+    const strip = (p) => String(p || "").replace(/\/+$/, "");
+    const token = Date.now() + Math.random();
+    this.pendingAttach = {
+      token,
+      projId,
+      folder: strip(expectedFolder),
+      machine: machine || null,
+      beforeIds: new Set(beforeIds),
+      at: Date.now(),
+    };
+    cx.timer.after(2000, () => {
+      if (this.pendingAttach?.token === token) {
+        console.warn(`[better-sidebar] pendingAttach timed out after 2s for project ${projId} (folder=${expectedFolder || ""})`);
+        this.pendingAttach = null;
+      }
+    });
+  }
+
+  tryResolvePendingAttach(spList, cx) {
+    const pa = this.pendingAttach;
+    if (!pa) return;
+    const strip = (p) => String(p || "").replace(/\/+$/, "");
+    const candidates = spList.filter((s) => !pa.beforeIds.has(s.id));
+    if (!candidates.length) return;
+    const matchFolder = (s) => {
+      if (!pa.folder || !s.folder) return false;
+      const sf = strip(s.folder);
+      return sf === pa.folder || sf.startsWith(`${pa.folder}/`);
+    };
+    const added =
+      candidates.find((s) => (s.machine ?? null) === pa.machine && matchFolder(s)) ??
+      (pa.folder ? null : candidates.find((s) => (s.machine ?? null) === pa.machine));
+    if (!added) return;
+    this.pendingAttach = null;
+    this.pendingLaunchSpec = null;
+    const cur = shared("james.projects.v2") ?? { version: 2, projects: [] };
+    const next = {
+      version: 2,
+      projects: (cur.projects ?? []).map((p) =>
+        p.id === pa.projId
+          ? { ...p, collapsed: false, spaceIds: [...new Set([...(p.spaceIds ?? []), added.id])] }
+          : p,
+      ),
+    };
+    setShared("james.projects.v2", next);
+    const dir = `${home()}/.local/share/james-herdr`;
+    cx.spawn(async () => {
+      try {
+        await writeJsonAtomic(`${dir}/projects.json`, next);
+      } catch {}
+    });
   }
 
   launchCentralAgent(customPrompt = "", cx = null) {
@@ -547,30 +595,7 @@ export class Lists {
     const spList = spaces();
     const paneList = panes();
     // If a CLI `space new --project ...` or Project `+` menu just created a space, auto-attach it!
-    if (this.pendingAttachProjId && this.pendingSpaceIdsBefore) {
-      const added = spList.find((s) => !this.pendingSpaceIdsBefore.has(s.id));
-      if (added) {
-        const projId = this.pendingAttachProjId;
-        this.pendingAttachProjId = null;
-        this.pendingSpaceIdsBefore = null;
-        this.pendingLaunchSpec = null;
-        const cur = shared("james.projects.v2") ?? { version: 2, projects: [] };
-        const next = {
-          version: 2,
-          projects: (cur.projects ?? []).map((p) =>
-            p.id === projId
-              ? { ...p, collapsed: false, spaceIds: [...new Set([...(p.spaceIds ?? []), added.id])] }
-              : p,
-          ),
-        };
-        setShared("james.projects.v2", next);
-        cx.spawn(async () => {
-          try {
-            await writeJsonAtomic(`${dir}/projects.json`, next);
-          } catch {}
-        });
-      }
-    }
+    this.tryResolvePendingAttach(spList, cx);
     // Folder sweep: a space created directly in a project folder (dashboard,
     // new-menu, CLI without --project) belongs to that project — the same
     // folder-prefix membership notes/todos/runbook already use. Attach any
@@ -840,14 +865,6 @@ export class Lists {
                 const projForNew = cmd.projectId
                   ? (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === cmd.projectId)
                   : null;
-                if (cmd.projectId) {
-                  this.pendingAttachProjId = cmd.projectId;
-                  this.pendingSpaceIdsBefore = new Set(spaces().map((s) => s.id));
-                }
-                run("layout.select", { stack: "center-stage", child: "work" });
-                // Open directly in the selected project: folder/machine fall
-                // back to the project's, machine always explicit ("" = local)
-                // so a remote focused space can't hijack the new space.
                 const rawFolder = cmd.folder || projForNew?.folders?.[0]?.path || "";
                 const newFolder =
                   rawFolder === "~"
@@ -855,13 +872,24 @@ export class Lists {
                     : rawFolder.startsWith("~/")
                       ? `${home()}/${rawFolder.slice(2)}`
                       : rawFolder || home();
+                if (cmd.projectId) {
+                  this.queuePendingAttach(
+                    cmd.projectId,
+                    newFolder,
+                    cmd.machine ?? projForNew?.machine ?? null,
+                    spaces().map((s) => s.id),
+                    spawnCx,
+                  );
+                }
+                run("layout.select", { stack: "center-stage", child: "work" });
+                // Open directly in the selected project: folder/machine fall
+                // back to the project's, machine always explicit ("" = local)
+                // so a remote focused space can't hijack the new space.
                 run("space.new", {
                   folder: newFolder,
                   ...(cmd.name ? { name: cmd.name } : {}),
                   machine: cmd.machine ?? projForNew?.machine ?? "",
                 });
-                spawnCx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
-                spawnCx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
               } else if (cmd.action === "space.select" && cmd.spaceId) {
                 run("layout.select", { stack: "center-stage", child: "work" });
                 run("space.select", { id: cmd.spaceId });
@@ -927,11 +955,16 @@ export class Lists {
                       const projForLaunch = cmd.projectId
                         ? (shared("james.projects.v2")?.projects ?? []).find((pr) => pr.id === cmd.projectId)
                         : null;
-                      if (cmd.projectId) {
-                        this.pendingAttachProjId = cmd.projectId;
-                        this.pendingSpaceIdsBefore = new Set(openSpaces.map((s) => s.id));
-                      }
                       const launchFolder = cmd.folder || cmd.worktreePath || cmd.cwd || home();
+                      if (cmd.projectId) {
+                        this.queuePendingAttach(
+                          cmd.projectId,
+                          launchFolder,
+                          cmd.machine ?? projForLaunch?.machine ?? null,
+                          openSpaces.map((s) => s.id),
+                          spawnCx,
+                        );
+                      }
                       run("space.new", {
                         ...(cmd.projectName ? { name: cmd.projectName } : {}),
                         folder: launchFolder,
@@ -942,8 +975,6 @@ export class Lists {
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
                       });
-                      spawnCx.timer.after(120, (timerCx) => this.pollCliBridge(timerCx));
-                      spawnCx.timer.after(600, (timerCx) => this.pollCliBridge(timerCx));
                     } else {
                       const launchFolder = cmd.folder || cmd.worktreePath || cmd.cwd || "";
                       run("tab.new", {
