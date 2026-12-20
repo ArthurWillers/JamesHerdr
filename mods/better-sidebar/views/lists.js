@@ -241,15 +241,7 @@ export class Lists {
       this.pollCliBridge(cx);
       cx.timer.every(15000, (timerCx) => this.tickRoutines(timerCx));
       cx.timer.every(2000, (timerCx) => this.pollCliBridge(timerCx));
-      cx.timer.every(250, (timerCx) => {
-        if (this.pendingAttach) {
-          this.tryResolvePendingAttach(spaces(), timerCx);
-        }
-        const req = shared("james.projectLaunchReq");
-        if (req && req.at !== this.lastProjectLaunchAt) {
-          this.handleProjectLaunchReq(req, timerCx);
-        }
-      });
+      // james.projectLaunchReq and pendingAttach are consumed reactively in render(cx).
       cx.spawn(async (spawnCx) => {
         for (;;) {
           const cmd = await nextCommand();
@@ -1296,6 +1288,15 @@ export class Lists {
   }
 
   render(cx) {
+    if (!checking()) {
+      if (this.pendingAttach) {
+        cx.timer.after(0, (timerCx) => this.tryResolvePendingAttach(spaces(), timerCx));
+      }
+      const req = shared("james.projectLaunchReq");
+      if (req && req.at !== this.lastProjectLaunchAt) {
+        cx.timer.after(0, (timerCx) => this.handleProjectLaunchReq(req, timerCx));
+      }
+    }
     const t = theme();
     const collapsed = this.spaces.collapsed();
     const root = v_flex()

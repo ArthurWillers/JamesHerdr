@@ -106,7 +106,7 @@ class BetterAlerts extends View {
       for (const problem of problems) console.warn(`better-alerts mod.json settings: ${problem}`);
       cx.notify();
     });
-    cx.timer.every(CHECK_MS, () => this.check());
+    // Consumed reactively in render(cx): Herdr re-renders mods on shared(), agents(), and terminals() changes.
   }
 
   // Posts for each agent whose status changed since the last look, including a new agent's
@@ -315,7 +315,10 @@ class BetterAlerts extends View {
     }
   }
 
-  render() {
+  render(cx) {
+    if (!checking() && (this.platform === "linux" || this.platform === "macos")) {
+      cx.timer.after(0, () => this.check());
+    }
     return div();
   }
 }

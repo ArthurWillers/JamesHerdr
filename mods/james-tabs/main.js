@@ -89,13 +89,7 @@ export default class Tabs extends View {
     this.dragTarget = null;
     this.scroll = ScrollHandle.new();
     if (!checking()) {
-      cx.timer.every(100, (timerCx) => {
-        const req = shared("james.detachRequest");
-        if (req?.terminal) {
-          setShared("james.detachRequest", null);
-          this.detachPaneToTab(req.terminal, timerCx);
-        }
-      });
+      // james.detachRequest is consumed reactively in render(cx).
     }
     cx.spawn(async () => {
       try {
@@ -354,7 +348,14 @@ export default class Tabs extends View {
     cx.timer.after(40, attach);
   }
 
-  render() {
+  render(cx) {
+    if (!checking()) {
+      const detachReq = shared("james.detachRequest");
+      if (detachReq?.terminal) {
+        setShared("james.detachRequest", null);
+        cx.timer.after(0, (timerCx) => this.detachPaneToTab(detachReq.terminal, timerCx));
+      }
+    }
     const t = theme();
     const allSpaces = spaces();
     const space = allSpaces.find(p => p.active);
