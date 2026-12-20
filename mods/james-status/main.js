@@ -332,7 +332,8 @@ export default class WorkspaceStatus extends View {
     }
     if (proj?.id) {
       args.push("--project", proj.id);
-    } else if (cwd) {
+    }
+    if (cwd) {
       args.push("--cwd", cwd);
     }
     this.inFlight = true;

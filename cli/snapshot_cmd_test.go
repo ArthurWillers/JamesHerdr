@@ -155,3 +155,82 @@ func TestReadProgressTailAndLeadRev(t *testing.T) {
 		t.Fatal("expected rev to change when workerMeta is added")
 	}
 }
+
+type fakeSnapshotAdapter struct {
+	harness.Adapter
+	id        string
+	byFolder  map[string]*harness.SessionStatus
+	byFolders *harness.SessionStatus
+	calls     []harness.StatusFilter
+}
+
+func (f *fakeSnapshotAdapter) ID() string { return f.id }
+func (f *fakeSnapshotAdapter) Info() harness.HarnessInfo {
+	return harness.HarnessInfo{ID: f.id, Name: "Fake", Installed: true}
+}
+func (f *fakeSnapshotAdapter) Detect() (bool, string, string) {
+	return true, "/bin/fake", "1.0"
+}
+func (f *fakeSnapshotAdapter) GetStatus(filter harness.StatusFilter) (*harness.SessionStatus, error) {
+	f.calls = append(f.calls, filter)
+	if len(filter.Folders) == 0 && filter.Folder != "" {
+		if st, ok := f.byFolder[filter.Folder]; ok {
+			return st, nil
+		}
+		return &harness.SessionStatus{Harness: f.id, Status: "none"}, nil
+	}
+	if f.byFolders != nil {
+		return f.byFolders, nil
+	}
+	return &harness.SessionStatus{Harness: f.id, Status: "none"}, nil
+}
+func (f *fakeSnapshotAdapter) ListSubagents(convID string) ([]harness.SubagentRun, error) {
+	return []harness.SubagentRun{{ID: "sub-" + convID, Kind: "subagent", Status: "running"}}, nil
+}
+func (f *fakeSnapshotAdapter) ListArtifacts(convID string) ([]harness.Artifact, error) {
+	return nil, nil
+}
+func (f *fakeSnapshotAdapter) ListConversations(filter harness.ConvFilter) ([]harness.Conversation, error) {
+	return nil, nil
+}
+
+func TestCollectSnapshotAnchorsToFocusedFolder(t *testing.T) {
+	fake := &fakeSnapshotAdapter{
+		id: "fake",
+		byFolder: map[string]*harness.SessionStatus{
+			"/proj/folderB": {Harness: "fake", ConversationID: "conv-b", Title: "B", Status: "running"},
+		},
+		byFolders: &harness.SessionStatus{Harness: "fake", ConversationID: "conv-a", Title: "A", Status: "idle"},
+	}
+	reg := harness.NewDefaultRegistry("")
+	reg.Register(fake)
+
+	// Exact focused folder matches conv-b even when project Folders includes folderA first.
+	d, err := collectSnapshot(reg, snapshotReq{
+		Harness: "fake",
+		Folder:  "/proj/folderB",
+		Folders: []string{"/proj/folderA", "/proj/folderB"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("collectSnapshot: %v", err)
+	}
+	if d.Harness == nil || d.Harness.ConversationID != "conv-b" {
+		t.Fatalf("expected conv-b, got %+v", d.Harness)
+	}
+	if d.Subagents.ConversationID != "conv-b" {
+		t.Fatalf("expected subagents anchored to conv-b, got %s", d.Subagents.ConversationID)
+	}
+
+	// Unknown focused folder falls back to project Folders -> conv-a.
+	d2, err := collectSnapshot(reg, snapshotReq{
+		Harness: "fake",
+		Folder:  "/proj/unknown",
+		Folders: []string{"/proj/folderA", "/proj/folderB"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("collectSnapshot fallback: %v", err)
+	}
+	if d2.Harness == nil || d2.Harness.ConversationID != "conv-a" {
+		t.Fatalf("expected fallback conv-a, got %+v", d2.Harness)
+	}
+}

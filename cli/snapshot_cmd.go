@@ -226,11 +226,24 @@ func collectSnapshot(reg *harness.Registry, req snapshotReq, workers []WorkerRec
 	if err != nil {
 		return nil, err
 	}
-	st, serr := ad.GetStatus(harness.StatusFilter{
-		ConversationID: req.ConvID,
-		Folder:         req.Folder,
-		Folders:        req.Folders,
-	})
+	var st *harness.SessionStatus
+	var serr error
+	if req.ConvID == "" && req.Folder != "" && len(req.Folders) > 0 {
+		// Prefer the focused space's exact cwd before falling back to all project folders.
+		st, serr = ad.GetStatus(harness.StatusFilter{Folder: req.Folder})
+		if serr != nil || st == nil || st.ConversationID == "" {
+			st, serr = ad.GetStatus(harness.StatusFilter{
+				Folder:  req.Folder,
+				Folders: req.Folders,
+			})
+		}
+	} else {
+		st, serr = ad.GetStatus(harness.StatusFilter{
+			ConversationID: req.ConvID,
+			Folder:         req.Folder,
+			Folders:        req.Folders,
+		})
+	}
 	if serr != nil {
 		st = nil
 	}
