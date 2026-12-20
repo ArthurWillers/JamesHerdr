@@ -1581,10 +1581,17 @@ func runAgentDelegate(rest []string) int {
 	}
 
 	spawnPrompt := buildWorkerSpawnPrompt(rec, projName, boundary)
+	memInstalled := findAiMemoryBin() != ""
+	memRunning := memInstalled && isAiMemoryRunning()
+	memEnabled := aiMemoryDefaultEnabled(loadConfig(), memInstalled, memRunning)
+	if memBrief := aiMemorySearchBrief(strings.TrimSpace(projName+" "+role), 6); memBrief != "" {
+		spawnPrompt = "Project memory context:\n" + memBrief + "\n\n" + spawnPrompt
+	}
 
 	launchPayload := map[string]any{
 		"action":    "agent.launch",
 		"central":   false,
+		"memory":    memEnabled,
 		"workerKey": workerKey,
 		"role":      role,
 		"branch":    branch,

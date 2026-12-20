@@ -1348,6 +1348,19 @@ func runAgentMergeWorker(rest []string) int {
 		rec.MergedAt = now
 		markWorkerTaskMerged(rec.ProjectID, rec.WorkerKey, mergeSHA)
 
+		var touchedFiles []string
+		if rec.RepoRoot != "" && rec.BaseSHA != "" && workerHeadSHA != "" {
+			if out, _, gErr := gitExec(rec.RepoRoot, "diff", "--name-only", rec.BaseSHA, workerHeadSHA); gErr == nil {
+				for _, f := range strings.Split(strings.TrimSpace(out), "\n") {
+					if f = strings.TrimSpace(f); f != "" {
+						touchedFiles = append(touchedFiles, f)
+					}
+				}
+			}
+		}
+		memSummary := fmt.Sprintf("Merged into %s (%s, %s)", effectiveTarget, strategy, shortSHA(mergeSHA))
+		memRecorded, memNote := recordWorkerOutcomeToMemory(rec, "merged", memSummary, touchedFiles)
+
 		result := map[string]any{
 			"workerKey":         rec.WorkerKey,
 			"branch":            rec.Branch,
@@ -1360,6 +1373,8 @@ func runAgentMergeWorker(rest []string) int {
 			"rollbackPolicy":    "git_revert_only",
 			"checklist":         checklist,
 			"status":            "merged",
+			"memoryRecorded":    memRecorded,
+			"memoryNote":        memNote,
 		}
 		if gateRes != nil {
 			result["gateResult"] = gateRes

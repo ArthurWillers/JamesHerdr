@@ -908,16 +908,26 @@ func runAgentHandoff(rest []string) int {
 	sandboxPlan := buildSandboxPlan(rec.WorktreePath, rec.ProgressPath, workerEnv, targetID)
 	workerEnv = sandboxPlan.Env
 
+	memSummary := fmt.Sprintf("Handoff from %s to %s at %s", nonEmptyStr(sourceID, "unknown"), targetID, shortSHA(headSHA))
+	memRecorded, memNote := recordWorkerOutcomeToMemory(rec, "handoff", memSummary, dirtyFiles)
+	memBrief := aiMemorySearchBrief(strings.TrimSpace(rec.WorkerKey+" "+rec.Role), 6)
+
 	handoffPrompt := fmt.Sprintf(
 		"HANDOFF for worker %s from %s -> %s.\nRead the handoff package at %s (and artifacts: tarefa=%s, entrega=%s, veredito=%s).\nWorktree: %s | Branch: %s | HEAD: %s\n\nVerbatim User Request:\n%s\n",
 		rec.WorkerKey, nonEmptyStr(sourceID, "unknown"), targetID,
 		packagePath, paths.Tarefa, paths.Entrega, paths.Veredito,
 		rec.WorktreePath, rec.Branch, shortSHA(headSHA), verbatim,
 	)
+	if memBrief != "" {
+		handoffPrompt = "Project memory context:\n" + memBrief + "\n\n" + handoffPrompt
+	}
 
+	memInstalled := findAiMemoryBin() != ""
+	memRunning := memInstalled && isAiMemoryRunning()
 	launchPayload := map[string]any{
 		"action":         "agent.launch",
 		"central":        false,
+		"memory":         aiMemoryDefaultEnabled(loadConfig(), memInstalled, memRunning),
 		"handoff":        true,
 		"handoffFrom":    sourceID,
 		"handoffPackage": packagePath,
@@ -963,6 +973,8 @@ func runAgentHandoff(rest []string) int {
 
 	res := map[string]any{
 		"workerKey":           rec.WorkerKey,
+		"memoryRecorded":      memRecorded,
+		"memoryNote":          memNote,
 		"sourceHarness":       sourceID,
 		"targetHarness":       targetID,
 		"targetIsStub":        false,
