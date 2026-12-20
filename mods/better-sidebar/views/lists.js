@@ -334,6 +334,7 @@ export class Lists {
   }
 
   syncSpaceTracking(cx) {
+    this._spaceTrackingQueued = false;
     const current = spaces();
     const curIds = new Set(current.map((s) => s.id));
     const active = current.find((s) => s.active)?.id ?? null;
@@ -1539,7 +1540,10 @@ export class Lists {
 
   render(cx) {
     if (!checking()) {
-      this.syncSpaceTracking(cx);
+      if (!this._spaceTrackingQueued) {
+        this._spaceTrackingQueued = true;
+        cx.timer.after(0, (timerCx) => this.syncSpaceTracking(timerCx));
+      }
       if (this.pendingAttach) {
         cx.timer.after(0, (timerCx) => this.tryResolvePendingAttach(spaces(), timerCx));
       }
