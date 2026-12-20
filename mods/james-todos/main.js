@@ -30,6 +30,16 @@ import {
 } from "herdr";
 import { tr } from "./i18n.js";
 
+const UNDO_TTL_MS = 5000;
+function pushUndo(entry) {
+  const now = Date.now();
+  const active = (Array.isArray(shared("james.undo")) ? shared("james.undo") : []).filter(
+    (item) => item && typeof item.expiresAt === "number" && item.expiresAt > now
+  );
+  const next = { ...entry, id: `undo-${now}-${Math.random().toString(36).slice(2, 7)}`, expiresAt: now + UNDO_TTL_MS };
+  setShared("james.undo", [next, ...active].slice(0, 10));
+}
+
 function notify(opts) {
   appNotify(opts);
   const q = shared("better-alerts.queue");
@@ -155,6 +165,7 @@ export default class JamesTodos extends View {
     this.agentCliReady = false;
     this.settingUpCli = false;
     this.lastDiskJson = null;
+    this.lastDirtySeen = Number(shared("james-todos.dirty")) || 0;
 
     this.input = InputState.new({ placeholder: "Add a to-do (!high @tomorrow)" });
     this.input.on("submit", (_ev, cx) => this.addTodo(cx));
@@ -373,13 +384,25 @@ export default class JamesTodos extends View {
   }
 
   toggleTodo(bucket, id, cx) {
-    const list = (this.getData()[bucket] ?? []).map((item) =>
+    const prevList = this.getData()[bucket] ?? [];
+    const target = prevList.find((item) => item.id === id);
+    const list = prevList.map((item) =>
       item.id === id
         ? { ...item, done: !item.done, doneAt: !item.done ? Date.now() : null }
         : item
     );
     this.saveList(bucket, list);
     if (this.botCardId === id) this.botCardId = null;
+    if (target && !target.done) {
+      pushUndo({ kind: "todo.archive", label: target.text, payload: { bucket, todoId: id } });
+      appNotify({
+        title: "Archived to-do",
+        body: `"${String(target.text ?? "").slice(0, 60)}" — Ctrl+Z or Undo within 5s`,
+        level: "info",
+        timeout: UNDO_TTL_MS,
+        action: { name: "better-sidebar.undo" },
+      });
+    }
     cx.notify();
   }
 
@@ -463,10 +486,23 @@ export default class JamesTodos extends View {
   }
 
   deleteTodo(bucket, id, cx) {
-    const list = (this.getData()[bucket] ?? []).filter((item) => item.id !== id);
+    const prevList = this.getData()[bucket] ?? [];
+    const idx = prevList.findIndex((item) => item.id === id);
+    const target = idx >= 0 ? prevList[idx] : null;
+    const list = prevList.filter((item) => item.id !== id);
     this.saveList(bucket, list);
     if (this.expandedNoteId?.id === id) this.expandedNoteId = null;
     if (this.botCardId === id) this.botCardId = null;
+    if (target) {
+      pushUndo({ kind: "todo.delete", label: target.text, payload: { bucket, item: target, index: idx } });
+      appNotify({
+        title: "Deleted to-do",
+        body: `"${String(target.text ?? "").slice(0, 60)}" — Ctrl+Z or Undo within 5s`,
+        level: "info",
+        timeout: UNDO_TTL_MS,
+        action: { name: "better-sidebar.undo" },
+      });
+    }
     cx.notify();
   }
 
@@ -1016,6 +1052,11 @@ export default class JamesTodos extends View {
     const t = theme();
     const info = activeSpaceInfo();
     const data = this.getData();
+    const dirty = Number(shared("james-todos.dirty")) || 0;
+    if (!checking() && dirty !== this.lastDirtySeen) {
+      this.lastDirtySeen = dirty;
+      this.persistToDisk(data);
+    }
     const spaceItems = (data[info.scopeId] ?? []).map((item) => ({ bucket: info.scopeId, item }));
     const generalItems = (data[GLOBAL_KEY] ?? []).map((item) => ({ bucket: GLOBAL_KEY, item }));
     const allItems = Object.entries(data).flatMap(([bucket, list]) =>

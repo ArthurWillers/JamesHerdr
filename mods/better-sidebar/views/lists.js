@@ -28,6 +28,16 @@ import { findNode } from "./find-node.js";
 import { TEXT, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
+import {
+  UNDO_TTL_MS,
+  updateSpaceMru,
+  nextMruSpace,
+  pushClosedSpace,
+  popClosedSpace,
+  pushUndoEntry,
+  takeUndoEntry,
+  nextRegion,
+} from "../keyboard-undo.js";
 
 function notify(opts) {
   appNotify(opts);
@@ -230,6 +240,9 @@ export class Lists {
     this.pendingAttach = null;
     this.pendingLaunchSpec = null;
     this.lastProjectLaunchAt = 0;
+    this.lastSpacesMap = new Map();
+    this.lastActiveSpaceId = null;
+    this.focusRegion = "terminal";
     if (!checking()) {
       cx.spawn(async (spawnCx) => {
         try {
@@ -256,6 +269,16 @@ export class Lists {
           } else if (cmd.startsWith("show-panel-")) {
             run("layout.select", { stack: "panel-body", child: cmd.slice("show-panel-".length) });
             run("layout.show", { id: "panel" });
+          } else if (cmd === "cycle-region") {
+            this.cycleFocusRegion(spawnCx);
+          } else if (cmd === "space-mru") {
+            this.switchMruSpace(1);
+          } else if (cmd === "space-mru-prev") {
+            this.switchMruSpace(-1);
+          } else if (cmd === "reopen-space") {
+            this.reopenLastClosedSpace();
+          } else if (cmd === "undo") {
+            this.performUndo(spawnCx);
           }
         }
       });
@@ -306,6 +329,184 @@ export class Lists {
       ...(gate ? [gate] : []),
       ...(integ ? [integ] : []),
     ].join("\n");
+  }
+
+  syncSpaceTracking(cx) {
+    const current = spaces();
+    const curIds = new Set(current.map((s) => s.id));
+    const active = current.find((s) => s.active)?.id ?? null;
+
+    if (active && active !== this.lastActiveSpaceId) {
+      this.lastActiveSpaceId = active;
+      const mru = updateSpaceMru(shared("james.spaceMru"), active, [...curIds]);
+      setShared("james.spaceMru", mru);
+    }
+
+    if (this.lastSpacesMap.size > 0) {
+      const closedEntries = [];
+      for (const [id, prev] of this.lastSpacesMap.entries()) {
+        if (!curIds.has(id)) {
+          closedEntries.push(prev);
+        }
+      }
+      if (closedEntries.length > 0) {
+        let closedList = shared("james.closedSpaces");
+        let undoList = shared("james.undo");
+        for (const prev of closedEntries) {
+          const entry = {
+            name: prev.named ? prev.name : undefined,
+            folder: prev.folder || "",
+            machine: prev.machine ?? "",
+            label: prev.name || prev.folder || "Space",
+            closedAt: Date.now(),
+          };
+          closedList = pushClosedSpace(closedList, entry);
+          const pushed = pushUndoEntry(
+            undoList,
+            { kind: "space.close", label: entry.label, payload: entry },
+            UNDO_TTL_MS
+          );
+          undoList = pushed.list;
+          appNotify({
+            title: `Closed "${entry.label}"`,
+            body: "Ctrl+Z or Undo within 5s to reopen",
+            level: "info",
+            timeout: UNDO_TTL_MS,
+            action: { name: "better-sidebar.undo" },
+          });
+        }
+        setShared("james.closedSpaces", closedList);
+        setShared("james.undo", undoList);
+        cx?.notify?.();
+      }
+    }
+
+    const nextMap = new Map();
+    for (const s of current) {
+      nextMap.set(s.id, {
+        id: s.id,
+        name: s.name,
+        named: Boolean(s.named),
+        folder: s.folder || "",
+        machine: s.machine ?? null,
+      });
+    }
+    this.lastSpacesMap = nextMap;
+  }
+
+  cycleFocusRegion(cx) {
+    const f = focused();
+    const target = nextRegion({
+      focusInTerminal: Boolean(f?.terminal),
+      lastRegion: this.focusRegion,
+    });
+    this.focusRegion = target;
+    setShared("james.focusRegion", target);
+    if (target === "sidebar") {
+      run("layout.show", { id: "sidebar" });
+    } else if (target === "terminal") {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      const activeSpace = spaces().find((s) => s.active);
+      const activeTab = activeSpace?.tabs?.find((t) => t.active);
+      const tabPane = panes().find((p) => p.tab === activeTab?.id && p.terminal);
+      if (tabPane) run("pane.focus", { pane: tabPane.pane });
+    } else {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("layout.show", { id: "panel" });
+      const panelBody = findNode(layout(), "panel-body");
+      if (panelBody?.active === "files") {
+        run("better-files.focus");
+      }
+    }
+    cx?.notify?.();
+  }
+
+  switchMruSpace(dir = 1) {
+    const openIds = spaces().map((s) => s.id);
+    const activeId = spaces().find((s) => s.active)?.id ?? null;
+    const targetId = nextMruSpace(shared("james.spaceMru"), activeId, openIds, dir);
+    if (!targetId) return;
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: targetId });
+  }
+
+  reopenLastClosedSpace() {
+    const { entry, rest } = popClosedSpace(shared("james.closedSpaces"));
+    if (!entry) {
+      appNotify({
+        title: "No closed spaces to reopen",
+        level: "info",
+        timeout: 2500,
+      });
+      return;
+    }
+    setShared("james.closedSpaces", rest);
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.new", {
+      folder: entry.folder || home(),
+      ...(entry.name ? { name: entry.name } : {}),
+      machine: entry.machine ?? "",
+    });
+  }
+
+  performUndo(cx) {
+    const { entry, rest } = takeUndoEntry(shared("james.undo"), null);
+    setShared("james.undo", rest);
+    if (!entry) {
+      // No active undo window: forward Ctrl+Z to the focused terminal (SIGTSTP).
+      if (focused()?.terminal) {
+        run("terminal.send_key", { keys: "ctrl-z" });
+      }
+      return;
+    }
+    if (entry.kind === "space.close" && entry.payload) {
+      const sp = entry.payload;
+      const closed = (Array.isArray(shared("james.closedSpaces")) ? shared("james.closedSpaces") : []).filter(
+        (c) => c.closedAt !== sp.closedAt || c.folder !== sp.folder
+      );
+      setShared("james.closedSpaces", closed);
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("space.new", {
+        folder: sp.folder || home(),
+        ...(sp.name ? { name: sp.name } : {}),
+        machine: sp.machine ?? "",
+      });
+    } else if (entry.kind === "todo.archive" && entry.payload) {
+      const { bucket, todoId } = entry.payload;
+      const raw = shared("james-todos.data");
+      const data = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+      const list = Array.isArray(data[bucket]) ? data[bucket] : [];
+      data[bucket] = list.map((item) =>
+        item.id === todoId ? { ...item, done: false, doneAt: null } : item
+      );
+      setShared("james-todos.data", data);
+      setShared("james-todos.dirty", Date.now());
+    } else if (entry.kind === "todo.delete" && entry.payload) {
+      const { bucket, item, index } = entry.payload;
+      const raw = shared("james-todos.data");
+      const data = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+      const list = Array.isArray(data[bucket]) ? [...data[bucket]] : [];
+      if (!list.some((x) => x.id === item?.id)) {
+        const at = typeof index === "number" ? Math.max(0, Math.min(index, list.length)) : 0;
+        list.splice(at, 0, item);
+        data[bucket] = list;
+        setShared("james-todos.data", data);
+        setShared("james-todos.dirty", Date.now());
+      }
+    } else if (entry.kind === "note.delete" && entry.payload) {
+      const { bucket, note, index } = entry.payload;
+      const raw = shared("james-notes.data");
+      const data = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+      const prev = data[bucket] && typeof data[bucket] === "object" ? data[bucket] : { notes: [] };
+      const notes = Array.isArray(prev.notes) ? [...prev.notes] : [];
+      if (note?.id && !notes.some((n) => n.id === note.id)) {
+        const at = typeof index === "number" ? Math.max(0, Math.min(index, notes.length)) : notes.length;
+        notes.splice(at, 0, note);
+        data[bucket] = { ...prev, notes, active: note.id };
+        setShared("james-notes.data", data);
+      }
+    }
+    cx?.notify?.();
   }
 
   launchProjectLead(proj, cx, opts = {}) {
@@ -1282,6 +1483,7 @@ export class Lists {
 
   render(cx) {
     if (!checking()) {
+      this.syncSpaceTracking(cx);
       if (this.pendingAttach) {
         cx.timer.after(0, (timerCx) => this.tryResolvePendingAttach(spaces(), timerCx));
       }

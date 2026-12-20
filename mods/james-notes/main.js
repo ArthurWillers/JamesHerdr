@@ -14,8 +14,18 @@ import {
   Popup,
   TextView,
 } from "gpui-base";
-import { spaces, panes, focused, theme, settings, shared, setShared, props } from "herdr";
+import { spaces, panes, focused, theme, settings, shared, setShared, props, notify as appNotify } from "herdr";
 import { tr } from "./i18n.js";
+
+const UNDO_TTL_MS = 5000;
+function pushUndo(entry) {
+  const now = Date.now();
+  const active = (Array.isArray(shared("james.undo")) ? shared("james.undo") : []).filter(
+    (item) => item && typeof item.expiresAt === "number" && item.expiresAt > now
+  );
+  const next = { ...entry, id: `undo-${now}-${Math.random().toString(36).slice(2, 7)}`, expiresAt: now + UNDO_TTL_MS };
+  setShared("james.undo", [next, ...active].slice(0, 10));
+}
 
 const STORE_KEY = "james-notes.data";
 const GLOBAL_KEY = "__global__";
@@ -377,26 +387,30 @@ export default class JamesNotes extends View {
     if (!this.loadedBucket || !this.loadedNoteId) return;
     const bucketObj = this.getBucket(this.loadedBucket);
     if (bucketObj.notes.length <= 1) return;
-    const now = Date.now();
-    if (!this.confirmDeleteAt || now - this.confirmDeleteAt > 3000) {
-      this.confirmDeleteAt = now;
-      cx.timer.after(3100, (timerCx) => {
-        if (Date.now() - this.confirmDeleteAt >= 3000) {
-          this.confirmDeleteAt = 0;
-          timerCx.notify();
-        }
-      });
-      cx.notify();
-      return;
-    }
+    const idx = bucketObj.notes.findIndex((n) => n.id === this.loadedNoteId);
+    const removed = idx >= 0 ? { ...bucketObj.notes[idx] } : null;
     this.confirmDeleteAt = 0;
     const kept = bucketObj.notes.filter((n) => n.id !== this.loadedNoteId);
     bucketObj.notes = kept;
     const next = findNote({ notes: kept }, "main") ?? kept[0];
     bucketObj.active = next.id;
-    this.noteId = next.id;
+    this.noteId = null;
     this.writeBucket(this.loadedBucket, bucketObj);
     this.loadNoteIntoEditor(this.loadedBucket, next.id);
+    if (removed) {
+      pushUndo({
+        kind: "note.delete",
+        label: removed.title,
+        payload: { bucket: this.loadedBucket, note: removed, index: idx },
+      });
+      appNotify({
+        title: "Deleted note page",
+        body: `"${String(removed.title ?? "Untitled").slice(0, 60)}" — Ctrl+Z or Undo within 5s`,
+        level: "info",
+        timeout: UNDO_TTL_MS,
+        action: { name: "better-sidebar.undo" },
+      });
+    }
     cx.notify();
   }
 
@@ -949,27 +963,17 @@ export default class JamesNotes extends View {
                       .items_center()
                       .cursor_pointer()
                       .border_1()
-                      .border_color(this.confirmDeleteAt ? t.ansi1 : t.border)
-                      .bg(this.confirmDeleteAt ? t.selected : t.raised)
+                      .border_color(t.border)
+                      .bg(t.raised)
                       .text_size(11)
                       .font_weight(500)
-                      .text_color(
-                        bucketObj.notes.length <= 1
-                          ? t.dim
-                          : this.confirmDeleteAt
-                            ? t.ansi1
-                            : t.muted
-                      )
+                      .text_color(bucketObj.notes.length <= 1 ? t.dim : t.muted)
                       .hover((s) => s.bg(t.hover).text_color(t.foreground))
                       .on_mouse_down("left", (_ev, cx) => {
                         cx.stop_propagation();
                         this.deleteCurrentNote(cx);
                       })
-                      .child(
-                        this.confirmDeleteAt
-                          ? tr("notes.delete_confirm")
-                          : tr("notes.delete")
-                      )
+                      .child(tr("notes.delete"))
                   )
               )
               // Formatting Toolbar

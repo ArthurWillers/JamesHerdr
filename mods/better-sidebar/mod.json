@@ -76,6 +76,36 @@
       },
       "group": "JamesHerdr",
       "words": "sidebar hide show"
+    },
+    {
+      "title": "Cycle Regions (Sidebar / Terminal / Panel)",
+      "command": "better-sidebar.cycle-region",
+      "group": "JamesHerdr",
+      "words": "f6 region focus cycle sidebar terminal panel"
+    },
+    {
+      "title": "Switch to Recent Space (MRU)",
+      "command": "better-sidebar.space-mru",
+      "group": "JamesHerdr",
+      "words": "ctrl-tab recent mru space switch"
+    },
+    {
+      "title": "Switch to Previous Recent Space (MRU)",
+      "command": "better-sidebar.space-mru-prev",
+      "group": "JamesHerdr",
+      "words": "ctrl-shift-tab recent mru space previous"
+    },
+    {
+      "title": "Reopen Closed Space",
+      "command": "better-sidebar.reopen-space",
+      "group": "JamesHerdr",
+      "words": "reopen restore closed space undo"
+    },
+    {
+      "title": "Undo Last Action",
+      "command": "better-sidebar.undo",
+      "group": "JamesHerdr",
+      "words": "undo revert ctrl-z restore"
     }
   ]
 }

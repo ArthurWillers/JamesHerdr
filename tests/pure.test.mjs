@@ -5,6 +5,15 @@ import { diffRows, splitDiffRows, expandTabs } from "../mods/source-control/diff
 import { repoUrgencyTier, repoChangeCount, sortReposByUrgency } from "../mods/source-control/repo-urgency.js";
 import { parseQuickInput } from "../mods/james-todos/quick-parse.js";
 import { parseMarkdownBlocks, cleanInline } from "../mods/james-artifacts/markdown-parse.js";
+import {
+  updateSpaceMru,
+  nextMruSpace,
+  pushClosedSpace,
+  popClosedSpace,
+  pushUndoEntry,
+  takeUndoEntry,
+  nextRegion,
+} from "../mods/better-sidebar/keyboard-undo.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -106,4 +115,29 @@ test("markdown-parse emits headings, alerts, code, checklists, lists, and paragr
   assert.equal(blocks[3].checked, true);
   assert.equal(blocks[4].checked, false);
   assert.equal(cleanInline(blocks[7].text), "Hello world code link");
+});
+
+test("keyboard-undo tracks MRU spaces, closed spaces, 5s undo expiry, and region cycle", () => {
+  assert.deepEqual(updateSpaceMru(["a", "b", "c"], "c", ["a", "b", "c"]), ["c", "a", "b"]);
+  assert.deepEqual(updateSpaceMru(["a", "gone", "b"], "b", ["a", "b"]), ["b", "a"]);
+  assert.equal(nextMruSpace(["b", "a", "c"], "b", ["a", "b", "c"], 1), "a");
+  assert.equal(nextMruSpace(["b", "a", "c"], "b", ["a", "b", "c"], -1), "c");
+  assert.equal(nextMruSpace(["a"], "a", ["a"], 1), null);
+
+  let closed = [];
+  closed = pushClosedSpace(closed, { folder: "/p1", label: "p1" }, 2);
+  closed = pushClosedSpace(closed, { folder: "/p2", label: "p2" }, 2);
+  closed = pushClosedSpace(closed, { folder: "/p3", label: "p3" }, 2);
+  assert.equal(closed.length, 2);
+  const popped = popClosedSpace(closed);
+  assert.equal(popped.entry.label, "p3");
+  assert.equal(popped.rest[0].label, "p2");
+
+  const pushed = pushUndoEntry([], { id: "u1", kind: "note.delete", payload: {} }, 5000, 1000);
+  assert.equal(takeUndoEntry(pushed.list, null, 5999).entry.id, "u1");
+  assert.equal(takeUndoEntry(pushed.list, null, 6000).entry, null);
+
+  assert.equal(nextRegion({ focusInTerminal: true, lastRegion: "sidebar" }), "panel");
+  assert.equal(nextRegion({ focusInTerminal: false, lastRegion: "panel" }), "sidebar");
+  assert.equal(nextRegion({ focusInTerminal: false, lastRegion: "sidebar" }), "terminal");
 });

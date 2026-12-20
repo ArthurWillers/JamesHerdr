@@ -57,6 +57,7 @@ export default class JamesToast extends View {
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const isError = p.level === "error";
+    const isUndo = p.action?.name === "better-sidebar.undo";
     const errText = p.body ? `${p.title ? p.title + ": " : ""}${p.body}` : String(p.title ?? "");
     const text = (value) =>
       p.fitHeight
@@ -138,6 +139,30 @@ export default class JamesToast extends View {
                 )
             )
           )
+      )
+      .when(isUndo, (el) =>
+        el.child(
+          div()
+            .id("toast-undo-btn")
+            .flex_none()
+            .px(8)
+            .py(4)
+            .rounded(5)
+            .border_1()
+            .border_color(t.accent)
+            .bg(t.raised)
+            .text_size(11.5)
+            .font_medium()
+            .text_color(t.foreground)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_mouse_down("left", (_e, cx) => {
+              cx.stop_propagation();
+              run(p.action.name, p.action.args ?? {});
+              closeOverlay(p.overlay);
+            })
+            .child("Undo")
+        )
       )
       .when(isError && !login && Boolean(errText), (el) =>
         el.child(
