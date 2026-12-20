@@ -229,6 +229,12 @@ export default class JamesNotes extends View {
     this.loadedNoteId = initialNote?.id ?? initialBucketObj.active;
     this.syncedBucketText = initialText;
     this.setTitleInput(initialNote?.title ?? "Main");
+    this.searchQuery = "";
+    this.searchInput = InputState.new({ placeholder: "Filter notes…" });
+    this.searchInput.on("change", (_ev, cx) => {
+      this.searchQuery = this.searchInput.value() ?? "";
+      cx.notify();
+    });
 
     this.editor = EditorState.new({
       language: "md",
@@ -784,6 +790,13 @@ export default class JamesNotes extends View {
         })
         .child(label);
 
+    const q = (this.searchQuery ?? "").trim().toLowerCase();
+    const visibleNotes = q
+      ? bucketObj.notes.filter((n) =>
+          `${n.title ?? ""} ${n.content ?? ""}`.toLowerCase().includes(q)
+        )
+      : bucketObj.notes;
+
     return v_flex()
       .id("james-notes")
       .size_full()
@@ -794,28 +807,54 @@ export default class JamesNotes extends View {
       .bg(t.background)
       .text_color(t.foreground)
       .text_size(13)
-      // Header
+      .on_key_down((ev, cx) => {
+        if (ev.key === "escape" && this.searchQuery) {
+          this.searchQuery = "";
+          this.searchInput.set_value("");
+          cx.stop_propagation();
+          cx.notify();
+        }
+      })
+      // Consistent Panel Header
       .child(
         h_flex()
-          .h(this.fixedGeneral ? 46 : 36)
+          .h(this.fixedGeneral ? 44 : 36)
           .flex_none()
-          .px(14)
+          .px(this.fixedGeneral ? 16 : 12)
           .gap(8)
           .items_center()
           .when(!this.fixedGeneral, (el) => el.rounded_t(9))
           .border_b(1)
           .border_color(t.border)
           .bg(t.chrome ?? t.background)
-          .child(div().font_semibold().child(tr("notes.title")))
+          .child(div().font_semibold().text_size(this.fixedGeneral ? 14 : 13).child(tr("notes.title")))
+          .child(
+            div()
+              .px(6)
+              .py(1)
+              .rounded(999)
+              .border_1()
+              .border_color(t.border)
+              .bg(t.background)
+              .text_size(10.5)
+              .text_color(t.muted)
+              .child(`${bucketObj.notes.length} ${bucketObj.notes.length === 1 ? "note" : "notes"}`)
+          )
           .child(
             div()
               .flex_1()
               .min_w(0)
               .truncate()
               .text_right()
-              .text_size(11.5)
+              .text_size(11)
               .text_color(t.dim)
-              .child(this.tab === "general" ? tr("todos.general") : info.label)
+              .child(
+                this.fixedGeneral
+                  ? "Esc clear · " + tr("todos.general")
+                  : this.tab === "general"
+                    ? tr("todos.general")
+                    : info.label
+              )
           )
           .child(
             h_flex()
@@ -896,14 +935,58 @@ export default class JamesNotes extends View {
                   .child(div().flex_1().min_w(0).truncate().child(tr("notes.new")))
               )
               .child(
+                h_flex()
+                  .h(28)
+                  .flex_none()
+                  .px(6)
+                  .gap(4)
+                  .items_center()
+                  .border_b(1)
+                  .border_color(t.border)
+                  .bg(t.background)
+                  .child(
+                    Input.new(this.searchInput)
+                      .flex_1()
+                      .text_size(11.5)
+                      .text_color(t.foreground)
+                  )
+                  .when(Boolean(q), (c) =>
+                    c.child(
+                      div()
+                        .id("notes-search-clear")
+                        .text_size(11)
+                        .text_color(t.dim)
+                        .cursor_pointer()
+                        .hover((s) => s.text_color(t.foreground))
+                        .on_mouse_down("left", (_ev, cx) => {
+                          cx.stop_propagation();
+                          this.searchQuery = "";
+                          this.searchInput.set_value("");
+                          cx.notify();
+                        })
+                        .child("×")
+                    )
+                  )
+              )
+              .child(
                 v_flex()
                   .flex_1()
                   .min_h(0)
                   .overflow_y_scrollbar()
                   .p(6)
                   .gap(2)
+                  .when(visibleNotes.length === 0, (col) =>
+                    col.child(
+                      div()
+                        .px(6)
+                        .py(8)
+                        .text_size(11)
+                        .text_color(t.dim)
+                        .child(q ? "No matching notes." : "No notes yet.")
+                    )
+                  )
                   .children(
-                    bucketObj.notes.map((note) => {
+                    visibleNotes.map((note) => {
                       const active = note.id === this.loadedNoteId;
                       return h_flex()
                         .id(`notes-page-${note.id}`)
