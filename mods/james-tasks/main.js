@@ -132,6 +132,26 @@ function liveAgentTitle(a) {
   return prog;
 }
 
+// tab.new can lose the focus race from a panel click; re-select the new tab and focus its pane.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
+}
+
 export default class JamesTasks extends View {
   init(_props, cx) {
     this.convId = "";
@@ -582,7 +602,9 @@ export default class JamesTasks extends View {
             : spec.argv;
         run("layout.select", { stack: "center-stage", child: "work" });
         run("space.select", { id: sp.id });
-        run("tab.new", { space: sp.id, name: tabName, argv });
+        const beforeTabs = new Set((sp.tabs ?? []).map((t) => t.id));
+        run("tab.new", { space: sp.id, name: tabName, focus: true, argv });
+        focusNewTabAfterLaunch(spawnCx, sp.id, beforeTabs, tabName);
         spawnCx.notify();
       });
       return;

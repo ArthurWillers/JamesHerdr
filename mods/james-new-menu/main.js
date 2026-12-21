@@ -16,6 +16,109 @@ const PRESETS = [
   { id: "sandbox", label: "Sandbox", tip: "Force sandboxed execution" },
 ];
 
+const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_SHORT = {
+  minimal: "Min",
+  low: "Low",
+  medium: "Med",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+function parseModelEffort(item) {
+  const id = String(item?.id ?? item ?? "").trim();
+  const label = String(item?.label ?? id).trim();
+  const isDefault = Boolean(item?.default);
+  const labelMatch = label.match(/^(.*?)\s*\((minimal|low|medium|high|xhigh|max)\)\s*$/i);
+  if (labelMatch) {
+    return {
+      id,
+      label,
+      baseLabel: labelMatch[1].trim(),
+      effort: labelMatch[2].toLowerCase(),
+      isDefault,
+    };
+  }
+  const idMatch = id.match(/^(.*?)-(minimal|low|medium|high|xhigh|max)$/i);
+  if (idMatch) {
+    const base = idMatch[1];
+    return {
+      id,
+      label,
+      baseLabel: label === id ? base : label,
+      effort: idMatch[2].toLowerCase(),
+      isDefault,
+    };
+  }
+  return { id, label, baseLabel: label, effort: null, isDefault };
+}
+
+function groupModelsByEffort(rawList) {
+  const groups = [];
+  const byBase = new Map();
+  for (const raw of rawList ?? []) {
+    const parsed = parseModelEffort(raw);
+    if (!parsed.id) continue;
+    if (!parsed.effort) {
+      groups.push({
+        key: `single:${parsed.id}`,
+        baseLabel: parsed.baseLabel,
+        variants: [{ id: parsed.id, label: parsed.label, effort: null, isDefault: parsed.isDefault }],
+      });
+      continue;
+    }
+    const gKey = `group:${parsed.baseLabel.toLowerCase()}`;
+    let group = byBase.get(gKey);
+    if (!group) {
+      group = { key: gKey, baseLabel: parsed.baseLabel, variants: [] };
+      byBase.set(gKey, group);
+      groups.push(group);
+    }
+    if (!group.variants.some((v) => v.id === parsed.id)) {
+      group.variants.push({
+        id: parsed.id,
+        label: parsed.label,
+        effort: parsed.effort,
+        isDefault: parsed.isDefault,
+      });
+    }
+  }
+  for (const g of groups) {
+    if (g.variants.length > 1) {
+      g.variants.sort((a, b) => EFFORT_ORDER.indexOf(a.effort) - EFFORT_ORDER.indexOf(b.effort));
+    }
+  }
+  return groups;
+}
+
+function pickDefaultVariant(group) {
+  return (
+    group.variants.find((v) => v.isDefault) ||
+    group.variants.find((v) => v.effort === "medium") ||
+    group.variants[0]
+  );
+}
+
+function modelCacheKey(machine, bin) {
+  return `james-new-menu.models.v2.${machine ?? "local"}.${bin}`;
+}
+
+function formatPickedModel(modelId, machine, bin) {
+  if (!modelId) return "";
+  const list = shared(modelCacheKey(machine, bin)) ?? [];
+  const hit = list.find((m) => (m?.id ?? m) === modelId);
+  if (hit && typeof hit === "object" && hit.label) {
+    const parsed = parseModelEffort(hit);
+    if (parsed.effort) {
+      const name = parsed.baseLabel.replace(/^Gemini\s+/i, "");
+      return `${name} · ${EFFORT_SHORT[parsed.effort] ?? parsed.effort}`;
+    }
+    return parsed.label;
+  }
+  return modelId;
+}
+
 function agentBin(agent) {
   return (agent?.run?.[0] ?? "").split("/").pop();
 }
@@ -58,6 +161,34 @@ function shortcut(name) {
   }).join(" ");
 }
 
+// tab.new shows the new tab by default, but closing this overlay right
+// after the launch can restore the previous focus (old tab/pane). Once the
+// launch settles, re-select the tab created after `beforeTabIds` and focus
+// its pane. Retries briefly while Herdr registers the new tab.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
+}
+
+function tabIdsOf(spaceId) {
+  const sp = spaces().find((s) => s.id === spaceId);
+  return new Set((sp?.tabs ?? []).map((t) => t.id));
+}
+
 export default class NewMenu extends View {
   init(_props, cx) {
     const p = props() ?? _props ?? {};
@@ -67,8 +198,6 @@ export default class NewMenu extends View {
     // a harness + model, then launch in the local Central space. The normal
     // space "+" menu no longer carries a Central entry.
     this.central = !!p.central;
-    this.leadMode = !!p.lead;
-    this.leadOpenedDirectly = !!p.lead;
     const projects = shared("james.projects.v2")?.projects ?? [];
     const proj = this.projectId ? projects.find((x) => x.id === this.projectId) : null;
     const targetSpace = this.targetSpaceId
@@ -88,9 +217,10 @@ export default class NewMenu extends View {
     this.delegateEngine =
       savedEngine === "harness" || savedEngine === "jh" || savedEngine === "solo"
         ? savedEngine
-        : (this.leadMode ? "jh" : "solo");
+        : "solo";
     this.selectedModels = {};
     this.launchPreset = "default";
+    this.launchingKey = null; // row id/agent key currently launching (shows "…")
     this.lastConv = null;
     this.lastResumeSpec = null;
     this.modelPickerAgent = null;
@@ -163,7 +293,6 @@ export default class NewMenu extends View {
   }
   setDelegateEngine(engine, cx) {
     this.delegateEngine = engine;
-    this.leadMode = engine === "jh";
     if (this.projectId) {
       const curPrefs = shared("james.projectPrefs") ?? { collapsed: {} };
       const nextPrefs = {
@@ -255,7 +384,19 @@ export default class NewMenu extends View {
     });
   }
 
-  async resumeLastConversation(space, proj = null) {
+  async resumeLastConversation(space, proj = null, cx = null) {
+    if (this.launchingKey) return;
+    this.launchingKey = proj ? "proj-resume-last" : "resume-last";
+    cx?.notify?.();
+    try {
+      await this.resumeLastConversationInner(space, proj, cx);
+    } finally {
+      this.launchingKey = null;
+      cx?.notify?.();
+    }
+  }
+
+  async resumeLastConversationInner(space, proj = null, cx = null) {
     if (!this.lastConv || !this.lastResumeSpec?.argv?.length) return;
     const baseArgv = withPresetArgs(this.lastResumeSpec.argv, this.launchPreset);
     const spec = await fetchLaunchSpec({
@@ -286,14 +427,30 @@ export default class NewMenu extends View {
     if (space?.id) {
       run("space.select", { id: space.id });
     }
+    const sid = space?.id || spaces().find((s) => s.active)?.id;
+    const beforeTabs = sid ? tabIdsOf(sid) : new Set();
     run("tab.new", {
       name: label,
       space: space?.id,
+      focus: true,
       argv,
     });
+    if (sid) focusNewTabAfterLaunch(cx, sid, beforeTabs, label);
   }
 
-  async launchAgent(agent, space, central = false) {
+  async launchAgent(agent, space, central = false, cx = null) {
+    if (this.launchingKey) return;
+    this.launchingKey = agent.key;
+    cx?.notify?.();
+    try {
+      await this.launchAgentInner(agent, space, central, cx);
+    } finally {
+      this.launchingKey = null;
+      cx?.notify?.();
+    }
+  }
+
+  async launchAgentInner(agent, space, central = false, cx = null) {
     const task = this.buildAgentTask(space, central);
     const bin = agentBin(agent);
     const presetArgs = withPresetArgs(agent.run, this.launchPreset).slice(agent.run.length);
@@ -327,12 +484,15 @@ export default class NewMenu extends View {
       run("layout.select", { stack: "center-stage", child: "work" });
       if (existing) {
         run("space.select", { id: existing.id });
+        const beforeTabs = tabIdsOf(existing.id);
         run("tab.new", {
           name: "Central Agent",
           space: existing.id,
+          focus: true,
           argv: wrappedArgv,
           ...(finalTask ? { task: finalTask } : {}),
         });
+        focusNewTabAfterLaunch(cx, existing.id, beforeTabs, "Central Agent");
         return;
       }
       // No Central space yet: create it explicitly on THIS machine with the
@@ -351,30 +511,42 @@ export default class NewMenu extends View {
     if (space?.id) {
       run("space.select", { id: space.id });
     }
+    const sid = space?.id || spaces().find((s) => s.active)?.id;
+    const beforeTabs = sid ? tabIdsOf(sid) : new Set();
     run("tab.new", {
       name: agent.name,
       space: space?.id,
+      focus: true,
       argv: finalArgv,
       ...(finalTask ? { task: finalTask } : {}),
     });
+    if (sid) focusNewTabAfterLaunch(cx, sid, beforeTabs, agent.name);
   }
 
-  openModelPicker(agent, cx) {
+  openModelPicker(agent, cx, forceRefresh = false) {
     this.modelPickerAgent = agent;
     const bin = agentBin(agent);
-    const cacheKey = `james-new-menu.models.${this.machine ?? "local"}.${bin}`;
-    if (!shared(cacheKey)) {
+    const cacheKey = modelCacheKey(this.machine, bin);
+    if (forceRefresh || !shared(cacheKey)) {
       this.loadingModels = true;
       cx.spawn(async (spawnCx) => {
         try {
           const harnessId = !this.machine ? BIN_TO_HARNESS[bin] : null;
           if (harnessId) {
-            const jhRes = await exec(JH_BIN(), ["--agent", "harness", "models", "--harness", harnessId]).catch(() => null);
+            const args = ["--agent", "harness", "models", "--harness", harnessId];
+            if (forceRefresh) args.push("--refresh");
+            const jhRes = await exec(JH_BIN(), args).catch(() => null);
             if (jhRes?.code === 0 && jhRes.stdout) {
               const parsed = JSON.parse(jhRes.stdout);
               const items = parsed?.data?.models;
               if (Array.isArray(items) && items.length > 0) {
-                const list = items.map((m) => m.id || m.label).filter(Boolean);
+                const list = items
+                  .map((m) => ({
+                    id: m.id || m.label,
+                    label: m.label || m.id,
+                    default: Boolean(m.default),
+                  }))
+                  .filter((m) => Boolean(m.id));
                 setShared(cacheKey, list);
                 this.loadingModels = false;
                 spawnCx.notify();
@@ -385,7 +557,7 @@ export default class NewMenu extends View {
           const pathPrefix = 'PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:$PATH"; ';
           let cmd = "";
           if (bin === "agy") {
-            cmd = pathPrefix + '{ agy models 2>/dev/null | awk -F"\\t" "NF>=2 {print \\$2}"; jq -r ".model // empty" "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null; } | awk "NF && !seen[\\$0]++"';
+            cmd = pathPrefix + '{ agy models 2>/dev/null | awk -F"\\t" "NF>=2 {print \\$1 \\"\\t\\" \\$2}"; }';
           } else if (bin === "claude") {
             cmd = pathPrefix + '{ jq -r ".model // empty" "$HOME/.claude/settings.json" 2>/dev/null; printf "sonnet\\nhaiku\\nopus\\n"; } | awk "NF && !seen[\\$0]++"';
           } else if (bin === "codex") {
@@ -397,10 +569,18 @@ export default class NewMenu extends View {
           if (cmd) {
             const opts = this.machine ? { on: this.machine } : undefined;
             const res = await exec("sh", ["-c", cmd], opts).catch(() => ({ code: 1, stdout: "" }));
-            const list = (res.code === 0 ? res.stdout : "")
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean);
+            const seen = new Set();
+            const list = [];
+            for (const rawLine of (res.code === 0 ? res.stdout : "").split("\n")) {
+              const line = rawLine.trim();
+              if (!line) continue;
+              const parts = line.split("\t");
+              const id = (parts[0] ?? "").trim();
+              const label = (parts[1] ?? id).trim();
+              if (!id || seen.has(id)) continue;
+              seen.add(id);
+              list.push({ id, label, default: false });
+            }
             setShared(cacheKey, list);
           } else {
             setShared(cacheKey, []);
@@ -419,7 +599,8 @@ export default class NewMenu extends View {
     if (!agent?.installed || !supportsModelFlag(agent)) return null;
     const t = theme();
     const picked = this.selectedModels[agent.key] || "";
-    const label = picked ? (picked.length > 18 ? picked.slice(0, 17) + "…" : picked) : "Choose model →";
+    const nice = formatPickedModel(picked, this.machine, agentBin(agent));
+    const label = nice ? (nice.length > 20 ? nice.slice(0, 19) + "…" : nice) : "Choose model →";
     return h_flex()
       .id(`pick-model-${agent.key}${idSuffix ? `-${idSuffix}` : ""}`)
       .px(6)
@@ -428,7 +609,7 @@ export default class NewMenu extends View {
       .cursor_pointer()
       .when(Boolean(picked), (el) => el.border_1().border_color(t.accent).bg(t.accent + "22"))
       .hover((s) => s.bg(t.hover))
-      .tooltip(picked ? `Model: ${picked}` : "Choose model")
+      .tooltip(picked ? `Model: ${nice} (${picked})` : "Choose model")
       .on_mouse_down("left", (_ev, cx) => {
         cx.stop_propagation();
         this.openModelPicker(agent, cx);
@@ -497,25 +678,36 @@ export default class NewMenu extends View {
       proj ? "proj-resume-last" : "resume-last",
       svg("mods/source-control/icons/refresh.svg").size(13).flex_none().text_color(t.accent),
       `Resume: ${shortTitle}`,
-      () => this.resumeLastConversation(space, proj),
+      (cx) => this.resumeLastConversation(space, proj, cx),
       "",
       true,
       badge,
     );
   }
 
+  chooseModel(agent, modelId, cx) {
+    if (!modelId) {
+      delete this.selectedModels[agent.key];
+    } else {
+      this.selectedModels[agent.key] = modelId;
+    }
+    this.modelPickerAgent = null;
+    cx.notify();
+  }
+
   renderModelPicker() {
     const t = theme();
     const agent = this.modelPickerAgent;
     const bin = agentBin(agent);
-    const cacheKey = `james-new-menu.models.${this.machine ?? "local"}.${bin}`;
+    const cacheKey = modelCacheKey(this.machine, bin);
     const models = shared(cacheKey) ?? [];
+    const groups = groupModelsByEffort(models);
     const current = this.selectedModels[agent.key] || "";
     return v_flex()
+      .h_full()
       .min_h(0)
       .w_full()
-      .max_h(440)
-      .overflow_y_scrollbar()
+      .overflow_hidden()
       .bg(t.popover)
       .p(5)
       .text_size(12.8)
@@ -541,85 +733,173 @@ export default class NewMenu extends View {
               .on_mouse_down("left", (_ev, cx) => {
                 cx.stop_propagation();
                 this.modelPickerAgent = null;
-                this.leadPickForLaunch = false;
                 cx.notify();
               })
               .child(div().text_size(11).text_color(t.muted).child("← Back")),
           )
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(this.leadPickForLaunch ? `Lead Model · ${agent.name}` : `Model for ${agent.name}`)),
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .font_semibold()
+              .text_size(12)
+              .child(`Model for ${agent.name}`),
+          )
+          .child(
+            h_flex()
+              .id("model-picker-refresh")
+              .size(22)
+              .flex_none()
+              .rounded(4)
+              .items_center()
+              .justify_center()
+              .cursor_pointer()
+              .border_1()
+              .border_color(t.border)
+              .hover((s) => s.bg(t.hover))
+              .tooltip("Refresh model list")
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                if (!this.loadingModels) this.openModelPicker(agent, cx, true);
+              })
+              .child(svg("mods/source-control/icons/refresh.svg").size(11).text_color(this.loadingModels ? t.accent : t.muted)),
+          ),
       )
-      .child(div().h(1).mx(4).mb(4).bg(t.border))
-      .child(
-        h_flex()
-          .id("model-opt-default")
-          .flex_none()
-          .h(31)
-          .px(9)
-          .gap(8)
-          .rounded(7)
-          .items_center()
-          .cursor_pointer()
-          .hover((s) => s.bg(t.selected))
-          .on_mouse_down("left", (_ev, cx) => {
-            cx.stop_propagation();
-            if (this.leadPickForLaunch && this.projectId) {
-              setShared("james.projectLaunchReq", {
-                projectId: this.projectId,
-                mode: "lead",
-                cli: agentBin(agent),
-                model: "__default__",
-                at: Date.now(),
-              });
-              closeOverlay(props().overlay);
-              return;
-            }
-            delete this.selectedModels[agent.key];
-            this.modelPickerAgent = null;
-            cx.notify();
-          })
-          .child(div().flex_1().min_w(0).truncate().text_color(!current ? t.accent : t.foreground).child("Default (agent config)"))
-          .when(!current, (el) => el.child(div().text_size(11).text_color(t.accent).child("✓"))),
-      )
+      .child(div().flex_none().h(1).mx(4).mb(4).bg(t.border))
       .child(
         v_flex()
-          .flex_none()
-          .when(this.loadingModels && models.length === 0, (el) =>
-            el.child(div().px(9).py(8).text_size(11.5).text_color(t.dim).child("Loading models…")),
+          .id("model-picker-scroll")
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .overflow_y_scrollbar()
+          .pr(2)
+          .child(
+            h_flex()
+              .id("model-opt-default")
+              .flex_none()
+              .h(31)
+              .px(9)
+              .gap(8)
+              .rounded(7)
+              .items_center()
+              .cursor_pointer()
+              .hover((s) => s.bg(t.selected))
+              .on_mouse_down("left", (_ev, cx) => {
+                cx.stop_propagation();
+                this.chooseModel(agent, "", cx);
+              })
+              .child(div().flex_1().min_w(0).truncate().text_color(!current ? t.accent : t.foreground).child("Default (agent config)"))
+              .when(!current, (el) => el.child(div().text_size(11).text_color(t.accent).child("✓"))),
           )
-          .when(!this.loadingModels && models.length === 0, (el) =>
-            el.child(div().px(9).py(8).text_size(11.5).text_color(t.dim).child("No models discovered")),
+          .when(this.loadingModels && groups.length === 0, (el) =>
+            el.child(div().flex_none().px(9).py(8).text_size(11.5).text_color(t.dim).child("Loading models…")),
+          )
+          .when(!this.loadingModels && groups.length === 0, (el) =>
+            el.child(div().flex_none().px(9).py(8).text_size(11.5).text_color(t.dim).child("No models discovered")),
           )
           .children(
-            models.map((m, i) => {
-              const picked = current === m;
-              return h_flex()
-                .id(`model-opt-${i}`)
-                .h(31)
+            groups.map((g, gi) => {
+              const hasEfforts = g.variants.length > 1 || g.variants[0]?.effort !== null;
+              const activeVariant = g.variants.find((v) => v.id === current) ?? null;
+              const isGroupSelected = Boolean(activeVariant);
+              if (!hasEfforts) {
+                const v = g.variants[0];
+                return h_flex()
+                  .id(`model-opt-${gi}`)
+                  .flex_none()
+                  .h(31)
+                  .px(9)
+                  .gap(8)
+                  .rounded(7)
+                  .items_center()
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.selected))
+                  .on_mouse_down("left", (_ev, cx) => {
+                    cx.stop_propagation();
+                    this.chooseModel(agent, v.id, cx);
+                  })
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .truncate()
+                      .text_color(isGroupSelected ? t.accent : t.foreground)
+                      .child(g.baseLabel),
+                  )
+                  .when(isGroupSelected, (el) => el.child(div().text_size(11).text_color(t.accent).child("✓")));
+              }
+              const defaultVar = pickDefaultVariant(g);
+              return v_flex()
+                .id(`model-grp-${gi}`)
+                .flex_none()
                 .px(9)
-                .gap(8)
+                .py(6)
+                .gap(5)
                 .rounded(7)
-                .items_center()
-                .cursor_pointer()
+                .when(isGroupSelected, (el) => el.bg(t.accent + "12"))
                 .hover((s) => s.bg(t.selected))
+                .cursor_pointer()
                 .on_mouse_down("left", (_ev, cx) => {
                   cx.stop_propagation();
-                  if (this.leadPickForLaunch && this.projectId) {
-                    setShared("james.projectLaunchReq", {
-                      projectId: this.projectId,
-                      mode: "lead",
-                      cli: agentBin(agent),
-                      model: m,
-                      at: Date.now(),
-                    });
-                    closeOverlay(props().overlay);
-                    return;
-                  }
-                  this.selectedModels[agent.key] = m;
-                  this.modelPickerAgent = null;
-                  cx.notify();
+                  this.chooseModel(agent, (activeVariant || defaultVar).id, cx);
                 })
-                .child(div().flex_1().min_w(0).truncate().text_color(picked ? t.accent : t.foreground).child(m))
-                .when(picked, (el) => el.child(div().text_size(11).text_color(t.accent).child("✓")));
+                .child(
+                  h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(6)
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .truncate()
+                        .font_weight(isGroupSelected ? 600 : 500)
+                        .text_size(12.2)
+                        .text_color(isGroupSelected ? t.accent : t.foreground)
+                        .child(g.baseLabel),
+                    )
+                    .when(isGroupSelected, (el) =>
+                      el.child(div().text_size(10.5).text_color(t.accent).child("✓")),
+                    ),
+                )
+                .child(
+                  h_flex()
+                    .flex_wrap()
+                    .gap(4)
+                    .items_center()
+                    .children(
+                      g.variants.map((v, vi) => {
+                        const picked = current === v.id;
+                        const label = EFFORT_SHORT[v.effort] ?? v.effort;
+                        return h_flex()
+                          .id(`model-grp-${gi}-eff-${vi}`)
+                          .h(21)
+                          .px(7)
+                          .rounded(5)
+                          .items_center()
+                          .cursor_pointer()
+                          .border_1()
+                          .border_color(picked ? t.accent : v.isDefault ? t.accent + "55" : t.border)
+                          .when(picked, (el) => el.bg(t.accent + "2a"))
+                          .when(!picked, (el) => el.bg(t.raised))
+                          .hover((s) => s.bg(t.accent + "22").border_color(t.accent))
+                          .tooltip(v.isDefault ? `${v.label} (default)` : v.label)
+                          .on_mouse_down("left", (_ev, cx) => {
+                            cx.stop_propagation();
+                            this.chooseModel(agent, v.id, cx);
+                          })
+                          .child(
+                            div()
+                              .text_size(10.5)
+                              .font_weight(picked ? 600 : 500)
+                              .text_color(picked ? t.accent : t.muted)
+                              .child(label),
+                          );
+                      }),
+                    ),
+                );
             }),
           ),
       );
@@ -629,10 +909,10 @@ export default class NewMenu extends View {
     const t = theme();
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
-      .on_click(() => {
+      .on_click((_e, cx) => {
         if (!enabled) return;
         const overlay = props().overlay;
-        const res = action();
+        const res = action(cx);
         if (res && typeof res.then === "function") {
           res.catch(() => {}).finally(() => closeOverlay(overlay));
         } else {
@@ -640,7 +920,17 @@ export default class NewMenu extends View {
         }
       })
       .child(icon)
-      .child(div().flex_1().min_w(0).truncate().child(name))
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .child(
+            this.launchingKey && (id === this.launchingKey || id === `default-${this.launchingKey}`)
+              ? `${name} …`
+              : name
+          )
+      )
       .when(Boolean(extra), (el) => el.child(extra))
       .when(Boolean(hint), (el) => el.child(div().text_size(11).text_color(t.dim).child(hint)));
   }
@@ -657,108 +947,6 @@ export default class NewMenu extends View {
     const defaultAgent = defKey ? installedAll.find(a => a.key === defKey) : null;
     const installed = defaultAgent ? installedAll.filter(a => a.key !== defaultAgent.key) : installedAll;
     const choices = installed;
-
-    if (this.leadMode && proj) {
-      const configuredLabel = proj.defaultLeadCli || proj.defaultLeadModel
-        ? `Project Default (${[proj.defaultLeadCli || defaultAgent?.name || "default", proj.defaultLeadModel].filter(Boolean).join(" · ")})`
-        : "Project Default";
-      const rows = installedAll;
-      return v_flex()
-        .min_h(0)
-        .w_full()
-        .max_h(460)
-        .overflow_y_scrollbar()
-        .bg(t.popover)
-        .p(5)
-        .text_size(12.8)
-        .id("new-menu-lead-picker")
-        .track_focus(this.handle)
-        .child(
-          h_flex()
-            .flex_none()
-            .px(6)
-            .py(6)
-            .gap(8)
-            .items_center()
-            .when(!this.leadOpenedDirectly, (el) =>
-              el.child(
-                h_flex()
-                  .id("lead-picker-back")
-                  .px(7)
-                  .py(2)
-                  .rounded(4)
-                  .cursor_pointer()
-                  .border_1()
-                  .border_color(t.border)
-                  .hover((s) => s.bg(t.hover))
-                  .on_mouse_down("left", (_ev, cx) => {
-                    cx.stop_propagation();
-                    this.leadMode = false;
-                    cx.notify();
-                  })
-                  .child(div().text_size(11).text_color(t.muted).child("← Back")),
-              ),
-            )
-            .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12).child(`Project Lead · ${proj.name}`)),
-        )
-        .child(div().h(1).mx(4).mb(4).bg(t.border))
-        .child(
-          this.row(
-            "lead-project-default",
-            svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent),
-            configuredLabel,
-            () => {
-              setShared("james.projectLaunchReq", {
-                projectId: proj.id,
-                mode: "lead",
-                at: Date.now(),
-              });
-            },
-          ),
-        )
-        .child(
-          v_flex()
-            .flex_none()
-            .children(
-              rows.map((a) =>
-                h_flex()
-                  .id(`lead-agent-${a.key}`)
-                  .h(31)
-                  .px(9)
-                  .gap(10)
-                  .rounded(7)
-                  .items_center()
-                  .cursor_pointer()
-                  .hover((s) => s.bg(t.selected))
-                  .on_mouse_down("left", (_ev, cx) => {
-                    cx.stop_propagation();
-                    if (supportsModelFlag(a)) {
-                      this.leadPickForLaunch = true;
-                      this.openModelPicker(a, cx);
-                    } else {
-                      setShared("james.projectLaunchReq", {
-                        projectId: proj.id,
-                        mode: "lead",
-                        cli: agentBin(a),
-                        model: "__default__",
-                        at: Date.now(),
-                      });
-                      closeOverlay(props().overlay);
-                    }
-                  })
-                  .child(
-                    a.tint
-                      ? svg(a.icon).size(14).flex_none().text_color(t.accent)
-                      : image(a.icon).w(14).h(14).flex_none(),
-                  )
-                  .child(div().flex_1().min_w(0).truncate().child(a.name))
-                  .when(supportsModelFlag(a), (el) =>
-                    el.child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
-                  ),
-              ),
-            ),
-        );
-    }
 
     if (proj) {
       const folders = proj.folders ?? [];
@@ -945,25 +1133,6 @@ export default class NewMenu extends View {
           el.child(this.resumeLastRow(space, proj)),
         )
         .child(
-          h_flex()
-            .id("proj-lead")
-            .h(31)
-            .px(9)
-            .gap(10)
-            .rounded(7)
-            .items_center()
-            .cursor_pointer()
-            .hover((s) => s.bg(t.selected))
-            .on_mouse_down("left", (_ev, cx) => {
-              cx.stop_propagation();
-              this.leadMode = true;
-              cx.notify();
-            })
-            .child(svg("mods/better-sidebar/icons/layers.svg").size(14).flex_none().text_color(t.accent))
-            .child(div().flex_1().min_w(0).truncate().child("Launch Project Lead"))
-            .child(div().text_size(10.5).text_color(t.dim).child("Choose model →")),
-        )
-        .child(
           this.row(
             "proj-term",
             svg("icons/shell.svg").size(14),
@@ -1017,16 +1186,16 @@ export default class NewMenu extends View {
       : null;
     const centralOpenTab =
       centralSpace?.tabs?.find((tb) => tb.name === "Central Agent" && !tb.settled) ?? null;
-    const launchTarget = (agent) => this.launchAgent(agent, central ? null : space, central);
+    const launchTarget = (agent, cx) => this.launchAgent(agent, central ? null : space, central, cx ?? null);
     return v_flex().min_h(0).w_full().max_h(560).overflow_y_scrollbar().bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
-      .on_key_down((e) => {
+      .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         const ordered = defaultAgent ? [defaultAgent, ...installed] : installed;
         const agent = /^[1-9]$/.test(e.key) ? ordered[Number(e.key) - 1] : null;
         if (!agent) return;
         const overlay = props().overlay;
-        Promise.resolve(launchTarget(agent)).catch(() => {}).finally(() => closeOverlay(overlay));
+        Promise.resolve(launchTarget(agent, cx)).catch(() => {}).finally(() => closeOverlay(overlay));
       })
       .when(Boolean(central), (el) =>
         el.child(

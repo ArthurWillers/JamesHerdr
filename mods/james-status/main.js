@@ -193,6 +193,7 @@ export default class WorkspaceStatus extends View {
     this.modSettingsMtime = "";
     this.prevAgentStates = new Map();
     this.lastCheckpointBySpace = new Map();
+    this.lastTerminalBySpace = new Map();
     if (checking()) return;
     for (const a of agents()) {
       this.prevAgentStates.set(this.agentKey(a), a.status || "");
@@ -293,20 +294,27 @@ export default class WorkspaceStatus extends View {
     const focPane = foc?.pane ? allPanes.find((p) => p.pane === foc.pane) : null;
     const direct = normalizeHarnessId(foc?.agent ?? focPane?.app);
     const cwd = foc?.cwd || focPane?.cwd || space?.folder || "";
-    if (direct) return { harness: direct, cwd };
+    // The focused terminal (address) identifies which agent session to show
+    // when a space holds two agents of the same harness in the same folder.
+    let terminal = foc?.terminal || focPane?.terminal || "";
+    if (terminal && space?.id) this.lastTerminalBySpace.set(space.id, terminal);
+    if (direct) return { harness: direct, cwd, terminal };
     if (space?.id) {
-      const spaceAgent = agents().find((a) => a.space === space.id && normalizeHarnessId(a.app));
+      const lastTerminal = this.lastTerminalBySpace.get(space.id) || "";
+      const spaceAgent =
+        agents().find((a) => a.space === space.id && lastTerminal && a.address === lastTerminal && normalizeHarnessId(a.app)) ||
+        agents().find((a) => a.space === space.id && normalizeHarnessId(a.app));
       if (spaceAgent) {
-        return { harness: normalizeHarnessId(spaceAgent.app), cwd };
+        return { harness: normalizeHarnessId(spaceAgent.app), cwd, terminal: spaceAgent.address || lastTerminal };
       }
     }
-    return { harness: "", cwd };
+    return { harness: "", cwd, terminal };
   }
 
   targetKeyForSpace(space) {
     const proj = this.activeProjectForSpace(space);
-    const { harness, cwd } = this.resolveActiveTarget(space);
-    return `${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
+    const { harness, cwd, terminal } = this.resolveActiveTarget(space);
+    return `${space?.machine || ""}:${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}:${terminal}`;
   }
 
   refreshSnapshot(cx) {
@@ -314,8 +322,8 @@ export default class WorkspaceStatus extends View {
     const space = spaces().find((s) => s.active);
     const machine = space?.machine || "";
     const proj = this.activeProjectForSpace(space);
-    const { harness, cwd } = this.resolveActiveTarget(space);
-    const reqKey = `${machine}:${space?.id ?? ""}:${proj?.id ?? ""}:${harness}:${cwd}`;
+    const { harness, cwd, terminal } = this.resolveActiveTarget(space);
+    const reqKey = this.targetKeyForSpace(space);
     if (reqKey !== this.lastSpaceKey) {
       this.snapshotRev = "";
     }
@@ -329,6 +337,9 @@ export default class WorkspaceStatus extends View {
     }
     if (harness) {
       args.push("--harness", harness);
+    }
+    if (terminal) {
+      args.push("--terminal", terminal);
     }
     if (proj?.id) {
       args.push("--project", proj.id);

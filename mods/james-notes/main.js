@@ -56,6 +56,14 @@ function findNote(bucketObj, id) {
   return bucketObj.notes.find((n) => n.id === id) ?? null;
 }
 
+function bucketLabel(bucketKey) {
+  if (bucketKey === GLOBAL_KEY) return "General";
+  const proj = (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === bucketKey);
+  if (proj) return proj.name;
+  const match = spaces().find((s) => s.folder === bucketKey || s.id === bucketKey);
+  return match?.name || String(bucketKey).split(/[\\/]/).pop() || "Space";
+}
+
 function newNoteId(bucketObj) {
   let id = "";
   do {
@@ -818,11 +826,18 @@ export default class JamesNotes extends View {
         .child(label);
 
     const q = (this.searchQuery ?? "").trim().toLowerCase();
+    // Full-page general view lists notes from every bucket (like todos page).
+    const allNotes = this.fixedGeneral
+      ? Object.entries(this.getData()).flatMap(([bk, b]) => {
+          const list = typeof b === "string" ? normalizeBucket(b).notes : Array.isArray(b?.notes) ? b.notes : [];
+          return list.map((n) => ({ ...n, _bucket: bk }));
+        })
+      : bucketObj.notes;
     const visibleNotes = q
-      ? bucketObj.notes.filter((n) =>
+      ? allNotes.filter((n) =>
           `${n.title ?? ""} ${n.content ?? ""}`.toLowerCase().includes(q)
         )
-      : bucketObj.notes;
+      : allNotes;
 
     return v_flex()
       .id("james-notes")
@@ -865,7 +880,7 @@ export default class JamesNotes extends View {
               .bg(t.background)
               .text_size(10.5)
               .text_color(t.muted)
-              .child(`${bucketObj.notes.length} ${bucketObj.notes.length === 1 ? "note" : "notes"}`)
+              .child(`${allNotes.length} ${allNotes.length === 1 ? "note" : "notes"}`)
           )
           .child(
             div()
@@ -1014,13 +1029,15 @@ export default class JamesNotes extends View {
                   )
                   .children(
                     visibleNotes.map((note) => {
-                      const active = note.id === this.loadedNoteId;
+                      const noteBucket = note._bucket ?? this.loadedBucket;
+                      const active = note.id === this.loadedNoteId && noteBucket === this.loadedBucket;
                       return h_flex()
                         .id(`notes-page-${note.id}`)
                         .px(8)
                         .py(5)
                         .rounded(6)
                         .items_center()
+                        .gap(6)
                         .cursor_pointer()
                         .bg(active ? t.selected : t.background)
                         .border_1()
@@ -1031,9 +1048,22 @@ export default class JamesNotes extends View {
                         .hover((s) => s.bg(t.hover))
                         .on_mouse_down("left", (_ev, cx) => {
                           cx.stop_propagation();
+                          if (noteBucket !== this.loadedBucket) this.switchBucket(noteBucket);
                           this.switchNote(note.id, cx);
+                          cx.notify();
                         })
-                        .child(div().flex_1().min_w(0).truncate().child(note.title));
+                        .child(div().flex_1().min_w(0).truncate().child(note.title))
+                        .when(this.fixedGeneral, (el) =>
+                          el.child(
+                            div()
+                              .flex_none()
+                              .max_w(80)
+                              .truncate()
+                              .text_size(10.5)
+                              .text_color(noteBucket === GLOBAL_KEY ? t.muted : t.accent)
+                              .child(bucketLabel(noteBucket))
+                          )
+                        );
                     })
                   )
               )

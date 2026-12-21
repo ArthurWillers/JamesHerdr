@@ -36,6 +36,34 @@ function dashNotify(opts) {
   setShared("better-alerts.queue", [...(Array.isArray(q) ? q : []), opts]);
 }
 
+// tab.new shows the new tab by default, but a dashboard-launched tab.new
+// can lose the focus race (focus stays on the old pane/tab). Once the
+// launch settles, re-select the tab created after `beforeTabIds` and
+// focus its pane. Retries briefly while Herdr registers the new tab.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
+}
+
+function tabIdsOf(spaceId) {
+  const sp = spaces().find((s) => s.id === spaceId);
+  return new Set((sp?.tabs ?? []).map((t) => t.id));
+}
+
 function normPath(p) {
   if (!p) return "";
   const h = home();
@@ -424,11 +452,14 @@ export default class JamesDashboard extends View {
           targetDir && normPath(targetSpace.folder) !== targetDir
             ? ["sh", "-c", 'cd "$1" && shift && exec "$@"', "_", targetDir, ...spec.argv]
             : spec.argv;
+        const beforeTabs = tabIdsOf(targetSpace.id);
         run("tab.new", {
           space: targetSpace.id,
           name: tabName,
+          focus: true,
           argv,
         });
+        focusNewTabAfterLaunch(spawnCx, targetSpace.id, beforeTabs, tabName);
         const openMap = shared("james.openConversations") ?? {};
         setShared("james.openConversations", {
           ...openMap,
@@ -551,7 +582,7 @@ export default class JamesDashboard extends View {
     }
   }
 
-  launchDefaultAgentForProject(proj, allSpaces) {
+  launchDefaultAgentForProject(proj, allSpaces, cx = null) {
     const def = shared("james.defaultAgent");
     if (!def?.run?.length) {
       openOverlay({ mod: "james-settings", kind: "dialog", width: 940, height: 660 });
@@ -568,11 +599,14 @@ export default class JamesDashboard extends View {
     run("layout.select", { stack: "center-stage", child: "work" });
     if (firstSpaceId) {
       run("space.select", { id: firstSpaceId });
+      const beforeTabs = tabIdsOf(firstSpaceId);
       run("tab.new", {
         name: def.name || "Agent",
         space: firstSpaceId,
+        focus: true,
         argv: def.run,
       });
+      focusNewTabAfterLaunch(cx, firstSpaceId, beforeTabs, def.name || "Agent");
     } else {
       // No open project space: open one directly in the project (correct
       // machine, explicit) instead of a tab in whatever space is focused.
@@ -1616,7 +1650,7 @@ export default class JamesDashboard extends View {
                                         .hover((s) => s.bg(t.hover))
                                         .on_mouse_down("left", (_ev, cx) => {
                                           cx.stop_propagation();
-                                          this.launchDefaultAgentForProject(proj, allSpaces);
+                                          this.launchDefaultAgentForProject(proj, allSpaces, cx);
                                         })
                                         .child(svg(ICON.plus).size(11).text_color(t.accent))
                                         .child("Agent")

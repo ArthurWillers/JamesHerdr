@@ -2278,59 +2278,39 @@ Manage the user's Herdr To-do list from any directory using `+"`%s todo`"+` (or 
 `, binPath)
 	_ = os.WriteFile(filepath.Join(dataDir(), "AGENT_GUIDE.md"), []byte(guide), 0o644)
 
-	startMark := "<!-- james-todo:start -->"
-	endMark := "<!-- james-todo:end -->"
-	block := fmt.Sprintf(`%s
-## JamesHerdr Workspace & To-dos (`+"`jh`"+`)
-You can inspect and manage the user's JamesHerdr workspace from any directory using `+"`%s`"+` (`+"`jh`"+` / `+"`james-herdr`"+`). Pass `+"`--agent`"+` (or `+"`JAMES_AGENT=1`"+`) for compact JSON output:
-- `+"`jh --agent context`"+` — 1-call snapshot (active space, project, git status, pending to-dos, notes, running agents, optional `+"`ai-memory`"+`)
-- `+"`jh --agent project status [proj]`"+` / `+"`jh --agent agent list`"+` / `+"`jh --agent note get`"+` / `+"`jh --agent memory status`"+`
-- `+"`jh todo list [--pending|--done|--all|--general]`"+` — list to-dos (auto-detects current repo/folder; `+"`--general`"+` for global to-dos)
-- `+"`jh todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+` — create a to-do
-- `+"`jh todo done <id-or-text>`"+` — mark a to-do completed
-- `+"`jh todo reopen <id-or-text>`"+` — reopen a completed to-do
-- `+"`jh todo note <id-or-text> \"<note>\"`"+` — update a to-do's note
-- `+"`jh todo rm <id-or-text>`"+` — delete a to-do
-Full workspace CLI guide: `+"`~/.local/share/james-herdr/HERDR_AGENT.md`"+`. When finishing a task assigned from Herdr To-dos, mark it done with `+"`jh todo done <id>`"+`.
-%s`, startMark, binPath, endMark)
-
+	// The james-todo block must not live in agent rule files: the full
+	// instructions already live in HERDR_AGENT.md. Strip it wherever it was
+	// written. CLAUDE.md / CODEX AGENTS.md may be symlinks to the shared
+	// ~/.agents/AGENTS.md — dedupe by resolved path so each file is hit once.
 	re := regexp.MustCompile(`(?s)<!-- james-todo:start -->.*?<!-- james-todo:end -->\n?`)
-	// Remove legacy block from ~/.agents/AGENTS.md so it isn't duplicated alongside ~/.gemini/GEMINI.md
-	sharedAgentsMD := filepath.Join(homeDir(), ".agents", "AGENTS.md")
-	if raw, err := os.ReadFile(sharedAgentsMD); err == nil {
-		cleaned := strings.TrimSpace(re.ReplaceAllString(string(raw), ""))
-		if cleaned == "" {
-			_ = os.Remove(sharedAgentsMD)
-		} else {
-			_ = writeAtomic(sharedAgentsMD, []byte(cleaned+"\n"))
-		}
-	}
 	targets := []string{
+		filepath.Join(homeDir(), ".agents", "AGENTS.md"),
 		filepath.Join(homeDir(), ".claude", "CLAUDE.md"),
 		filepath.Join(homeDir(), ".gemini", "GEMINI.md"),
 		filepath.Join(homeDir(), ".codex", "AGENTS.md"),
 	}
+	seenTargets := map[string]bool{}
 	for _, target := range targets {
-		if st, err := os.Stat(filepath.Dir(target)); err != nil || !st.IsDir() {
+		resolved := target
+		if r, err := filepath.EvalSymlinks(target); err == nil {
+			resolved = r
+		}
+		if seenTargets[resolved] {
 			continue
 		}
-		cur := ""
-		if b, err := os.ReadFile(target); err == nil {
-			cur = string(b)
+		seenTargets[resolved] = true
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			continue
 		}
-		var nxt string
-		if re.MatchString(cur) {
-			nxt = re.ReplaceAllString(cur, block+"\n")
+		cleaned := strings.TrimSpace(re.ReplaceAllString(string(raw), ""))
+		if cleaned == "" {
+			_ = os.Remove(target)
 		} else {
-			sep := ""
-			if strings.TrimSpace(cur) != "" {
-				sep = "\n\n"
-			}
-			nxt = strings.TrimRight(cur, "\n\r\t ") + sep + block + "\n"
+			_ = writeAtomic(target, []byte(cleaned+"\n"))
 		}
-		_ = os.WriteFile(target, []byte(nxt), 0o644)
 	}
-	fmt.Printf("Updated AGENT_GUIDE.md and agent rule files for %s.\n", binPath)
+	fmt.Printf("Updated AGENT_GUIDE.md for %s.\n", binPath)
 	return 0
 }
 

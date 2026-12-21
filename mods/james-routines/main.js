@@ -8,6 +8,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   spaces,
+  panes,
   machines,
   knownAgents,
   run,
@@ -303,6 +304,26 @@ fi
   }
   const m = /BACKEND:(cron|systemd)/.exec(res.stdout || "");
   return { backend: m ? m[1] : "os" };
+}
+
+// tab.new can lose the focus race from a panel click; re-select the new tab and focus its pane.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
 }
 
 export default class JamesRoutines extends View {
@@ -742,9 +763,12 @@ export default class JamesRoutines extends View {
 
     if (r.mode === "terminal") {
       run("layout.select", { stack: "center-stage", child: "work" });
+      const sid = sp?.id || spaces().find((s) => s.active)?.id;
+      const beforeTabs = new Set((spaces().find((s) => s.id === sid)?.tabs ?? []).map((t) => t.id));
       run("tab.new", {
         name: r.name,
         space: sp?.id,
+        focus: true,
         folder,
         argv: [
           "sh",
@@ -754,6 +778,7 @@ export default class JamesRoutines extends View {
           r.cmd,
         ],
       });
+      if (sid) focusNewTabAfterLaunch(cx, sid, beforeTabs, r.name);
       this.patchRoutine(r.id, {
         lastRunAt: now,
         lastStatus: "ok",
@@ -780,13 +805,17 @@ export default class JamesRoutines extends View {
           const finalArgv = spec?.argv ?? baseArgv;
           const finalTask = spec ? spec.promptArg : r.cmd;
           run("layout.select", { stack: "center-stage", child: "work" });
+          const sid = sp?.id || spaces().find((s) => s.active)?.id;
+          const beforeTabs = new Set((spaces().find((s) => s.id === sid)?.tabs ?? []).map((t) => t.id));
           run("tab.new", {
             name: r.name.slice(0, 28),
             space: sp?.id,
+            focus: true,
             folder,
             argv: finalArgv,
             ...(finalTask ? { task: finalTask } : {}),
           });
+          if (sid) focusNewTabAfterLaunch(spawnCx, sid, beforeTabs, r.name.slice(0, 28));
           spawnCx.notify();
         });
         this.patchRoutine(r.id, {

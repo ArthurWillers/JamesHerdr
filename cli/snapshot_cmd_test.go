@@ -160,6 +160,7 @@ type fakeSnapshotAdapter struct {
 	harness.Adapter
 	id        string
 	byFolder  map[string]*harness.SessionStatus
+	byConv    map[string]*harness.SessionStatus
 	byFolders *harness.SessionStatus
 	calls     []harness.StatusFilter
 }
@@ -173,6 +174,12 @@ func (f *fakeSnapshotAdapter) Detect() (bool, string, string) {
 }
 func (f *fakeSnapshotAdapter) GetStatus(filter harness.StatusFilter) (*harness.SessionStatus, error) {
 	f.calls = append(f.calls, filter)
+	if filter.ConversationID != "" {
+		if st, ok := f.byConv[filter.ConversationID]; ok {
+			return st, nil
+		}
+		return &harness.SessionStatus{Harness: f.id, Status: "none"}, nil
+	}
 	if len(filter.Folders) == 0 && filter.Folder != "" {
 		if st, ok := f.byFolder[filter.Folder]; ok {
 			return st, nil
@@ -232,6 +239,103 @@ func TestCollectSnapshotAnchorsToFocusedFolder(t *testing.T) {
 	}
 	if d2.Harness == nil || d2.Harness.ConversationID != "conv-a" {
 		t.Fatalf("expected fallback conv-a, got %+v", d2.Harness)
+	}
+}
+
+func TestConvIDForTerminalDetail(t *testing.T) {
+	detail := &hcTerminalDetail{
+		Title: "OC | Second session",
+		Records: map[string]hcTerminalRecord{
+			"ses_first":  {App: "opencode", Title: "First session"},
+			"ses_second": {App: "opencode", Title: "Second session"},
+		},
+	}
+	detail.Status = &struct {
+		App   string `json:"app"`
+		Title string `json:"title"`
+	}{App: "opencode", Title: "Second session"}
+	if got := convIDForTerminalDetail(detail); got != "ses_second" {
+		t.Fatalf("expected ses_second by status title, got %q", got)
+	}
+
+	// Without a status title, the embedded terminal title still disambiguates.
+	detail.Status = nil
+	if got := convIDForTerminalDetail(detail); got != "ses_second" {
+		t.Fatalf("expected ses_second by terminal title, got %q", got)
+	}
+
+	// Multiple records with no title signal: ambiguous, no guess.
+	detail.Title = ""
+	if got := convIDForTerminalDetail(detail); got != "" {
+		t.Fatalf("expected no guess for ambiguous records, got %q", got)
+	}
+
+	// Single record is unambiguous even without titles.
+	single := &hcTerminalDetail{Records: map[string]hcTerminalRecord{
+		"ses_only": {App: "opencode", Title: "Only"},
+	}}
+	if got := convIDForTerminalDetail(single); got != "ses_only" {
+		t.Fatalf("expected ses_only, got %q", got)
+	}
+}
+
+func TestCollectSnapshotPinsFocusedTerminalSession(t *testing.T) {
+	orig := hcGetTerminalJSON
+	defer func() { hcGetTerminalJSON = orig }()
+	hcGetTerminalJSON = func(addr string) ([]byte, bool) {
+		if addr != "t-second" {
+			return nil, false
+		}
+		return []byte(`{
+			"title": "OC | Second session",
+			"status": {"app": "opencode", "state": "working", "title": "Second session"},
+			"records": {
+				"ses_first": {"app": "opencode", "state": "idle", "title": "First session"},
+				"ses_second": {"app": "opencode", "state": "working", "title": "Second session"}
+			}
+		}`), true
+	}
+
+	fake := &fakeSnapshotAdapter{
+		id: "opencode",
+		byFolder: map[string]*harness.SessionStatus{
+			"/proj": {Harness: "opencode", ConversationID: "ses_first", Title: "First session", Status: "idle", Model: "m1"},
+		},
+		byConv: map[string]*harness.SessionStatus{
+			"ses_second": {Harness: "opencode", ConversationID: "ses_second", Title: "Second session", Status: "running", Model: "m2"},
+		},
+	}
+	reg := harness.NewDefaultRegistry("")
+	reg.Register(fake)
+
+	// Same folder/harness: the focused terminal's session must win over the
+	// folder default (ses_first).
+	d, err := collectSnapshot(reg, snapshotReq{
+		Harness:  "opencode",
+		Terminal: "t-second",
+		Folder:   "/proj",
+	}, nil)
+	if err != nil {
+		t.Fatalf("collectSnapshot: %v", err)
+	}
+	if d.Harness == nil || d.Harness.ConversationID != "ses_second" || d.Harness.Model != "m2" {
+		t.Fatalf("expected focused terminal session ses_second/m2, got %+v", d.Harness)
+	}
+	if d.Subagents.ConversationID != "ses_second" {
+		t.Fatalf("expected subagents anchored to ses_second, got %s", d.Subagents.ConversationID)
+	}
+
+	// Unknown terminal falls back to folder selection.
+	d2, err := collectSnapshot(reg, snapshotReq{
+		Harness:  "opencode",
+		Terminal: "t-unknown",
+		Folder:   "/proj",
+	}, nil)
+	if err != nil {
+		t.Fatalf("collectSnapshot fallback: %v", err)
+	}
+	if d2.Harness == nil || d2.Harness.ConversationID != "ses_first" {
+		t.Fatalf("expected fallback ses_first, got %+v", d2.Harness)
 	}
 }
 

@@ -224,6 +224,18 @@ export default class JamesRunbook extends View {
   }
 
   customCommands(info, data) {
+    if (this.fixedGeneral) {
+      // Full-page general view lists every bucket (like todos page), not just global.
+      return Object.entries(data).flatMap(([bk, list]) =>
+        Array.isArray(list)
+          ? list.map((item) => ({
+              ...item,
+              _bucket: bk,
+              ...(item.cwd || bk.startsWith("/") ? { cwd: item.cwd || bk } : {}),
+            }))
+          : []
+      );
+    }
     if (this.tab === "general") {
       return (data[GLOBAL_KEY] ?? []).map((item) => ({ ...item, _bucket: GLOBAL_KEY }));
     }

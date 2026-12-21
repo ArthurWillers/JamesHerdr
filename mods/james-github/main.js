@@ -7,6 +7,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   spaces,
+  panes,
   exec,
   run,
   home,
@@ -175,6 +176,26 @@ function relativeTime(iso) {
   return `${Math.floor(hrs / 24)}d`;
 }
 
+// tab.new can lose the focus race from a panel click; re-select the new tab and focus its pane.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
+}
+
 export default class JamesGithub extends View {
   init(_props, cx) {
     this.tab = "prs"; // "prs" | "issues" | "ci"
@@ -276,7 +297,7 @@ export default class JamesGithub extends View {
     cx.open_url(url);
   }
 
-  launchWithAgent(repo, tabTitle, task) {
+  launchWithAgent(repo, tabTitle, task, cx = null) {
     const def = shared("james.defaultAgent");
     if (!def?.run) {
       openOverlay({
@@ -299,13 +320,17 @@ export default class JamesGithub extends View {
 
     run("layout.select", { stack: "center-stage", child: "work" });
     if (matchedSpace?.id) run("space.select", { id: matchedSpace.id });
+    const sid = matchedSpace?.id || spaces().find((s) => s.active)?.id;
+    const beforeTabs = new Set((spaces().find((s) => s.id === sid)?.tabs ?? []).map((t) => t.id));
     run("tab.new", {
       name: tabTitle,
       space: matchedSpace?.id,
+      focus: true,
       folder: matchedSpace?.folder || undefined,
       argv: def.run,
       task,
     });
+    if (sid) focusNewTabAfterLaunch(cx, sid, beforeTabs, tabTitle);
   }
 
   prPrompt(pr) {
@@ -367,8 +392,8 @@ export default class JamesGithub extends View {
       .child(div().child(copied ? "Copied" : "Copy"));
   }
 
-  sendPrToAgent(pr) {
-    this.launchWithAgent(pr.repo, `PR #${pr.number}`, this.prPrompt(pr));
+  sendPrToAgent(pr, cx) {
+    this.launchWithAgent(pr.repo, `PR #${pr.number}`, this.prPrompt(pr), cx);
   }
 
   generateReviewGuide(pr, cx) {
@@ -510,12 +535,12 @@ export default class JamesGithub extends View {
     });
   }
 
-  sendIssueToAgent(issue) {
-    this.launchWithAgent(issue.repo, `Issue #${issue.number}`, this.issuePrompt(issue));
+  sendIssueToAgent(issue, cx) {
+    this.launchWithAgent(issue.repo, `Issue #${issue.number}`, this.issuePrompt(issue), cx);
   }
 
-  sendCiToAgent(ci) {
-    this.launchWithAgent(ci.repo, `CI ${ci.repo.split("/").pop()}`, this.ciPrompt(ci));
+  sendCiToAgent(ci, cx) {
+    this.launchWithAgent(ci.repo, `CI ${ci.repo.split("/").pop()}`, this.ciPrompt(ci), cx);
   }
 
   render() {
@@ -1133,7 +1158,7 @@ export default class JamesGithub extends View {
                           .hover((s) => s.bg(t.hover))
                           .on_mouse_down("left", (_ev, cx) => {
                             cx.stop_propagation();
-                            this.sendPrToAgent(pr);
+                            this.sendPrToAgent(pr, cx);
                           })
                           .child(svg(ICON.sparkles).size(11).text_color(t.accent))
                           .child(
@@ -1298,7 +1323,7 @@ export default class JamesGithub extends View {
                           .hover((s) => s.bg(t.hover))
                           .on_mouse_down("left", (_ev, cx) => {
                             cx.stop_propagation();
-                            this.sendIssueToAgent(issue);
+                            this.sendIssueToAgent(issue, cx);
                           })
                           .child(svg(ICON.sparkles).size(11).text_color(t.accent))
                           .child(div().child(tr("gh.work_issue")))
@@ -1415,7 +1440,7 @@ export default class JamesGithub extends View {
                               .hover((s) => s.bg(t.hover))
                               .on_mouse_down("left", (_ev, cx) => {
                                 cx.stop_propagation();
-                                this.sendCiToAgent(ci);
+                                this.sendCiToAgent(ci, cx);
                               })
                               .child(svg(ICON.sparkles).size(11).text_color(t.accent))
                               .child(div().child(tr("gh.ask_fix_ci")))

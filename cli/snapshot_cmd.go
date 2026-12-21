@@ -1,25 +1,144 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"james-herdr/internal/harness"
 )
 
 type snapshotReq struct {
-	Since   string
-	Harness string
-	ConvID  string
-	Folder  string
-	Folders []string
-	Limit   int
+	Since    string
+	Harness  string
+	ConvID   string
+	Terminal string
+	Folder   string
+	Folders  []string
+	Limit    int
+}
+
+// hcGetTerminalJSON fetches `hc get <addr>` output (records map terminal ->
+// live session ids/titles). Injectable for tests, like hcListLiveAddresses.
+var hcGetTerminalJSON = defaultHCGetTerminalJSON
+
+func defaultHCGetTerminalJSON(addr string) ([]byte, bool) {
+	hcPath, err := exec.LookPath("hc")
+	if err != nil || strings.TrimSpace(hcPath) == "" {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, hcPath, "get", addr).Output()
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+type hcTerminalRecord struct {
+	App   string `json:"app"`
+	Title string `json:"title"`
+}
+
+type hcTerminalDetail struct {
+	Title   string `json:"title"`
+	Status  *struct {
+		App   string `json:"app"`
+		Title string `json:"title"`
+	} `json:"status"`
+	Records map[string]hcTerminalRecord `json:"records"`
+}
+
+// convIDForTerminalDetail picks the session id Herdr core recorded for a
+// terminal. Exact record ids beat title matching; falls back to "" so the
+// caller keeps the folder-based selection.
+func convIDForTerminalDetail(d *hcTerminalDetail) string {
+	if d == nil || len(d.Records) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(d.Records))
+	for id := range d.Records {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	statusTitle := ""
+	if d.Status != nil {
+		statusTitle = strings.TrimSpace(d.Status.Title)
+	}
+	// 1. Record whose title matches the terminal's reported session title.
+	if statusTitle != "" {
+		for _, id := range ids {
+			if strings.EqualFold(strings.TrimSpace(d.Records[id].Title), statusTitle) {
+				return id
+			}
+		}
+	}
+	// 2. The terminal's own title embeds the session title ("OC | <title>").
+	if strings.TrimSpace(d.Title) != "" {
+		for _, id := range ids {
+			rt := strings.TrimSpace(d.Records[id].Title)
+			if rt != "" && strings.Contains(d.Title, rt) {
+				return id
+			}
+		}
+	}
+	// 3. Single recorded session: unambiguous.
+	if len(ids) == 1 {
+		return ids[0]
+	}
+	return ""
+}
+
+// resolveTerminalConvID maps a focused terminal address to the conversation
+// its agent is running, via `hc get` records (exact) or title matching
+// against the adapter's conversation list (fallback).
+func resolveTerminalConvID(ad harness.Adapter, terminal, folder string) string {
+	raw, ok := hcGetTerminalJSON(terminal)
+	if !ok {
+		return ""
+	}
+	var detail hcTerminalDetail
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return ""
+	}
+	if id := convIDForTerminalDetail(&detail); id != "" {
+		return id
+	}
+	titles := []string{}
+	if detail.Status != nil && strings.TrimSpace(detail.Status.Title) != "" {
+		titles = append(titles, strings.TrimSpace(detail.Status.Title))
+	}
+	if strings.TrimSpace(detail.Title) != "" {
+		titles = append(titles, strings.TrimSpace(detail.Title))
+	}
+	if len(titles) == 0 {
+		return ""
+	}
+	convs, err := ad.ListConversations(harness.ConvFilter{Folder: folder, Limit: 50})
+	if err != nil {
+		return ""
+	}
+	for _, c := range convs {
+		ct := strings.TrimSpace(c.Title)
+		if ct == "" {
+			continue
+		}
+		for _, t := range titles {
+			if strings.EqualFold(ct, t) || strings.Contains(t, ct) {
+				return c.ID
+			}
+		}
+	}
+	return ""
 }
 
 type snapshotSubagents struct {
@@ -339,6 +458,13 @@ func collectSnapshot(reg *harness.Registry, req snapshotReq, workers []WorkerRec
 	if err != nil {
 		return nil, err
 	}
+	// A focused terminal pins the exact session it runs, so two agents of the
+	// same harness in the same folder don't collapse into one status.
+	if req.ConvID == "" && strings.TrimSpace(req.Terminal) != "" {
+		if id := resolveTerminalConvID(ad, strings.TrimSpace(req.Terminal), req.Folder); id != "" {
+			req.ConvID = id
+		}
+	}
 	var st *harness.SessionStatus
 	var serr error
 	if req.ConvID == "" && req.Folder != "" && len(req.Folders) > 0 {
@@ -449,6 +575,11 @@ func runSnapshot(args []string) int {
 			if i+1 < len(args) {
 				i++
 				req.ConvID = args[i]
+			}
+		case "--terminal":
+			if i+1 < len(args) {
+				i++
+				req.Terminal = args[i]
 			}
 		case "--folder", "--cwd":
 			if i+1 < len(args) {

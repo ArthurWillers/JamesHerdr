@@ -150,10 +150,31 @@ function agentTitle(a) {
   return prog;
 }
 
+// tab.new can lose the focus race from a panel click; re-select the new tab and focus its pane.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
+}
+
 export default class JamesTodos extends View {
   init(_props, cx) {
     this.fixedGeneral = props()?.scope === "general";
     this.tab = this.fixedGeneral ? "general" : "space"; // "space" | "general" | "all"
+    this.generalFilter = "all"; // fixedGeneral page: bucket key or "all"
     this.newPriority = "medium";
     this.expandedNoteId = null;
     this.botCardId = null;
@@ -602,12 +623,17 @@ export default class JamesTodos extends View {
       });
       const finalArgv = spec?.argv ?? def.run;
       const finalTask = spec ? spec.promptArg : prompt;
+      const sid = targetSpace?.id || spaces().find((s) => s.active)?.id;
+      const beforeTabs = new Set((spaces().find((s) => s.id === sid)?.tabs ?? []).map((t) => t.id));
+      run("layout.select", { stack: "center-stage", child: "work" });
       run("tab.new", {
         name: todo.text.slice(0, 28),
         space: targetSpace?.id,
+        focus: true,
         argv: finalArgv,
         ...(finalTask ? { task: finalTask } : {}),
       });
+      if (sid) focusNewTabAfterLaunch(spawnCx, sid, beforeTabs, todo.text.slice(0, 28));
       spawnCx.notify();
     });
   }
@@ -1074,12 +1100,24 @@ export default class JamesTodos extends View {
     const generalOpenCount = generalItems.filter((x) => !x.item.done).length;
     const allOpenCount = allItems.filter((x) => !x.item.done).length;
 
-    const entries =
-      this.tab === "general"
-        ? generalItems
-        : this.tab === "all"
+    // The full-page general view has no Project/All pills, so it lists every
+    // bucket (general + projects) with project tags, narrowable via the
+    // bucket filter chips; adding still targets the general bucket.
+    const generalFilter =
+      this.fixedGeneral && this.generalFilter !== "all" && Array.isArray(data[this.generalFilter])
+        ? this.generalFilter
+        : "all";
+    const fixedItems =
+      generalFilter === "all"
         ? allItems
-        : spaceItems;
+        : (data[generalFilter] ?? []).map((item) => ({ bucket: generalFilter, item }));
+    const entries = this.fixedGeneral
+      ? fixedItems
+      : this.tab === "all"
+      ? allItems
+      : this.tab === "general"
+      ? generalItems
+      : spaceItems;
 
     const q = (this.searchQuery ?? "").trim().toLowerCase();
     const matchesQuery = (x) => {
@@ -1101,7 +1139,7 @@ export default class JamesTodos extends View {
       });
     const highOpenCount = entries.filter((x) => !x.item.done && (x.item.priority ?? "medium") === "high").length;
     const doneEntries = entries.filter((x) => x.item.done && matchesQuery(x));
-    const showProjectTag = this.tab === "all";
+    const showProjectTag = this.tab === "all" || this.fixedGeneral;
 
     const tabPill = (id, label, count, colored = false) => {
       const active = this.tab === id;
@@ -1136,6 +1174,51 @@ export default class JamesTodos extends View {
           e.child(div().text_size(10.5).text_color(t.dim).child(String(count)))
         );
     };
+
+    const filterChip = (bk, label, count) => {
+      const active = generalFilter === bk;
+      return h_flex()
+        .id(`todos-filter-${bk}`)
+        .h(22)
+        .px(7)
+        .gap(5)
+        .rounded(5)
+        .items_center()
+        .cursor_pointer()
+        .when(active, (e) => e.bg(t.raised))
+        .hover((s) => s.bg(t.hover))
+        .text_size(11.5)
+        .on_mouse_down("left", (_ev, cx) => {
+          cx.stop_propagation();
+          this.generalFilter = bk;
+          this.expandedNoteId = null;
+          this.botCardId = null;
+          this.editingId = null;
+          cx.notify();
+        })
+        .child(
+          div()
+            .max_w(110)
+            .truncate()
+            .font_weight(active ? 500 : 400)
+            .text_color(active ? t.foreground : t.muted)
+            .child(label)
+        )
+        .when(count > 0, (e) => e.child(div().text_size(10.5).text_color(t.dim).child(String(count))));
+    };
+    const filterChips = this.fixedGeneral
+      ? [
+          filterChip("all", tr("todos.filter_all"), allOpenCount),
+          ...Object.keys(data)
+            .filter((bk) => Array.isArray(data[bk]) && data[bk].length > 0)
+            .sort((a, b) =>
+              a === GLOBAL_KEY ? -1 : b === GLOBAL_KEY ? 1 : bucketLabel(a).localeCompare(bucketLabel(b))
+            )
+            .map((bk) =>
+              filterChip(bk, bucketLabel(bk), (data[bk] ?? []).filter((x) => !x.done).length)
+            ),
+        ]
+      : [];
 
     return v_flex()
       .id("james-todos")
@@ -1252,6 +1335,19 @@ export default class JamesTodos extends View {
             .child(tabPill("space", info.label, spaceOpenCount, true))
             .child(tabPill("general", tr("todos.general"), generalOpenCount, false))
             .child(tabPill("all", tr("todos.filter_all"), allOpenCount, false))
+        )
+      )
+      .when(this.fixedGeneral, (el) =>
+        el.child(
+          h_flex()
+            .id("todos-general-filter")
+            .flex_none()
+            .px(10)
+            .pt(8)
+            .pb(4)
+            .gap(4)
+            .items_center()
+            .children(filterChips)
         )
       )
       // Clean raised Add box + instant filter

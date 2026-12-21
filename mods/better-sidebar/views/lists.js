@@ -47,6 +47,34 @@ function notify(opts) {
   setShared("better-alerts.queue", [...(Array.isArray(q) ? q : []), opts]);
 }
 
+// tab.new shows the new tab by default, but a launch kicked off from a
+// sidebar click can lose the focus race (focus stays on the old pane/tab).
+// Once the launch settles, re-select the tab created after `beforeTabIds`
+// and focus its pane. Retries briefly while Herdr registers the new tab.
+function focusNewTabAfterLaunch(cx, spaceId, beforeTabIds, name) {
+  if (!cx?.timer?.after || !spaceId) return;
+  const attempt = (timerCx, triesLeft) => {
+    const sp = spaces().find((s) => s.id === spaceId);
+    const fresh = (sp?.tabs ?? []).filter((t) => !beforeTabIds.has(t.id));
+    const tab = fresh.filter((t) => !name || t.name === name).pop() ?? fresh.pop();
+    if (!tab) {
+      if (triesLeft > 0) timerCx.timer.after(120, (tCx) => attempt(tCx, triesLeft - 1));
+      return;
+    }
+    run("layout.select", { stack: "center-stage", child: "work" });
+    run("space.select", { id: spaceId });
+    run("tab.select", { id: tab.id });
+    const pane = panes().find((p) => p.tab === tab.id && p.terminal);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  };
+  cx.timer.after(150, (timerCx) => attempt(timerCx, 10));
+}
+
+function tabIdsOf(spaceId) {
+  const sp = spaces().find((s) => s.id === spaceId);
+  return new Set((sp?.tabs ?? []).map((t) => t.id));
+}
+
 const TABS = ["spaces", "agents", "chats"];
 
 function shQuote(str) {
@@ -291,14 +319,35 @@ export class Lists {
 
   async resolveLaunch(baseArgv, { model, prompt, aiMemory } = {}) {
     if (!baseArgv?.length) return { argv: baseArgv, task: prompt || undefined };
-    const bin = (baseArgv[0] ?? "").split("/").pop();
+    let bin = (baseArgv[0] ?? "").split("/").pop();
+    let baseBin = baseArgv[0];
+    let extraArgs = baseArgv.slice(1);
+    let effectiveAiMemory = Boolean(aiMemory);
+    if (bin === "ai-memory" && baseArgv[1] === "run") {
+      let i = 2;
+      let exe = "";
+      while (i < baseArgv.length && baseArgv[i].startsWith("--")) {
+        if (baseArgv[i] === "--executable" && i + 1 < baseArgv.length) {
+          exe = baseArgv[i + 1];
+          i += 2;
+        } else {
+          break;
+        }
+      }
+      if (i < baseArgv.length) {
+        bin = baseArgv[i];
+        baseBin = exe || bin;
+        extraArgs = baseArgv.slice(i + 1);
+        effectiveAiMemory = true;
+      }
+    }
     const spec = await fetchLaunchSpec({
       harness: bin,
-      baseBin: baseArgv[0],
+      baseBin,
       model: model || undefined,
       prompt: prompt || undefined,
-      aiMemory: Boolean(aiMemory),
-      extraArgs: baseArgv.slice(1),
+      aiMemory: effectiveAiMemory,
+      extraArgs,
     });
     if (!spec) return { argv: baseArgv, task: prompt || undefined };
     return { argv: spec.argv, task: spec.promptArg || undefined };
@@ -584,13 +633,16 @@ export class Lists {
       if (existing) {
         run("layout.select", { stack: "center-stage", child: "work" });
         run("space.select", { id: existing.id });
+        const beforeTabs = tabIdsOf(existing.id);
         run("tab.new", {
           name: `Lead: ${proj.name}`.slice(0, 28),
           space: existing.id,
+          focus: true,
           ...(folder ? { folder } : {}),
           argv: finalArgv,
           ...(launch.task ? { task: launch.task } : {}),
         });
+        focusNewTabAfterLaunch(spawnCx, existing.id, beforeTabs, `Lead: ${proj.name}`.slice(0, 28));
       } else {
         this.queuePendingAttach(proj.id, folder, proj.machine ?? null, openSpaces.map((s) => s.id), spawnCx);
         this.pendingLaunchSpec = null;
@@ -639,6 +691,7 @@ export class Lists {
     run("layout.select", { stack: "center-stage", child: "work" });
     const spaceArgs = {
       ...(folder ? { folder } : {}),
+      focus: true,
       name: req.spaceName || proj.name,
       // Always explicit: without `machine`, space.new inherits the FOCUSED
       // space's machine (keys/clicks default) — a remote focused space made
@@ -783,12 +836,16 @@ export class Lists {
       const openInSpace = (spaceId) => {
         run("layout.select", { stack: "center-stage", child: "work" });
         if (spaceId) run("space.select", { id: spaceId });
+        const sid = spaceId || spaces().find((s) => s.active)?.id;
+        const beforeTabs = sid ? tabIdsOf(sid) : new Set();
         run("tab.new", {
           name: "Central Agent",
           ...(spaceId ? { space: spaceId } : {}),
+          focus: true,
           argv: wrappedArgv,
           ...(launch.task ? { task: launch.task } : {}),
         });
+        if (sid) focusNewTabAfterLaunch(spawnCx, sid, beforeTabs, "Central Agent");
       };
       if (existing) {
         openInSpace(existing.id);
@@ -1252,18 +1309,23 @@ export class Lists {
                         // inherit a remote focused space's machine.
                         machine: cmd.machine ?? projForLaunch?.machine ?? "",
                         tab: tabLabel,
+                        focus: true,
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
                       });
                     } else {
                       const launchFolder = cmd.folder || cmd.worktreePath || cmd.cwd || "";
+                      const sid = targetSpaceId || spaces().find((s) => s.active)?.id;
+                      const beforeTabs = sid ? tabIdsOf(sid) : new Set();
                       run("tab.new", {
                         name: tabLabel,
                         ...(targetSpaceId ? { space: targetSpaceId } : {}),
+                        focus: true,
                         ...(launchFolder ? { folder: launchFolder } : {}),
                         argv: finalArgv,
                         ...(launch.task ? { task: launch.task } : {}),
                       });
+                      if (sid) focusNewTabAfterLaunch(spawnCx, sid, beforeTabs, tabLabel);
                     }
                   }
                 }
