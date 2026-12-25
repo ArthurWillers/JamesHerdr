@@ -608,6 +608,7 @@ export class Spaces {
       const isFolded = Boolean(collapsedMap[p.id]);
       const memberRows = rows.filter((r) => spaceProjectId(r.w, allProjects) === p.id);
       const hasActive = memberRows.some((r) => r.w.active);
+      const isHovered = this.hoveredProject === p.id;
       const topRows = !isFolded && typeof this.projectTop === "function" ? (this.projectTop(p, t) ?? []) : [];
       const childRows = !isFolded
         ? (typeof this.underForProject === "function"
@@ -615,25 +616,41 @@ export class Spaces {
             : memberRows.flatMap((r) => this.under?.(r) ?? []))
         : [];
       const extraRows = !isFolded && typeof this.projectExtra === "function" ? (this.projectExtra(p, t) ?? []) : [];
+      const hasSessions = memberRows.length > 0 || topRows.length > 0 || childRows.length > 0 || extraRows.length > 0;
+      const hasVisibleChildren = !isFolded && (topRows.length > 0 || childRows.length > 0 || extraRows.length > 0);
       const headerSummary = isFolded && typeof this.projectSummary === "function" ? this.projectSummary(p, t) : null;
       const box = v_flex()
         .id(`sidebar-project-${p.id}`)
         .flex_none()
-        .mb(8)
+        .mb(hasVisibleChildren ? 6 : 2)
         .gap(2)
         .child(
           h_flex()
             .id(`sidebar-project-hdr-${p.id}`)
-            .h(28)
-            .px(8)
-            .gap(6)
+            .h(27)
+            .px(6)
+            .gap(5)
             .rounded(7)
             .items_center()
             .cursor_pointer()
-            .when(hasActive, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(hasActive ? t.selected : t.hover))
+            .hover((s) => s.bg(t.hover))
+            .on_hover((on, cx) => {
+              if (on) this.hoveredProject = p.id;
+              else if (this.hoveredProject === p.id) this.hoveredProject = null;
+              cx.notify();
+            })
             .on_click((_e, cx) => {
               cx.stop_propagation();
+              if (!hasSessions) {
+                openOverlay({
+                  mod: "james-new-menu",
+                  kind: "popup",
+                  width: 360,
+                  height: 560,
+                  props: { projectId: p.id },
+                });
+                return;
+              }
               if (memberRows.length > 0 && !hasActive) {
                 run("layout.select", { stack: "center-stage", child: "work" });
                 run("space.select", { id: memberRows[0].w.id });
@@ -643,78 +660,90 @@ export class Spaces {
               }
             })
             .child(
-              h_flex()
-                .id(`sidebar-project-fold-${p.id}`)
-                .size(16)
-                .flex_none()
-                .rounded(4)
-                .items_center()
-                .justify_center()
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click((_e, cx) => {
-                  cx.stop_propagation();
-                  this.toggleProjectCollapse(p.id, cx);
-                })
-                .child(Icon(isFolded ? "chevron-right" : "chevron-down", 11).text_color(t.dim)),
+              hasSessions
+                ? h_flex()
+                    .id(`sidebar-project-fold-${p.id}`)
+                    .size(14)
+                    .flex_none()
+                    .rounded(4)
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                    .on_click((_e, cx) => {
+                      cx.stop_propagation();
+                      this.toggleProjectCollapse(p.id, cx);
+                    })
+                    .child(Icon(isFolded ? "chevron-right" : "chevron-down", 10).text_color(t.dim))
+                : div().w(14).flex_none(),
             )
-            .child(svg("mods/activity-bar/icons/folder.svg").size(13).flex_none().text_color(t.accent))
+            .child(
+              svg("mods/activity-bar/icons/folder.svg")
+                .size(13)
+                .flex_none()
+                .text_color(hasActive ? t.accent : hasSessions ? t.foreground : t.dim),
+            )
             .child(
               div()
                 .flex_1()
                 .min_w(0)
                 .truncate()
                 .text_size(TEXT.body)
-                .font_medium()
-                .text_color(t.foreground)
+                .when(hasActive, (el) => el.font_semibold().text_color(t.foreground))
+                .when(!hasActive && hasSessions, (el) => el.font_medium().text_color(t.foreground))
+                .when(!hasActive && !hasSessions, (el) => el.text_color(t.muted))
                 .child(p.name),
             )
             .when(Boolean(headerSummary), (el) => el.child(headerSummary))
-            .child(
-              h_flex()
-                .id(`sidebar-project-new-${p.id}`)
-                .size(18)
-                .flex_none()
-                .rounded(4)
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(t.dim)
-                .hover((s) => s.bg(t.selected).text_color(t.foreground))
-                .tooltip(`New Terminal or Agent in ${p.name}`)
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_mouse_up("left", (_e, cx) => {
-                  cx.stop_propagation();
-                  openOverlay({
-                    mod: "james-new-menu",
-                    kind: "popup",
-                    width: 360,
-                    height: 560,
-                    props: { projectId: p.id },
-                  });
-                })
-                .child(Icon("plus", 11)),
+            .when(isHovered || hasActive, (el) =>
+              el.child(
+                h_flex()
+                  .id(`sidebar-project-new-${p.id}`)
+                  .size(18)
+                  .flex_none()
+                  .rounded(4)
+                  .items_center()
+                  .justify_center()
+                  .cursor_pointer()
+                  .text_color(t.dim)
+                  .hover((s) => s.bg(t.selected).text_color(t.foreground))
+                  .tooltip(`New Terminal or Agent in ${p.name}`)
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .on_mouse_up("left", (_e, cx) => {
+                    cx.stop_propagation();
+                    openOverlay({
+                      mod: "james-new-menu",
+                      kind: "popup",
+                      width: 360,
+                      height: 560,
+                      props: { projectId: p.id },
+                    });
+                  })
+                  .child(Icon("plus", 11)),
+              ),
             )
-            .child(
-              h_flex()
-                .id(`sidebar-project-cfg-${p.id}`)
-                .size(18)
-                .flex_none()
-                .rounded(4)
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(t.dim)
-                .hover((s) => s.bg(t.selected).text_color(t.foreground))
-                .tooltip("Project Settings")
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_mouse_up("left", (_e, cx) => {
-                  cx.stop_propagation();
-                  this.openProjectSettings(p.id, p.machine ?? null);
-                })
-                .child(Icon("settings", 11)),
+            .when(isHovered, (el) =>
+              el.child(
+                h_flex()
+                  .id(`sidebar-project-cfg-${p.id}`)
+                  .size(18)
+                  .flex_none()
+                  .rounded(4)
+                  .items_center()
+                  .justify_center()
+                  .cursor_pointer()
+                  .text_color(t.dim)
+                  .hover((s) => s.bg(t.selected).text_color(t.foreground))
+                  .tooltip("Project Settings")
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .on_mouse_up("left", (_e, cx) => {
+                    cx.stop_propagation();
+                    this.openProjectSettings(p.id, p.machine ?? null);
+                  })
+                  .child(Icon("settings", 11)),
+              ),
             ),
         )
-        .when(!isFolded && (topRows.length > 0 || childRows.length > 0 || extraRows.length > 0), (el) =>
+        .when(hasVisibleChildren, (el) =>
           el.child(
             v_flex()
               .pl(10)
@@ -1431,22 +1460,20 @@ export class Spaces {
     return IconButton({
       id: "space-new",
       icon: "plus",
-      label: "New space",
+      label: "New project",
       iconSize: 14,
       muted: true,
       onClick: () => {
-        run("layout.select", { stack: "center-stage", child: "work" });
-        run("space.new", { folder: home(), machine: "" });
+        this.openProjectSettings("", null);
       },
     });
   }
 
-  // The sort menu, then New space, for the header and the lists view's tab bar.
-  headerButtons(collapsed = false) {
+  // New project button for the header and the lists view's tab bar.
+  headerButtons() {
     return h_flex()
       .gap(2)
       .items_center()
-      .when(!collapsed, (el) => el.child(this.sortMenu()))
       .child(this.newSpaceButton());
   }
 

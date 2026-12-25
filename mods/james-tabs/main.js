@@ -579,6 +579,37 @@ export default class Tabs extends View {
         cx.notify();
       })
       .on_scroll_wheel(e => this.wheel(e))
+      .when(Boolean(activeProject), el =>
+        el
+          .child(
+            h_flex()
+              .id("tabs-active-project")
+              .h(26)
+              .px(8)
+              .gap(6)
+              .flex_none()
+              .items_center()
+              .rounded(6)
+              .text_size(12)
+              .font_semibold()
+              .text_color(t.foreground)
+              .cursor_pointer()
+              .hover(s => s.bg(t.hover))
+              .on_mouse_down("left", stop)
+              .on_click(() =>
+                openOverlay({
+                  mod: "james-new-menu",
+                  kind: "popup",
+                  width: 360,
+                  height: 560,
+                  props: { projectId: activeProject.id },
+                }),
+              )
+              .child(svg("mods/activity-bar/icons/folder.svg").size(12).flex_none().text_color(t.accent))
+              .child(div().max_w(130).truncate().child(activeProject.name)),
+          )
+          .child(div().w(1).h(16).mx(4).flex_none().bg(t.border)),
+      )
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))

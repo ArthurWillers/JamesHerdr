@@ -55,14 +55,17 @@ export class Footer {
               height: 580,
             }),
           t,
-          [Icon("sliders")],
+          [
+            Icon("sliders"),
+            div().text_size(11.5).child("Prefs"),
+          ],
         ),
       )
       .child(div().flex_1())
       .child(
         this.button("machine", "Add machine", () => run("mod.open", { name: "machine-add" }), t, [
-          Icon("plus", 12),
-          Icon("server"),
+          Icon("plus", 11),
+          div().text_size(11.5).child("Machine"),
         ]),
       );
   }
