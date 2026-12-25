@@ -2002,6 +2002,36 @@ export class Lists {
       });
     }
 
+    // Unresolved orchestration events (worker_pergunta, worker_escalacao, task_falhou)
+    // flow directly into the unified "Needs you" inbox without duplicating state.
+    const inboxAlerts = needsYouEvents(shared("james.events.inbox") ?? []);
+    for (const ev of inboxAlerts) {
+      const proj = resolveProject(ev.spaceId, ev.projectId);
+      const state =
+        ev.type === "worker_pergunta"
+          ? SESSION_STATES.AWAITING_INPUT
+          : SESSION_STATES.ERROR;
+      entries.push({
+        id: `ev:${ev.id}`,
+        kind: "event",
+        eventId: ev.id,
+        eventType: ev.type,
+        runId: ev.runId || "",
+        taskId: ev.taskId || "",
+        address: ev.address || "",
+        paneId: null,
+        spaceId: ev.spaceId || null,
+        tabId: null,
+        focused: false,
+        projectId: proj?.id ?? ev.projectId ?? null,
+        projectName: proj?.name ?? (ev.runId || ""),
+        title: ev.summary || ev.detail || ev.type,
+        state,
+        since: Number(ev.ts) || 0,
+        conflict: null,
+      });
+    }
+
     const conflicts = entries
       .filter((e) => e.conflict)
       .map((e) => ({ id: e.id, title: e.title, ...e.conflict }));
@@ -2044,7 +2074,7 @@ export class Lists {
       if (item.tabId) run("tab.select", { id: item.tabId });
       return;
     }
-    if (item.kind === "worker") {
+    if (item.kind === "worker" || item.kind === "event") {
       run("layout.select", { stack: "right-panel", child: "tasks-panel" });
     }
   }
@@ -2393,6 +2423,35 @@ export class Lists {
               .text_size(TEXT.caption)
               .text_color(t.dim)
               .child(waitText),
+          ),
+        )
+        .when(item.kind === "event" && Boolean(item.eventId), (el) =>
+          el.child(
+            div()
+              .id(`needs-you-dismiss-${item.eventId}`)
+              .size(16)
+              .flex_none()
+              .rounded(RADIUS.small)
+              .flex()
+              .items_center()
+              .justify_center()
+              .text_size(TEXT.caption)
+              .text_color(t.dim)
+              .hover((s) => s.bg(t.selected).text_color(t.foreground))
+              .tooltip("Dismiss event")
+              .on_click((_e, dcx) => {
+                dcx.stop_propagation();
+                const jhBin = `${home()}/.local/bin/james-herdr`;
+                const evId = item.eventId;
+                dcx.spawn(async () => {
+                  await exec(jhBin, ["--agent", "events", "resolve", evId, "--reason", "dismissed"]).catch(() => null);
+                  const cur = shared("james.events.inbox");
+                  if (Array.isArray(cur)) {
+                    setShared("james.events.inbox", cur.filter((x) => x.id !== evId));
+                  }
+                });
+              })
+              .child("×"),
           ),
         );
     });
