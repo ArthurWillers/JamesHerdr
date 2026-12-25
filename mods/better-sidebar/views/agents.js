@@ -1058,6 +1058,96 @@ export class Agents {
     return this.harnessSubsByAgent.get(a.address) ?? [];
   }
 
+  openHarnessSubagent(item, parentAgent, cx) {
+    const convId = item.conversationId || item.id;
+    const harness = item.harness || "antigravity";
+    const title = (item.role || item.title || item.typeName || "Subagent").slice(0, 36);
+    if (!convId) {
+      run("layout.select", { stack: "panel-body", child: "tasks" });
+      run("layout.show", { id: "panel" });
+      return;
+    }
+
+    // 1. If already open in a tab, focus it instead of opening a duplicate.
+    const openMap = shared("james.openConversations") ?? {};
+    const tracked = openMap[convId];
+    const allSpaces = spaces();
+    if (tracked) {
+      const sp = allSpaces.find((s) => s.id === tracked.spaceId);
+      const tb = sp?.tabs?.find((x) => !x.settled && (x.id === tracked.tabId || x.name === tracked.tabName));
+      if (sp && tb) {
+        run("layout.select", { stack: "center-stage", child: "work" });
+        run("space.select", { id: sp.id });
+        run("tab.select", { id: tb.id });
+        return;
+      }
+    }
+
+    // 2. Otherwise open the subagent's real conversation as a normal tab in the parent's project space.
+    cx.spawn(async (spawnCx) => {
+      try {
+        const jhBin = `${home()}/.local/bin/james-herdr`;
+        const res = await exec(jhBin, [
+          "--agent",
+          "harness",
+          "conversations",
+          "resume-cmd",
+          convId,
+          "--harness",
+          harness,
+        ]);
+        const parsed = res?.code === 0 ? JSON.parse(res.stdout || "{}") : null;
+        const spec = parsed?.ok ? parsed.data : null;
+        if (!spec || !Array.isArray(spec.argv) || spec.argv.length === 0) {
+          run("layout.select", { stack: "panel-body", child: "tasks" });
+          run("layout.show", { id: "panel" });
+          return;
+        }
+        const targetSpace =
+          spaces().find((s) => s.id === parentAgent?.space) ??
+          spaces().find((s) => s.active) ??
+          spaces()[0];
+        if (!targetSpace) return;
+        run("layout.select", { stack: "center-stage", child: "work" });
+        run("space.select", { id: targetSpace.id });
+        const beforeTabs = new Set((targetSpace.tabs ?? []).map((tb) => tb.id));
+        run("tab.new", {
+          space: targetSpace.id,
+          name: title,
+          focus: true,
+          ...(spec.cwd ? { folder: spec.cwd } : {}),
+          argv: spec.argv,
+        });
+        const curMap = shared("james.openConversations") ?? {};
+        setShared("james.openConversations", {
+          ...curMap,
+          [convId]: { spaceId: targetSpace.id, tabName: title, cwd: spec.cwd || "", at: Date.now() },
+        });
+        // Focus the newly created tab once Herdr registers it.
+        let attempts = 0;
+        const focusNew = (timerCx) => {
+          attempts++;
+          const sp = spaces().find((s) => s.id === targetSpace.id);
+          const created = sp?.tabs?.find((tb) => !beforeTabs.has(tb.id) && (tb.name === title || attempts >= 4));
+          if (created) {
+            run("tab.select", { id: created.id });
+            const m = shared("james.openConversations") ?? {};
+            setShared("james.openConversations", {
+              ...m,
+              [convId]: { ...(m[convId] ?? {}), spaceId: targetSpace.id, tabId: created.id, tabName: created.name, at: Date.now() },
+            });
+            return;
+          }
+          if (attempts < 15) timerCx.timer.after(100, focusNew);
+        };
+        spawnCx.timer.after(100, focusNew);
+      } catch {
+        run("layout.select", { stack: "panel-body", child: "tasks" });
+        run("layout.show", { id: "panel" });
+      }
+    });
+  }
+
   harnessSubRow(t, item, parentAgent, isLast) {
     const st = (item.status ?? "").toLowerCase();
     const isRunning = ["running", "active", "in_progress", "working", "scheduled"].includes(st);
@@ -1080,12 +1170,10 @@ export class Agents {
       .items_center()
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
+      .tooltip(`Open "${title}" as a live session`)
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        run("layout.select", { stack: "center-stage", child: "work" });
-        if (parentAgent.pane) run("pane.focus", { pane: parentAgent.pane });
-        run("layout.select", { stack: "panel-body", child: "tasks" });
-        run("layout.show", { id: "panel" });
+        this.openHarnessSubagent(item, parentAgent, cx);
       })
       .child(Rail(isLast ? "└" : "├"))
       .child(
