@@ -24,7 +24,9 @@ import {
   buildNeedsYouItems,
   stateMeta,
   formatRelativeWait,
+  summarizeProjectStates,
 } from "../mods/better-sidebar/session-state.js";
+import { filterQuickSearch, matchProjectHotkey } from "../mods/better-sidebar/quick-search.js";
 import {
   defaultSessionPrefs,
   togglePin,
@@ -440,4 +442,45 @@ test("session-lifecycle handles pin, settle, auto-settle, auto-unsettle, snooze 
   assert.deepEqual(part.workingCollapsed.map((x) => x.id), ["w_bg"]);
   assert.deepEqual(part.settled.map((x) => x.id), ["s1"]);
   assert.deepEqual(part.active.map((x) => x.id), ["w_foc", "a_norm"]);
+});
+
+test("summarizeProjectStates, filterQuickSearch, and matchProjectHotkey work cleanly", () => {
+  assert.equal(summarizeProjectStates([{ state: SESSION_STATES.IDLE }]), "");
+  assert.equal(
+    summarizeProjectStates([
+      { state: SESSION_STATES.WORKING },
+      { state: SESSION_STATES.WORKING },
+      { state: SESSION_STATES.AWAITING_INPUT },
+    ]),
+    "1 waiting · 2 working"
+  );
+  assert.equal(
+    summarizeProjectStates([
+      { state: SESSION_STATES.ERROR },
+      { state: SESSION_STATES.WORKING },
+      { state: SESSION_STATES.READY },
+    ]),
+    "1 error · 1 working"
+  );
+
+  const sessions = [
+    { id: "t1", title: "Auth refactor", projectName: "JamesHerdr", state: SESSION_STATES.AWAITING_INPUT },
+    { id: "t2", title: "Theme polish", projectName: "omarchy", state: SESSION_STATES.WORKING },
+  ];
+  const projects = [
+    { id: "p1", name: "JamesHerdr" },
+    { id: "p2", name: "omarchy" },
+  ];
+  const commands = [{ id: "next", title: "Jump to next Needs you", words: "inbox" }];
+
+  const res = filterQuickSearch("omarchy", { sessions, projects, commands });
+  assert.deepEqual(res.map((r) => r.id), ["s:t2", "p:p2"]);
+
+  const cmdRes = filterQuickSearch("inbox", { sessions, projects, commands });
+  assert.deepEqual(cmdRes.map((r) => r.id), ["c:next"]);
+
+  assert.equal(matchProjectHotkey("1", projects)?.id, "p1");
+  assert.equal(matchProjectHotkey("2", projects)?.id, "p2");
+  assert.equal(matchProjectHotkey("o", projects)?.id, "p2");
+  assert.equal(matchProjectHotkey("z", projects), null);
 });

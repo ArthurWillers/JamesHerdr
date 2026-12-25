@@ -106,6 +106,24 @@
       "command": "better-sidebar.undo",
       "group": "JamesHerdr",
       "words": "undo revert ctrl-z restore"
+    },
+    {
+      "title": "Quick Search (Sessions, Projects, Commands)",
+      "command": "better-sidebar.quick-search",
+      "group": "JamesHerdr",
+      "words": "search find sessions projects commands ctrl-k"
+    },
+    {
+      "title": "Jump to Next Needs You",
+      "command": "better-sidebar.next-needs-you",
+      "group": "JamesHerdr",
+      "words": "needs you inbox next attention queue"
+    },
+    {
+      "title": "Quick New Session by Project",
+      "command": "better-sidebar.quick-new",
+      "group": "JamesHerdr",
+      "words": "new session project hotkey quick"
     }
   ]
 }

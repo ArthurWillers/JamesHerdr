@@ -1,6 +1,6 @@
 // Spaces and agents in one block, with JamesHerdr Cockpit Dock at top and Routines ticker.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   spaces,
   agents,
@@ -25,7 +25,7 @@ import { Spaces } from "./spaces.js";
 import { Agents } from "./agents.js";
 import { Conversations } from "./conversations.js";
 import { findNode } from "./find-node.js";
-import { TEXT, Badge, Rail } from "./ui.js";
+import { TEXT, RADIUS, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
 import { matchWorkerProjectForSpace, resolvePendingAttaches, normalizePath } from "../worker-sweep.js";
@@ -37,7 +37,9 @@ import {
   stateMeta,
   stateColor,
   formatRelativeWait,
+  summarizeProjectStates,
 } from "../session-state.js";
+import { filterQuickSearch, matchProjectHotkey } from "../quick-search.js";
 import {
   normalizeSessionPrefs,
   togglePin,
@@ -300,6 +302,27 @@ export class Lists {
     this.expandedSettled = new Set();
     this._lastSettleUndoKey = "";
     this._reconcileQueued = false;
+    this.searchOpen = false;
+    this.searchIdx = 0;
+    this.searchInput = InputState.new({ placeholder: "Search sessions, projects, commands…" });
+    this.searchInput.on("change", (_ev, icx) => {
+      this.searchIdx = 0;
+      icx.notify();
+    });
+    this.quickNewOpen = false;
+    this.quickNewFocus = cx.focus_handle();
+    this.needsYouCursor = 0;
+    this.lastNeedsYou = [];
+    this.lastEntries = [];
+    if (!checking()) {
+      try {
+        const savedWidth = Number(localStorage.getItem("sidebar.width"));
+        if (Number.isFinite(savedWidth) && savedWidth >= 160 && savedWidth <= 600) {
+          this.spaces._savedWidth = savedWidth;
+          run("layout.resize", { id: "sidebar", px: savedWidth });
+        }
+      } catch {}
+    }
     if (!checking()) {
       cx.spawn(async (spawnCx) => {
         try {
@@ -336,6 +359,12 @@ export class Lists {
             this.reopenLastClosedSpace(spawnCx);
           } else if (cmd === "undo") {
             this.performUndo(spawnCx);
+          } else if (cmd === "quick-search") {
+            this.toggleQuickSearch(spawnCx);
+          } else if (cmd === "next-needs-you") {
+            this.jumpNextNeedsYou(spawnCx);
+          } else if (cmd === "quick-new") {
+            this.toggleQuickNew(spawnCx);
           }
         }
       });
@@ -1626,7 +1655,7 @@ export class Lists {
           .p(3)
           .gap(2)
           .items_center()
-          .rounded(8)
+          .rounded(RADIUS.card)
           .border_1()
           .border_color(t.border)
           .bg(t.raised)
@@ -1985,7 +2014,265 @@ export class Lists {
     }
   }
 
-  needsYouSection(items, t, now) {
+  toggleQuickSearch(cx) {
+    this.quickNewOpen = false;
+    this.searchOpen = !this.searchOpen;
+    this.searchIdx = 0;
+    if (this.searchOpen) {
+      this.searchInput.set_value("");
+      this.searchInput.focus();
+    }
+    cx.notify();
+  }
+
+  toggleQuickNew(cx) {
+    this.searchOpen = false;
+    this.quickNewOpen = !this.quickNewOpen;
+    if (this.quickNewOpen) this.quickNewFocus.focus();
+    cx.notify();
+  }
+
+  jumpNextNeedsYou(cx) {
+    const list = this.lastNeedsYou;
+    if (!Array.isArray(list) || list.length === 0) return;
+    const item = list[this.needsYouCursor % list.length];
+    this.needsYouCursor = (this.needsYouCursor + 1) % list.length;
+    this.focusNeedsYouItem(item, cx);
+    cx.notify();
+  }
+
+  quickSearchCommands(cx) {
+    return [
+      {
+        id: "next-needs-you",
+        title: "Jump to next Needs you",
+        shortcut: "Alt+N",
+        words: "inbox attention queue next",
+        run: () => this.jumpNextNeedsYou(cx),
+      },
+      {
+        id: "quick-new",
+        title: "New session in project…",
+        shortcut: "Alt+Shift+N",
+        words: "new session agent terminal project",
+        run: () => this.toggleQuickNew(cx),
+      },
+      {
+        id: "undo",
+        title: "Undo last action",
+        shortcut: "Ctrl+Z",
+        words: "undo restore settle",
+        run: () => this.performUndo(cx),
+      },
+      {
+        id: "settings",
+        title: "Sidebar Settings",
+        shortcut: "Ctrl+,",
+        words: "settings preferences theme",
+        run: () => run("app.settings"),
+      },
+    ];
+  }
+
+  quickSearchBox(t, entries, cx) {
+    if (!this.searchOpen) return null;
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const results = filterQuickSearch(this.searchInput.value(), {
+      sessions: entries,
+      projects,
+      commands: this.quickSearchCommands(cx),
+    });
+    const clampedIdx = results.length ? Math.max(0, Math.min(this.searchIdx, results.length - 1)) : 0;
+    const activate = (res, acx) => {
+      if (!res) return;
+      this.searchOpen = false;
+      if (res.kind === "session") {
+        this.focusNeedsYouItem(res.item, acx);
+      } else if (res.kind === "project") {
+        openOverlay({
+          mod: "james-new-menu",
+          kind: "popup",
+          width: 360,
+          height: 560,
+          props: { projectId: res.item.id },
+        });
+      } else if (res.kind === "command") {
+        res.item.run?.();
+      }
+      acx.notify();
+    };
+
+    return v_flex()
+      .id("sidebar-quick-search")
+      .mx(8)
+      .mb(6)
+      .p(4)
+      .gap(2)
+      .rounded(RADIUS.popover)
+      .border_1()
+      .border_color(t.accent)
+      .bg(t.popover)
+      .flex_none()
+      .on_key_down((e, kcx) => {
+        if (e.key === "escape") {
+          kcx.stop_propagation();
+          this.searchOpen = false;
+          kcx.notify();
+        } else if (e.key === "down") {
+          kcx.stop_propagation();
+          if (results.length) this.searchIdx = (clampedIdx + 1) % results.length;
+          kcx.notify();
+        } else if (e.key === "up") {
+          kcx.stop_propagation();
+          if (results.length) this.searchIdx = (clampedIdx - 1 + results.length) % results.length;
+          kcx.notify();
+        } else if (e.key === "enter") {
+          kcx.stop_propagation();
+          activate(results[clampedIdx], kcx);
+        }
+      })
+      .child(
+        Input.new(this.searchInput)
+          .h(26)
+          .px(8)
+          .rounded(RADIUS.control)
+          .bg(t.background)
+          .text_size(TEXT.small)
+          .text_color(t.foreground),
+      )
+      .children(
+        results.map((r, i) => {
+          const active = i === clampedIdx;
+          const color = r.kind === "session" ? stateColor(t, r.state) : t.accent;
+          const meta = r.kind === "session" ? stateMeta(r.state) : null;
+          return h_flex()
+            .id(`qs-${r.id}`)
+            .h(26)
+            .px(6)
+            .gap(6)
+            .rounded(RADIUS.control)
+            .items_center()
+            .cursor_pointer()
+            .when(active, (el) => el.bg(t.selected))
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, ccx) => {
+              ccx.stop_propagation();
+              activate(r, ccx);
+            })
+            .child(
+              h_flex()
+                .w(16)
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .text_size(TEXT.caption)
+                .font_bold()
+                .text_color(color)
+                .child(r.kind === "session" ? (meta?.glyph || "·") : r.kind === "project" ? "▸" : "⌘"),
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .text_size(TEXT.small)
+                .text_color(t.foreground)
+                .child(r.title),
+            )
+            .when(Boolean(r.subtitle), (el) =>
+              el.child(
+                div()
+                  .flex_none()
+                  .max_w(80)
+                  .truncate()
+                  .text_size(TEXT.caption)
+                  .text_color(t.dim)
+                  .child(r.subtitle),
+              ),
+            );
+        }),
+      );
+  }
+
+  quickNewBox(t) {
+    if (!this.quickNewOpen) return null;
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const launchProject = (p, kcx) => {
+      this.quickNewOpen = false;
+      openOverlay({
+        mod: "james-new-menu",
+        kind: "popup",
+        width: 360,
+        height: 560,
+        props: { projectId: p.id },
+      });
+      kcx.notify();
+    };
+
+    return v_flex()
+      .id("sidebar-quick-new")
+      .mx(8)
+      .mb(6)
+      .p(4)
+      .gap(2)
+      .rounded(RADIUS.popover)
+      .border_1()
+      .border_color(t.accent)
+      .bg(t.popover)
+      .flex_none()
+      .track_focus(this.quickNewFocus)
+      .on_key_down((e, kcx) => {
+        if (e.key === "escape") {
+          kcx.stop_propagation();
+          this.quickNewOpen = false;
+          kcx.notify();
+          return;
+        }
+        const hit = matchProjectHotkey(e.key, projects);
+        if (hit) {
+          kcx.stop_propagation();
+          launchProject(hit, kcx);
+        }
+      })
+      .child(
+        div()
+          .px(6)
+          .py(2)
+          .text_size(TEXT.caption)
+          .font_semibold()
+          .text_color(t.accent)
+          .child("New session — press 1–9 or initial (Esc)"),
+      )
+      .children(
+        projects.slice(0, 9).map((p, i) =>
+          h_flex()
+            .id(`qn-${p.id}`)
+            .h(24)
+            .px(6)
+            .gap(6)
+            .rounded(RADIUS.control)
+            .items_center()
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, ccx) => {
+              ccx.stop_propagation();
+              launchProject(p, ccx);
+            })
+            .child(Badge(i + 1))
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .text_size(TEXT.small)
+                .text_color(t.foreground)
+                .child(p.name),
+            ),
+        ),
+      );
+  }
+
+  needsYouSection(items, t, now, narrowMeta = false) {
     if (!Array.isArray(items) || items.length === 0) return [];
     const topState = items[0].state;
     const accentColor = stateColor(t, topState);
@@ -2013,11 +2300,11 @@ export class Lists {
       const waitText = item.since > 0 ? formatRelativeWait(now - item.since) : "";
       const indicator =
         item.state === SESSION_STATES.READY
-          ? div().size(7).mx(4).flex_none().rounded(4).bg(color)
+          ? h_flex().w(16).flex_none().items_center().justify_center().child(div().size(7).rounded(4).bg(color))
           : div()
               .size(16)
               .flex_none()
-              .rounded(4)
+              .rounded(RADIUS.small)
               .bg(badgeBg)
               .text_size(TEXT.avatar)
               .font_bold()
@@ -2033,7 +2320,7 @@ export class Lists {
         .flex_none()
         .px(8)
         .gap(7)
-        .rounded(7)
+        .rounded(RADIUS.row)
         .items_center()
         .cursor_pointer()
         .tooltip(`${meta.label}${item.projectName ? ` · ${item.projectName}` : ""}`)
@@ -2053,7 +2340,7 @@ export class Lists {
             .text_color(t.foreground)
             .child(item.title || item.id),
         )
-        .when(Boolean(item.projectName), (el) =>
+        .when(!narrowMeta && Boolean(item.projectName), (el) =>
           el.child(
             div()
               .max_w(72)
@@ -2064,7 +2351,7 @@ export class Lists {
               .child(item.projectName),
           ),
         )
-        .when(Boolean(waitText), (el) =>
+        .when(!narrowMeta && Boolean(waitText), (el) =>
           el.child(
             div()
               .flex_none()
@@ -2079,11 +2366,11 @@ export class Lists {
       v_flex()
         .id("needs-you-section")
         .flex_none()
-        .pb(6)
-        .mb(4)
+        .pb(8)
+        .mb(8)
         .border_b(1)
         .border_color(t.border)
-        .gap(1)
+        .gap(2)
         .child(header)
         .children(rows),
     ];
@@ -2143,7 +2430,10 @@ export class Lists {
       sessionPrefs,
     );
     view.derivedStates = derivedStates;
+    view.narrowMeta = this.spaces.narrowMeta();
     view.sessionActions = this.makeSessionActions(sessionPrefs, spList);
+    this.lastNeedsYou = needsYou;
+    this.lastEntries = entries;
     if (!checking()) {
       const sig = JSON.stringify(conflicts);
       if (sig !== this._lastConflictSig) {
@@ -2171,6 +2461,10 @@ export class Lists {
     }
     this.conversations.syncIfDirty(cx);
     root.child(this.cockpitDock(t)).child(this.tabBar(t, view, needsYou));
+    const qsBox = this.quickSearchBox(t, entries, cx);
+    if (qsBox) root.child(qsBox);
+    const qnBox = this.quickNewBox(t);
+    if (qnBox) root.child(qnBox);
     if (this.tab === "agents") return root.child(this.agents.render({ view, heading: false }));
     if (this.tab === "chats") return root.child(this.conversations.render(cx));
 
@@ -2197,7 +2491,19 @@ export class Lists {
       }
     }
 
-    this.spaces.above = () => this.needsYouSection(needsYou, t, view.now);
+    this.spaces.above = () => this.needsYouSection(needsYou, t, view.now, view.narrowMeta);
+    this.spaces.projectSummary = (proj, themeObj) => {
+      const projEntries = entries.filter((e) => e.projectId === proj.id && !sessionPrefs.settled[e.id]);
+      const summary = summarizeProjectStates(projEntries);
+      if (!summary) return null;
+      return div()
+        .flex_none()
+        .max_w(110)
+        .truncate()
+        .text_size(TEXT.caption)
+        .text_color(themeObj.dim)
+        .child(summary);
+    };
 
     const renderWorkerEntry = (wk, themeObj) => {
       const meta = stateMeta(wk.state);

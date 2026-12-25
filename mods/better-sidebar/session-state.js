@@ -265,3 +265,31 @@ export function formatRelativeWait(ms) {
   if (hrs < 24) return `${hrs}h`;
   return `${Math.floor(hrs / 24)}d`;
 }
+
+/**
+ * Compact status summary for a collapsed project header, e.g.
+ * "1 error · 2 working" or "1 waiting". Empty string when all idle.
+ */
+export function summarizeProjectStates(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return "";
+  let approval = 0;
+  let error = 0;
+  let input = 0;
+  let ready = 0;
+  let working = 0;
+  for (const e of entries) {
+    const st = e?.state;
+    if (st === SESSION_STATES.AWAITING_APPROVAL) approval++;
+    else if (st === SESSION_STATES.ERROR) error++;
+    else if (st === SESSION_STATES.AWAITING_INPUT) input++;
+    else if (st === SESSION_STATES.READY) ready++;
+    else if (st === SESSION_STATES.WORKING) working++;
+  }
+  const parts = [];
+  if (approval > 0) parts.push(`${approval} approval`);
+  if (error > 0) parts.push(`${error} error`);
+  if (input > 0) parts.push(`${input} waiting`);
+  if (working > 0) parts.push(`${working} working`);
+  if (ready > 0 && parts.length < 2) parts.push(`${ready} ready`);
+  return parts.slice(0, 2).join(" · ");
+}

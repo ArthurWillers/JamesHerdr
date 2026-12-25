@@ -453,8 +453,9 @@ export class Agents {
           .child(
             div()
               .id(`reply-send-${address}`)
-              .h(24)
+              .min_w(48)
               .px(8)
+              .py(4)
               .flex_none()
               .rounded(5)
               .bg(busy ? t.raised : t.accent)
@@ -1124,7 +1125,7 @@ export class Agents {
       })
       .when(Boolean(pic), (el) => el.child(this.agentIcon(a, pic, hasChildren)))
       .child(this.agentName(a, view, t, derived))
-      .when(Boolean(machine), (el) =>
+      .when(Boolean(machine) && !view.narrowMeta, (el) =>
         el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
       )
       .when(isPinned && !hovered && !menuOpen, (el) =>
@@ -1142,7 +1143,7 @@ export class Agents {
         el.child(this.sessionMenu(a, view, t)),
       )
       .when(hovered && !acts, (el) => el.child(this.pinButton(a, t)))
-      .when(!hovered && !menuOpen && Boolean(when), (el) =>
+      .when(!hovered && !menuOpen && !view.narrowMeta && Boolean(when), (el) =>
         el.child(
           div()
             .flex_none()
@@ -1152,13 +1153,20 @@ export class Agents {
         ),
       )
       .child(
-        this.status(
-          t,
-          a,
-          view.nested || (view.byPriority && !a.pinned),
-          (cx) => this.openReply(a.address, cx),
-          derived,
-        ),
+        h_flex()
+          .w(16)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .child(
+            this.status(
+              t,
+              a,
+              view.nested || (view.byPriority && !a.pinned),
+              (cx) => this.openReply(a.address, cx),
+              derived,
+            ),
+          ),
       );
   }
 

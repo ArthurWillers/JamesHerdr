@@ -15,7 +15,7 @@ export const TEXT = {
   menu: 12.8,
   body: 13,
 };
-const RADIUS = { small: 4, control: 6, row: 7 };
+export const RADIUS = { small: 4, control: 6, row: 7, card: 9, popover: 10 };
 export const SIZE = { group: 30, menu: 31, row: 28, icon: 26, iconSmall: 20 };
 
 export const Icon = (name, size = 14) =>
@@ -121,9 +121,9 @@ export function Menu({ id, open, onOpenChange, focus, trigger, children, width =
   const body = v_flex()
     .id(`${id}-body`)
     .w(width)
-    .p(5)
-    .gap(1)
-    .rounded(RADIUS.row)
+    .p(4)
+    .gap(2)
+    .rounded(RADIUS.popover)
     .border_1()
     .border_color(t.border)
     .bg(t.popover)
@@ -165,7 +165,7 @@ export function MenuOption({ id, icon, label, selected, onClick }) {
     .px(8)
     .gap(9)
     .items_center()
-    .rounded(RADIUS.row)
+    .rounded(RADIUS.control)
     .cursor_pointer()
     .text_size(TEXT.menu)
     .role("menu_item_radio")

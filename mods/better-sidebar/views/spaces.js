@@ -613,7 +613,8 @@ export class Spaces {
       return v_flex()
         .id(`sidebar-project-${p.id}`)
         .flex_none()
-        .pb(2)
+        .mb(8)
+        .gap(2)
         .child(
           h_flex()
             .id(`sidebar-project-hdr-${p.id}`)
@@ -690,6 +691,7 @@ export class Spaces {
           box.child(
             v_flex()
               .pl(10)
+              .gap(2)
               .children([...topRows, ...memberRows.flatMap(draw), ...extraRows]),
           ),
         );
@@ -1389,10 +1391,26 @@ export class Spaces {
       .child(this.body(t, collapsed));
   }
 
+  narrowMeta() {
+    return (this.width ?? findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 220;
+  }
+
   resized(size, cx) {
-    const wasCollapsed = (this.width ?? Infinity) < 160;
+    const prev = this.width ?? Infinity;
+    const wasCollapsed = prev < 160;
+    const wasNarrowMeta = prev < 220;
     this.width = size.width;
-    if (wasCollapsed !== this.width < 160) cx.notify();
+    if (size.width >= 160 && !checking()) {
+      const rounded = Math.round(size.width);
+      if (this._savedWidth !== rounded) {
+        this._savedWidth = rounded;
+        try {
+          localStorage.setItem("sidebar.width", String(rounded));
+        } catch {}
+        setShared("sidebar.width", rounded);
+      }
+    }
+    if (wasCollapsed !== this.width < 160 || wasNarrowMeta !== this.width < 220) cx.notify();
   }
 
   newSpaceButton() {
