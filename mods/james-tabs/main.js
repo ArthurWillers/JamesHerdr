@@ -1,5 +1,5 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, Popup, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, knownAgents, exec, notify as appNotify, home, readTextFile, checking } from "herdr";
 import { tr } from "./i18n.js";
 import { fetchLaunchSpec } from "./launch-spec.js";
@@ -17,6 +17,16 @@ function find(node, id) {
     if (found) return found;
   }
   return null;
+}
+
+function projectMonogram(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return "?";
+  const parts = raw.split(/[\s\-_/.]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  const camel = raw.match(/[A-Z]/g);
+  if (camel && camel.length >= 2) return (camel[0] + camel[1]).toUpperCase();
+  return raw.slice(0, 2).toUpperCase();
 }
 
 function projectForSpace(space, projects) {
@@ -112,6 +122,7 @@ export default class Tabs extends View {
     this.dragPos = null;
     this.dragName = "";
     this.dragTarget = null;
+    this.projectMenuOpen = false;
     this.scroll = ScrollHandle.new();
     if (!checking()) {
       // james.detachRequest is consumed reactively in render(cx).
@@ -582,31 +593,133 @@ export default class Tabs extends View {
       .when(Boolean(activeProject), el =>
         el
           .child(
-            h_flex()
-              .id("tabs-active-project")
-              .h(26)
-              .px(8)
-              .gap(6)
-              .flex_none()
-              .items_center()
-              .rounded(6)
-              .text_size(12)
-              .font_semibold()
-              .text_color(t.foreground)
-              .cursor_pointer()
-              .hover(s => s.bg(t.hover))
-              .on_mouse_down("left", stop)
-              .on_click(() =>
-                openOverlay({
-                  mod: "james-new-menu",
-                  kind: "popup",
-                  width: 360,
-                  height: 560,
-                  props: { projectId: activeProject.id },
-                }),
-              )
-              .child(svg("mods/activity-bar/icons/folder.svg").size(12).flex_none().text_color(t.accent))
-              .child(div().max_w(130).truncate().child(activeProject.name)),
+            Popup.new(
+              "tabs-project-switcher",
+              h_flex()
+                .id("tabs-active-project")
+                .h(26)
+                .px(8)
+                .gap(6)
+                .flex_none()
+                .items_center()
+                .rounded(6)
+                .text_size(12)
+                .font_semibold()
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .when(this.projectMenuOpen, d => d.bg(t.selected))
+                .hover(s => s.bg(this.projectMenuOpen ? t.selected : t.hover))
+                .on_mouse_down("left", stop)
+                .on_click((_e, clickCx) => {
+                  clickCx.stop_propagation();
+                  this.projectMenuOpen = !this.projectMenuOpen;
+                  clickCx.notify();
+                })
+                .child(svg("mods/activity-bar/icons/folder.svg").size(12).flex_none().text_color(t.accent))
+                .child(div().max_w(130).truncate().child(activeProject.name))
+                .child(svg("mods/james-chrome/chevron-down.svg").size(11).flex_none().text_color(t.dim)),
+            )
+              .anchor("bottom_left")
+              .when(this.projectMenuOpen, p =>
+                p.content(
+                  v_flex()
+                    .w(240)
+                    .p(5)
+                    .mt(4)
+                    .gap(2)
+                    .rounded(10)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.popover ?? t.surface)
+                    .on_mouse_down("left", stop)
+                    .children(
+                      allProjects.map((proj) => {
+                        const pSpaces = allSpaces.filter(s => projectForSpace(s, allProjects)?.id === proj.id);
+                        const tabCount = pSpaces.reduce((acc, s) => acc + (s.tabs?.length ?? 0), 0);
+                        const isCur = proj.id === activeProject.id;
+                        return h_flex()
+                          .id(`tabs-sw-${proj.id}`)
+                          .h(30)
+                          .px(7)
+                          .gap(8)
+                          .rounded(7)
+                          .items_center()
+                          .cursor_pointer()
+                          .when(isCur, d => d.bg(t.selected))
+                          .hover(s => s.bg(isCur ? t.selected : t.hover))
+                          .on_click((_e, clickCx) => {
+                            clickCx.stop_propagation();
+                            this.projectMenuOpen = false;
+                            clickCx.notify();
+                            if (pSpaces.length > 0) {
+                              run("layout.select", { stack: "center-stage", child: "work" });
+                              run("space.select", { id: pSpaces[0].id });
+                            } else {
+                              openOverlay({
+                                mod: "james-new-menu",
+                                kind: "popup",
+                                width: 360,
+                                height: 560,
+                                props: { projectId: proj.id },
+                              });
+                            }
+                          })
+                          .child(
+                            h_flex()
+                              .size(20)
+                              .flex_none()
+                              .rounded(5)
+                              .items_center()
+                              .justify_center()
+                              .bg(isCur ? t.accent : t.raised)
+                              .text_size(9.5)
+                              .font_bold()
+                              .text_color(isCur ? (t.accent_foreground ?? "#111") : t.muted)
+                              .child(projectMonogram(proj.name)),
+                          )
+                          .child(
+                            div()
+                              .flex_1()
+                              .min_w(0)
+                              .truncate()
+                              .text_size(12)
+                              .when(isCur, d => d.font_semibold().text_color(t.foreground))
+                              .when(!isCur, d => d.text_color(tabCount > 0 ? t.foreground : t.muted))
+                              .child(proj.name),
+                          )
+                          .when(tabCount > 0, d =>
+                            d.child(div().text_size(10.5).text_color(t.dim).child(String(tabCount))),
+                          )
+                          .child(
+                            h_flex()
+                              .id(`tabs-sw-add-${proj.id}`)
+                              .size(20)
+                              .flex_none()
+                              .rounded(4)
+                              .items_center()
+                              .justify_center()
+                              .text_color(t.dim)
+                              .hover(s => s.bg(t.hover).text_color(t.foreground))
+                              .tooltip(`New in ${proj.name}`)
+                              .on_mouse_down("left", stop)
+                              .on_click((_e, clickCx) => {
+                                clickCx.stop_propagation();
+                                this.projectMenuOpen = false;
+                                clickCx.notify();
+                                openOverlay({
+                                  mod: "james-new-menu",
+                                  kind: "popup",
+                                  width: 360,
+                                  height: 560,
+                                  props: { projectId: proj.id },
+                                });
+                              })
+                              .child(svg("mods/james-chrome/plus.svg").size(11)),
+                          );
+                      }),
+                    ),
+                ),
+              ),
           )
           .child(div().w(1).h(16).mx(4).flex_none().bg(t.border)),
       )

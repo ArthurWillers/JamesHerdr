@@ -52,7 +52,10 @@ export default class WorkspaceChrome extends View {
           .when(Boolean(updates().app.ready), el => el.child(collapsed ? ready.absolute().top(5).right(6) : ready)))
         .child(row("machine", "plus", tr("chrome.add_machine"), true, () => run("mod.open", { name: "machine-add" })));
     }
-    return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
+    return h_flex().size_full().bg(t.chrome)
+      .when(collapsed, el => el.justify_center().px(0))
+      .when(!collapsed, el => el.pl(14).pr(10).gap(4))
+      .items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, el => el.child(this.button("github", svg("mods/activity-bar/icons/github.svg").size(14), () => openOverlay({ kind: "window", key: "james-github-page", keep: true, mod: "james-github", width: 0.6, height: 0.75 }), "GitHub PRs & CI")))

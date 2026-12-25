@@ -2503,6 +2503,207 @@ export class Lists {
     ];
   }
 
+  projectMonogram(name) {
+    const raw = String(name || "").trim();
+    if (!raw) return "?";
+    const parts = raw.split(/[\s\-_/.]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    const camel = raw.match(/[A-Z]/g);
+    if (camel && camel.length >= 2) return (camel[0] + camel[1]).toUpperCase();
+    return raw.slice(0, 2).toUpperCase();
+  }
+
+  renderCollapsedRail(t, cx) {
+    const allProjects = shared("james.projects.v2")?.projects ?? [];
+    const spList = spaces();
+    const allAgents = agents();
+    const activeSpace = spList.find((s) => s.active);
+
+    const railBtn = (id, tip, content, onClick, opts = {}) =>
+      h_flex()
+        .id(id)
+        .w(30)
+        .h(30)
+        .flex_none()
+        .relative()
+        .rounded(8)
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(Boolean(opts.bg), (el) => el.bg(opts.bg))
+        .when(Boolean(opts.border), (el) => el.border_1().border_color(opts.border))
+        .hover((s) => s.bg(opts.hoverBg ?? t.hover))
+        .tooltip(tip)
+        .on_mouse_down("left", (_e, c) => c.stop_propagation())
+        .on_click((_e, c) => {
+          c.stop_propagation();
+          onClick(c);
+        })
+        .child(content);
+
+    const projectItems = allProjects.map((p) => {
+      const pSpaces = spList.filter((s) => spaceProjectId(s, allProjects) === p.id);
+      const pSpaceIds = new Set(pSpaces.map((s) => s.id));
+      const pAgents = allAgents.filter((a) => pSpaceIds.has(a.space));
+      const pTabs = pSpaces.flatMap((s) => (s.tabs ?? []).map((tb) => ({ tab: tb, space: s })));
+      const isActive = Boolean(activeSpace && pSpaceIds.has(activeSpace.id));
+      const hasSessions = pSpaces.length > 0;
+      const isBlocked = pAgents.some((a) => a.status === "blocked");
+      const isWorking = pAgents.some((a) => a.status === "working");
+      const isDone = pAgents.some((a) => a.status === "done");
+      const mono = this.projectMonogram(p.name);
+      const tip = hasSessions
+        ? `${p.name} · ${pAgents.length || pTabs.length} ${(pAgents.length || pTabs.length) === 1 ? "session" : "sessions"}`
+        : `${p.name} · Click to launch`;
+
+      const statusBadge = isBlocked
+        ? div().absolute().top(-2).right(-2).size(8).rounded(4).bg(t.blocked ?? "#f14c4c").border_1().border_color(t.chrome)
+        : isWorking
+          ? div().absolute().top(-2).right(-2).size(8).rounded(4).bg(t.working ?? t.accent).border_1().border_color(t.chrome)
+          : isDone
+            ? div().absolute().top(-2).right(-2).size(7).rounded(4).bg(t.done ?? t.ansi2 ?? t.accent).border_1().border_color(t.chrome)
+            : null;
+
+      return h_flex()
+        .id(`rail-proj-wrap-${p.id}`)
+        .w_full()
+        .h(32)
+        .relative()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .when(isActive, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .left(0)
+              .top(7)
+              .w(2.5)
+              .h(18)
+              .rounded(2)
+              .bg(t.accent),
+          ),
+        )
+        .child(
+          h_flex()
+            .id(`rail-proj-${p.id}`)
+            .w(30)
+            .h(30)
+            .relative()
+            .rounded(8)
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .border_1()
+            .border_color(isActive ? t.accent : hasSessions ? t.border : t.chrome)
+            .when(isActive, (el) => el.bg(t.selected))
+            .when(!isActive && hasSessions, (el) => el.bg(t.raised))
+            .hover((s) => s.bg(isActive ? t.selected : t.hover).border_color(isActive ? t.accent : t.border))
+            .tooltip(tip)
+            .on_mouse_down("left", (_e, c) => c.stop_propagation())
+            .on_click((_e, c) => {
+              c.stop_propagation();
+              if (!hasSessions) {
+                openOverlay({
+                  mod: "james-new-menu",
+                  kind: "popup",
+                  width: 360,
+                  height: 560,
+                  props: { projectId: p.id },
+                });
+                return;
+              }
+              run("layout.select", { stack: "center-stage", child: "work" });
+              if (!isActive) {
+                run("space.select", { id: pSpaces[0].id });
+              } else if (pTabs.length > 1) {
+                const curIdx = pTabs.findIndex((x) => x.space.active && x.tab.active);
+                const next = pTabs[(curIdx + 1) % pTabs.length];
+                if (!next.space.active) run("space.select", { id: next.space.id });
+                run("tab.select", { id: next.tab.id });
+              }
+            })
+            .child(
+              div()
+                .text_size(11)
+                .when(isActive, (el) => el.font_bold().text_color(t.foreground))
+                .when(!isActive && hasSessions, (el) => el.font_semibold().text_color(t.foreground))
+                .when(!isActive && !hasSessions, (el) => el.font_medium().text_color(t.dim))
+                .child(mono),
+            )
+            .when(Boolean(statusBadge), (el) => el.child(statusBadge)),
+        );
+    });
+
+    return v_flex()
+      .id("better-sidebar-rail")
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .py(6)
+      .gap(4)
+      .items_center()
+      .child(
+        v_flex()
+          .id("rail-projects-scroll")
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .gap(4)
+          .items_center()
+          .overflow_y_scrollbar()
+          .children(projectItems)
+          .child(
+            railBtn(
+              "rail-new-project",
+              "New Project",
+              svg("mods/better-sidebar/icons/plus.svg").size(13).text_color(t.dim),
+              () => this.spaces.openProjectSettings("", null),
+            ),
+          ),
+      )
+      .child(div().w(20).h(1).my(2).flex_none().bg(t.border))
+      .child(
+        railBtn(
+          "rail-central-agent",
+          "Central Agent",
+          svg("mods/source-control/icons/sparkles.svg").size(14).text_color(t.accent),
+          () =>
+            openOverlay({
+              mod: "james-new-menu",
+              kind: "popup",
+              width: 320,
+              height: 560,
+              props: { central: true },
+            }),
+        ),
+      )
+      .child(
+        railBtn(
+          "rail-github",
+          "GitHub PRs & CI",
+          svg("mods/activity-bar/icons/github.svg").size(14).text_color(t.muted),
+          () =>
+            openOverlay({
+              kind: "window",
+              key: "james-github-page",
+              keep: true,
+              mod: "james-github",
+              width: 0.6,
+              height: 0.75,
+            }),
+        ),
+      )
+      .child(
+        railBtn(
+          "rail-picker",
+          "Quick Picker",
+          svg("mods/workspace-chrome/search.svg").size(14).text_color(t.muted),
+          () => run("mod.open", { name: "picker" }),
+        ),
+      );
+  }
+
   render(cx) {
     if (!checking()) {
       if (!this._spaceTrackingQueued) {
@@ -2536,14 +2737,17 @@ export class Lists {
     this.spaces.projectTop = null;
     this.spaces.projectExtra = null;
     this.spaces.projectSummary = null;
-    if (!this.spaces.settings.combined || collapsed)
+    if (collapsed) {
+      return root.child(this.renderCollapsedRail(t, cx));
+    }
+    if (!this.spaces.settings.combined)
       return root
         .child(
           v_flex()
             .flex_1()
             .min_h(0)
-            .child(this.spaces.header(t, collapsed))
-            .child(this.spaces.body(t, collapsed)),
+            .child(this.spaces.header(t, false))
+            .child(this.spaces.body(t, false)),
         )
         .child(v_flex().flex_1().min_h(0).child(this.agents.render()));
 

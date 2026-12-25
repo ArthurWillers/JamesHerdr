@@ -1,8 +1,9 @@
 // Unified footer for JamesHerdr: Herdr Settings, JamesHerdr Settings, and Add machine.
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, updates, openOverlay } from "herdr";
+import { theme, run, updates, openOverlay, layout } from "herdr";
 import { Icon, SIZE } from "./ui.js";
+import { findNode } from "./find-node.js";
 
 export class Footer {
   init() {}
@@ -27,7 +28,33 @@ export class Footer {
 
   render() {
     const t = theme();
+    const collapsed = (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
     const updateDot = updates().app.ready ? [div().size(6).rounded_full().bg(t.accent)] : [];
+    if (collapsed) {
+      return h_flex()
+        .id("sidebar-footer")
+        .size_full()
+        .items_center()
+        .justify_center()
+        .bg(t.chrome)
+        .border_t(1)
+        .border_color(t.border)
+        .child(
+          this.button(
+            "james-settings",
+            "JamesHerdr Settings",
+            () =>
+              openOverlay({
+                mod: "james-settings",
+                kind: "dialog",
+                width: 720,
+                height: 580,
+              }),
+            t,
+            [Icon("settings"), ...updateDot],
+          ),
+        );
+    }
     return h_flex()
       .id("sidebar-footer")
       .size_full()
