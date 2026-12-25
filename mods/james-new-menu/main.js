@@ -1147,7 +1147,7 @@ export default class NewMenu extends View {
           this.row(
             "proj-term",
             svg("icons/shell.svg").size(14),
-            "New Space (Terminal only)",
+            "New Terminal",
             () => this.launchInProject(proj, "terminal"),
           ),
         )
@@ -1158,7 +1158,7 @@ export default class NewMenu extends View {
               defaultAgent.tint
                 ? svg(defaultAgent.icon).size(14).flex_none().text_color(t.accent)
                 : image(defaultAgent.icon).w(14).h(14).flex_none(),
-              `New Space + ${defaultAgent.name} (Default)`,
+              `${defaultAgent.name} (Default)`,
               () => this.launchInProject(proj, "agent", defaultAgent),
               "",
               true,
@@ -1364,12 +1364,8 @@ export default class NewMenu extends View {
               () => launchTarget(a), a.installed ? (num <= 9 ? String(num) : "") : tr("menu.not_installed"), a.installed, this.modelBadge(a));
           }))
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? tr("menu.check_failed") : tr("menu.checking_agents"))))))
-      .when(Boolean(!central), (el) => el
+      .when(Boolean(!central && space), (el) => el
         .child(div().h(1).mx(4).my(5).bg(t.border))
-        .child(this.row("space", div().w(14).child("+"), tr("menu.new_space"), () => {
-          run("layout.select", { stack: "center-stage", child: "work" });
-          run("space.new", { folder: home(), machine: "" });
-        }, shortcut("space.new")))
         .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.new_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
         .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.open_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space))));
   }

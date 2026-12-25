@@ -21,7 +21,7 @@ import {
   checking,
   nextCommand,
 } from "herdr";
-import { Spaces } from "./spaces.js";
+import { Spaces, spaceProjectId } from "./spaces.js";
 import { Agents } from "./agents.js";
 import { Conversations } from "./conversations.js";
 import { findNode } from "./find-node.js";
@@ -687,7 +687,10 @@ export class Lists {
         ...launch.argv,
       ];
       const openSpaces = spaces();
-      const existing = openSpaces.find((s) => (proj.spaceIds ?? []).includes(s.id));
+      const allProjects = shared("james.projects.v2")?.projects ?? [];
+      const existing =
+        openSpaces.find((s) => (proj.spaceIds ?? []).includes(s.id)) ??
+        openSpaces.find((s) => spaceProjectId(s, allProjects) === proj.id);
       if (existing) {
         run("layout.select", { stack: "center-stage", child: "work" });
         run("space.select", { id: existing.id });
@@ -744,7 +747,37 @@ export class Lists {
           ? home()
           : rawFolder
       : rawFolder;
-    this.queuePendingAttach(proj.id, folder, proj.machine ?? null, spaces().map((s) => s.id), cx);
+    const openSpaces = spaces();
+    const projSpaces = openSpaces.filter((s) => spaceProjectId(s, projects) === proj.id);
+    const normFolder = normalizePath(folder, home());
+    const existing =
+      projSpaces.find((s) => normalizePath(s.folder || "", home()) === normFolder) ??
+      projSpaces.find((s) => s.active) ??
+      projSpaces[0] ??
+      null;
+    if (existing) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("space.select", { id: existing.id });
+      const beforeTabs = tabIdsOf(existing.id);
+      const tabArgs = {
+        space: existing.id,
+        focus: true,
+        ...(folder ? { folder } : {}),
+      };
+      let tabName = "";
+      if (req.mode === "agent" && req.argv?.length) {
+        const prompt = req.useAutoPrompt ? this.buildProjectPrompt(proj) : "";
+        const launch = await this.resolveLaunch(req.argv, { prompt });
+        tabName = req.agentName || "Agent";
+        tabArgs.name = tabName;
+        tabArgs.argv = launch.argv;
+        if (launch.task) tabArgs.task = launch.task;
+      }
+      run("tab.new", tabArgs);
+      focusNewTabAfterLaunch(cx, existing.id, beforeTabs, tabName);
+      return;
+    }
+    this.queuePendingAttach(proj.id, folder, proj.machine ?? null, openSpaces.map((s) => s.id), cx);
     this.pendingLaunchSpec = null;
     run("layout.select", { stack: "center-stage", child: "work" });
     const spaceArgs = {
@@ -2565,7 +2598,7 @@ export class Lists {
     const nested = { ...view, sort: { id: "grouped" }, byPriority: false, nested: true };
     const order = [];
     const all = view.model;
-    const collapseWorking = this.spaces.settings.collapse_working !== false;
+    const collapseWorking = this.spaces.settings.collapse_working === true;
     const focusedId = focused()?.agent ?? null;
 
     // Partition entries per project so pinned stay at top of their project,
@@ -2709,7 +2742,8 @@ export class Lists {
               svg("mods/better-sidebar/icons/spinner.svg")
                 .size(11)
                 .flex_none()
-                .text_color(themeObj.working ?? themeObj.accent),
+                .text_color(themeObj.working ?? themeObj.accent)
+                .when(shared("james.reducedMotion") !== true, (el) => el.spin(900)),
             )
             .child(`Working (${part.workingCollapsed.length})`),
         );
@@ -2776,6 +2810,25 @@ export class Lists {
           ? this.agents.agentWithSubs(x.a, i, nested, t)
           : [this.agents.tabRow(w, x.tab, x.tab.id === shownTab, t)];
         return [nest([...before, last ? "└" : "├"], row), ...subs.map((s) => nest([...before, last ? "" : "│"], s))];
+      });
+    };
+    this.spaces.underForProject = (memberRows) => {
+      const items = memberRows.flatMap(({ w }) =>
+        w.tabs.flatMap((tab) =>
+          plain(tab)
+            ? tab.settled ? [] : [{ w, tab }]
+            : all
+                .filter((a) => a.tab === tab.id && !movedFromSpaces.has(a.address))
+                .map((a) => ({ w, a })),
+        ),
+      );
+      order.push(...items.filter((x) => x.a).map((x) => x.a.address));
+      return items.flatMap((x, i) => {
+        const last = i === items.length - 1;
+        const [row, ...subs] = x.a
+          ? this.agents.agentWithSubs(x.a, i, nested, t)
+          : [this.agents.tabRow(x.w, x.tab, x.tab.id === shownTab, t)];
+        return [nest([last ? "└" : "├"], row), ...subs.map((s) => nest([last ? "" : "│"], s))];
       });
     };
     this.spaces.quiet = (w) =>

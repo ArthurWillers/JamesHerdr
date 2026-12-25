@@ -288,7 +288,7 @@ export default class JamesSettings extends View {
       pull_request_status: true,
       agent_name: "tab",
       auto_settle_days: 3,
-      collapse_working: true,
+      collapse_working: false,
       reduced_motion: false,
     };
     this.filesCfg = { gutter: true, markdown: "preview", refresh: { tree: "10s", file: "2s" } };
@@ -898,7 +898,7 @@ export default class JamesSettings extends View {
           pull_request_status: s.pull_request_status !== false,
           agent_name: s.agent_name === "title" ? "title" : "tab",
           auto_settle_days: typeof s.auto_settle_days === "number" ? s.auto_settle_days : 3,
-          collapse_working: s.collapse_working !== false,
+          collapse_working: s.collapse_working === true,
           reduced_motion: Boolean(s.reduced_motion),
         };
         const f = effective["better-files"] ?? {};
@@ -4120,14 +4120,14 @@ export default class JamesSettings extends View {
                       h_flex()
                         .gap(8)
                         .child(
-                          chip("sb-cw-on", "On", sb.collapse_working !== false, (cx) => {
+                          chip("sb-cw-on", "On", sb.collapse_working === true, (cx) => {
                             this.sidebarCfg = { ...sb, collapse_working: true };
                             this.saveExternalModConfig("better-sidebar", { collapse_working: true }, cx);
                             cx.notify();
                           })
                         )
                         .child(
-                          chip("sb-cw-off", "Off", sb.collapse_working === false, (cx) => {
+                          chip("sb-cw-off", "Off", sb.collapse_working !== true, (cx) => {
                             this.sidebarCfg = { ...sb, collapse_working: false };
                             this.saveExternalModConfig("better-sidebar", { collapse_working: false }, cx);
                             cx.notify();

@@ -19,6 +19,30 @@ function find(node, id) {
   return null;
 }
 
+function projectForSpace(space, projects) {
+  if (!space || !Array.isArray(projects) || projects.length === 0) return null;
+  const byId = projects.find((p) => (p.spaceIds ?? []).includes(space.id));
+  if (byId) return byId;
+  if (!space.folder) return null;
+  const strip = (p) => String(p).replace(/\/+$/, "");
+  const expand = (raw) => {
+    if (!raw) return "";
+    if (raw === "~") return home();
+    if (raw.startsWith("~/")) return `${home()}/${raw.slice(2)}`;
+    return raw;
+  };
+  const sf = strip(space.folder);
+  return (
+    projects.find((p) => {
+      if ((p.machine ?? null) !== (space.machine ?? null)) return false;
+      return (p.folders ?? []).some((f) => {
+        const fp = strip(expand(f.path || ""));
+        return fp && (sf === fp || sf.startsWith(`${fp}/`));
+      });
+    }) ?? null
+  );
+}
+
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 
@@ -255,13 +279,36 @@ export default class Tabs extends View {
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
   }
 
+  selectProjectTab(entry) {
+    if (!entry?.tab) return;
+    if (entry.space && !entry.space.active) {
+      run("space.select", { id: entry.space.id });
+    }
+    run("tab.select", { id: entry.tab.id });
+  }
+
+  stepTab(delta) {
+    const shown = this.lastShown ?? [];
+    if (shown.length <= 1) {
+      run(delta < 0 ? "tab.prev" : "tab.next");
+      return;
+    }
+    const idx = shown.findIndex((e) => e.space?.active && e.tab?.active);
+    if (idx < 0) {
+      run(delta < 0 ? "tab.prev" : "tab.next");
+      return;
+    }
+    const nextIdx = (idx + delta + shown.length) % shown.length;
+    this.selectProjectTab(shown[nextIdx]);
+  }
+
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
   // small events per gesture: a short swipe or one smoothed notch (about
   // 25 px) switches one tab, a longer swipe keeps going a tab per 60 px, at
   // most one every 100 ms so each shows.
   wheel(e) {
     if (e.delta_lines) {
-      if (e.delta_lines.y) run(e.delta_lines.y > 0 ? "tab.prev" : "tab.next");
+      if (e.delta_lines.y) this.stepTab(e.delta_lines.y > 0 ? -1 : 1);
       return;
     }
     const s = this.swipe, now = Date.now();
@@ -275,19 +322,19 @@ export default class Tabs extends View {
     s.acc -= Math.sign(s.acc) * need;
     s.steps++;
     s.last = now;
-    run(e.delta.y > 0 ? "tab.prev" : "tab.next");
+    this.stepTab(e.delta.y > 0 ? -1 : 1);
   }
 
-  // The side panel is remembered per space: switching shows that space's choice
-  // (closed if it never had one), and opening or closing it records it.
-  syncPanel(space, panel, body, enabled) {
-    if (!space || !panel) return;
+  // The side panel is remembered per project (falling back to space id):
+  // switching shows that project's choice, and opening or closing it records it.
+  syncPanel(scopeId, panel, body, enabled) {
+    if (!scopeId || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
-    if (space.id !== this.space) {
+    if (scopeId !== this.space) {
       const first = this.space === undefined;
-      this.space = space.id; this.pending = null;
-      if (!(first && !(space.id in this.panels))) {
-        const rawStored = this.panels[space.id] ?? null;
+      this.space = scopeId; this.pending = null;
+      if (!(first && !(scopeId in this.panels))) {
+        const rawStored = this.panels[scopeId] ?? null;
         const stored = rawStored === "changes" ? "source-control" : rawStored;
         const want = enabled.includes(stored) ? stored : null;
         if (want !== now) {
@@ -303,8 +350,8 @@ export default class Tabs extends View {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    if (this.panels[space.id] === now) return;
-    this.panels[space.id] = now;
+    if (this.panels[scopeId] === now) return;
+    this.panels[scopeId] = now;
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
@@ -324,7 +371,7 @@ export default class Tabs extends View {
     cx.timer.after(40, attach);
   }
 
-  mergeTabs(fromTabId, toTabId, cx) {
+  mergeTabs(fromTabId, toTabId, toSpaceId, cx) {
     if (!fromTabId || !toTabId || fromTabId === toTabId) return;
     const fromTerms = panes()
       .filter((p) => p.tab === fromTabId && p.terminal)
@@ -343,6 +390,7 @@ export default class Tabs extends View {
         timerCx.timer.after(40, attach);
         return;
       }
+      if (toSpaceId) run("space.select", { id: toSpaceId });
       run("tab.select", { id: toTabId });
       timerCx.timer.after(40, () => {
         for (const term of fromTerms) {
@@ -363,10 +411,16 @@ export default class Tabs extends View {
     }
     const t = theme();
     const allSpaces = spaces();
+    const allProjects = shared("james.projects.v2")?.projects ?? [];
     const space = allSpaces.find(p => p.active);
-    const shown = space?.tabs ?? [];
-    const active = shown.findIndex(tab => tab.active);
-    const selected = shown[active]?.id;
+    const activeProject = projectForSpace(space, allProjects);
+    const projectSpaces = activeProject
+      ? allSpaces.filter(s => projectForSpace(s, allProjects)?.id === activeProject.id)
+      : (space ? [space] : []);
+    const shown = projectSpaces.flatMap(sp => (sp.tabs ?? []).map(tab => ({ tab, space: sp })));
+    this.lastShown = shown;
+    const active = shown.findIndex(entry => entry.space.active && entry.tab.active);
+    const selected = shown[active]?.tab?.id;
     if (selected !== this.selected || active !== this.selectedIndex) {
       this.selected = selected;
       this.selectedIndex = active;
@@ -375,11 +429,14 @@ export default class Tabs extends View {
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
-    const item = (c, i) => {
+    const item = (entry, i) => {
+      const c = entry.tab;
+      const tabSpace = entry.space;
+      const isActiveTab = Boolean(tabSpace.active && c.active);
       const tabPanes = panes().filter(p => p.tab === c.id);
       const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0];
       const program = lead?.program;
-      const name = label(c, lead, tabPanes, space);
+      const name = label(c, lead, tabPanes, tabSpace);
       const isSource = this.dragging && this.pressed === i;
       const isDraggingOther = this.dragging && this.pressed !== null && this.pressed !== i;
       const dropMode = isDraggingOther && this.dragTarget?.index === i ? this.dragTarget.mode : null;
@@ -395,11 +452,11 @@ export default class Tabs extends View {
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .border(1)
-        .border_color(dropMode === "merge" ? t.accent : isSource ? t.accent + "55" : c.active ? t.border : t.chrome)
+        .border_color(dropMode === "merge" ? t.accent : isSource ? t.accent + "55" : isActiveTab ? t.border : t.chrome)
         .when(dropMode === "left", el => el.border_l(3).border_color(t.accent))
         .when(dropMode === "right", el => el.border_r(3).border_color(t.accent))
-        .bg(dropMode === "merge" ? t.selected : isSource ? t.canvas ?? t.chrome : c.active ? t.raised : t.chrome)
-        .text_color(isSource ? t.dim : c.active || dropMode === "merge" ? t.foreground : t.muted)
+        .bg(dropMode === "merge" ? t.selected : isSource ? t.canvas ?? t.chrome : isActiveTab ? t.raised : t.chrome)
+        .text_color(isSource ? t.dim : isActiveTab || dropMode === "merge" ? t.foreground : t.muted)
         .hover(s => s.bg(dropMode === "merge" ? t.selected : isSource ? t.canvas ?? t.chrome : t.hover))
         .on_hover((hovered, cx) => {
           if (this.pressed === null || this.pressed === i) return;
@@ -441,17 +498,17 @@ export default class Tabs extends View {
           this.dragTarget = null;
           if (from !== null && from !== i && shown[from]) {
             if (mode === "merge") {
-              this.mergeTabs(shown[from].id, c.id, cx);
-            } else {
-              const targetPos = space.tabs.findIndex(x => x.id === c.id) + 1;
-              run("tab.move", { id: shown[from].id, index: targetPos });
+              this.mergeTabs(shown[from].tab.id, c.id, tabSpace.id, cx);
+            } else if (shown[from].space.id === tabSpace.id) {
+              const targetPos = (tabSpace.tabs ?? []).findIndex(x => x.id === c.id) + 1;
+              run("tab.move", { id: shown[from].tab.id, index: targetPos });
             }
           } else if (!wasDragging) {
-            run("tab.select", { id: c.id });
+            this.selectProjectTab(entry);
           }
           cx.notify();
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: tabSpace.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(isSource ? t.dim : t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
         .when(dropMode === "merge", el =>
@@ -488,7 +545,7 @@ export default class Tabs extends View {
     }
     const enabledRaw = shared("workspace.panels") ?? ["files", "changes", "todos", "runbook", "notes"];
     const enabled = [...new Set([...enabledRaw.map((p) => (p === "changes" ? "source-control" : p)), "todos", "runbook", "notes"])];
-    this.syncPanel(space, panel, body, enabled);
+    this.syncPanel(activeProject?.id ?? space?.id, panel, body, enabled);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -525,7 +582,13 @@ export default class Tabs extends View {
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "james-new-menu", kind: "popup", width: 320, height: 560 })))
+      .child(button("tab-new", "+", () => openOverlay({
+        mod: "james-new-menu",
+        kind: "popup",
+        width: activeProject ? 360 : 320,
+        height: 560,
+        ...(activeProject ? { props: { projectId: activeProject.id } } : {}),
+      })))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))))

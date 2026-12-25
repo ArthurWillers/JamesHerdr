@@ -43,7 +43,7 @@ const rowHeight = ({ tree }) => (tree ? 28 : 30);
 // same machine). Rendering by folder too means a space created in a project
 // folder is drawn inside the project from its first frame — never as a
 // standalone space that later "moves in" once the attach poll runs.
-function spaceProjectId(s, projects) {
+export function spaceProjectId(s, projects) {
   const byId = projects.find((p) => (p.spaceIds ?? []).includes(s.id));
   if (byId) return byId.id;
   if (!s.folder) return null;
@@ -607,10 +607,16 @@ export class Spaces {
     return projects.map((p) => {
       const isFolded = Boolean(collapsedMap[p.id]);
       const memberRows = rows.filter((r) => spaceProjectId(r.w, allProjects) === p.id);
+      const hasActive = memberRows.some((r) => r.w.active);
       const topRows = !isFolded && typeof this.projectTop === "function" ? (this.projectTop(p, t) ?? []) : [];
+      const childRows = !isFolded
+        ? (typeof this.underForProject === "function"
+            ? (this.underForProject(memberRows) ?? [])
+            : memberRows.flatMap((r) => this.under?.(r) ?? []))
+        : [];
       const extraRows = !isFolded && typeof this.projectExtra === "function" ? (this.projectExtra(p, t) ?? []) : [];
       const headerSummary = isFolded && typeof this.projectSummary === "function" ? this.projectSummary(p, t) : null;
-      return v_flex()
+      const box = v_flex()
         .id(`sidebar-project-${p.id}`)
         .flex_none()
         .mb(8)
@@ -624,12 +630,33 @@ export class Spaces {
             .rounded(7)
             .items_center()
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
+            .when(hasActive, (el) => el.bg(t.selected))
+            .hover((s) => s.bg(hasActive ? t.selected : t.hover))
             .on_click((_e, cx) => {
               cx.stop_propagation();
-              this.toggleProjectCollapse(p.id, cx);
+              if (memberRows.length > 0 && !hasActive) {
+                run("layout.select", { stack: "center-stage", child: "work" });
+                run("space.select", { id: memberRows[0].w.id });
+                if (isFolded) this.toggleProjectCollapse(p.id, cx);
+              } else {
+                this.toggleProjectCollapse(p.id, cx);
+              }
             })
-            .child(Icon(isFolded ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
+            .child(
+              h_flex()
+                .id(`sidebar-project-fold-${p.id}`)
+                .size(16)
+                .flex_none()
+                .rounded(4)
+                .items_center()
+                .justify_center()
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.toggleProjectCollapse(p.id, cx);
+                })
+                .child(Icon(isFolded ? "chevron-right" : "chevron-down", 11).text_color(t.dim)),
+            )
             .child(svg("mods/activity-bar/icons/folder.svg").size(13).flex_none().text_color(t.accent))
             .child(
               div()
@@ -687,14 +714,16 @@ export class Spaces {
                 .child(Icon("settings", 11)),
             ),
         )
-        .when(!isFolded && (topRows.length > 0 || memberRows.length > 0 || extraRows.length > 0), (box) =>
-          box.child(
+        .when(!isFolded && (topRows.length > 0 || childRows.length > 0 || extraRows.length > 0), (el) =>
+          el.child(
             v_flex()
               .pl(10)
               .gap(2)
-              .children([...topRows, ...memberRows.flatMap(draw), ...extraRows]),
+              .children([...topRows, ...childRows, ...extraRows]),
           ),
         );
+      if (hasActive) this.shownGroup = box;
+      return box;
     });
   }
 
@@ -791,15 +820,15 @@ export class Spaces {
       .gap(7)
       .items_center()
       .rounded(7)
+      .cursor_pointer()
       .text_size(TEXT.small)
       .text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click(() => {
-        run("layout.select", { stack: "center-stage", child: "work" });
-        run("space.new", m ? { machine: m } : { machine: "", folder: home() });
+        this.openProjectSettings("", m);
       })
       .child(Icon("plus", 12))
-      .when(!collapsed, (el) => el.child("New space there"));
+      .when(!collapsed, (el) => el.child("New project"));
   }
 
   // A machine that was rebuilt or replaced: one click connects to the new one.
@@ -1020,22 +1049,7 @@ export class Spaces {
             cx.stop_propagation();
             this.openProjectSettings("", m);
           })
-          .child(svg("mods/activity-bar/icons/folder.svg").size(11).text_color(t.dim)),
-      )
-      .child(
-        div()
-          .id(`machine-add-${m ?? "local"}`)
-          .flex_none()
-          .px(4)
-          .rounded(4)
-          .tooltip(`New standalone Space on ${m ?? "This computer"}`)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            run("layout.select", { stack: "center-stage", child: "work" });
-            run("space.new", m ? { machine: m } : { machine: "", folder: home() });
-          })
-          .child("+"),
+          .child(Icon("plus", 11)),
       );
   }
 

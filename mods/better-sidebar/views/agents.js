@@ -24,7 +24,7 @@ import {
 import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
-import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
+import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption, Rail } from "./ui.js";
 import {
   SESSION_STATES,
   deriveSessionState,
@@ -1034,17 +1034,116 @@ export class Agents {
       );
   }
 
+  harnessSubagentsFor(a) {
+    if (!a?.address) return [];
+    if (!this.harnessSubsByAgent) this.harnessSubsByAgent = new Map();
+    const snap = shared("james.snapshot.subagents");
+    if (a.focused && snap && typeof snap === "object") {
+      const progKey = (a.program?.key ?? "").toLowerCase();
+      const progName = (a.program?.name ?? "").toLowerCase();
+      const snapHarness = (snap.harness ?? "").toLowerCase();
+      const harnessMatches =
+        !snapHarness ||
+        progKey.includes(snapHarness) ||
+        progName.includes(snapHarness) ||
+        (snapHarness === "antigravity" && (progKey === "agy" || progName.includes("antigravity")));
+      if (harnessMatches) {
+        const items = Array.isArray(snap.items)
+          ? snap.items.filter((it) => !it.kind || it.kind === "subagent")
+          : [];
+        if (items.length > 0) this.harnessSubsByAgent.set(a.address, items);
+        else this.harnessSubsByAgent.delete(a.address);
+      }
+    }
+    return this.harnessSubsByAgent.get(a.address) ?? [];
+  }
+
+  harnessSubRow(t, item, parentAgent, isLast) {
+    const st = (item.status ?? "").toLowerCase();
+    const isRunning = ["running", "active", "in_progress", "working", "scheduled"].includes(st);
+    const isError = ["error", "failed", "killed", "cancelled"].includes(st);
+    const title = item.role || item.title || item.typeName || "Subagent";
+    const shortModel = (() => {
+      const m = String(item.model ?? "");
+      if (!m) return "";
+      const hit = m.match(/(helium|neon|carbon|hydrogen|argon|flash|pro|sonnet|opus|haiku)/i);
+      return hit ? hit[1][0].toUpperCase() + hit[1].slice(1).toLowerCase() : "";
+    })();
+    return h_flex()
+      .id(`hsub-${parentAgent.address}-${item.id}`)
+      .h(24)
+      .pl(12)
+      .pr(8)
+      .gap(6)
+      .rounded(6)
+      .flex_none()
+      .items_center()
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        run("layout.select", { stack: "center-stage", child: "work" });
+        if (parentAgent.pane) run("pane.focus", { pane: parentAgent.pane });
+        run("layout.select", { stack: "panel-body", child: "tasks" });
+        run("layout.show", { id: "panel" });
+      })
+      .child(Rail(isLast ? "└" : "├"))
+      .child(
+        h_flex()
+          .w(14)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .child(
+            isRunning
+              ? svg("mods/better-sidebar/icons/spinner.svg")
+                  .size(11)
+                  .flex_none()
+                  .text_color(t.working ?? t.accent)
+                  .when(shared("james.reducedMotion") !== true, (el) => el.spin(900))
+              : div()
+                  .size(6)
+                  .rounded(3)
+                  .flex_none()
+                  .bg(isError ? (t.blocked ?? "#f14c4c") : (t.done ?? t.ansi2 ?? t.accent)),
+          ),
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(TEXT.small)
+          .text_color(isRunning ? t.foreground : t.muted)
+          .child(title),
+      )
+      .when(Boolean(shortModel), (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .text_size(TEXT.caption)
+            .text_color(t.dim)
+            .child(shortModel),
+        ),
+      );
+  }
+
   agentWithSubs(a, i, view, t) {
     if (view.collapsed) return [this.railRow(a, i, t)];
     const subs = this.tree(view.all, a.address);
     const workers = this.workersForLead(a, view);
-    const row = this.agentRow(a, subs, view, t, workers);
+    const harnessSubs = this.harnessSubagentsFor(a);
+    const row = this.agentRow(a, subs, view, t, workers, harnessSubs);
     const out = [row];
     if (this.replyFor === a.address) out.push(this.replyRow(t, a.address, false));
     if (this.folded.has(a.address)) return out;
     for (const s of subs) {
       out.push(this.subRow(t, s, view.shown, view.byPriority));
       if (this.replyFor === s.t.address) out.push(this.replyRow(t, s.t.address, true));
+    }
+    for (let idx = 0; idx < harnessSubs.length; idx++) {
+      const isLast = idx === harnessSubs.length - 1 && workers.length === 0;
+      out.push(this.harnessSubRow(t, harnessSubs[idx], a, isLast));
     }
     for (const wk of workers) out.push(this.workerRow(t, wk));
     return out;
@@ -1082,11 +1181,11 @@ export class Agents {
       );
   }
 
-  agentRow(a, subs, view, t, workers = []) {
+  agentRow(a, subs, view, t, workers = [], harnessSubs = []) {
     const pic = icon(a.program, 16, t.foreground);
     const hovered = this.hovered === a.address;
     const when = this.since(a);
-    const hasChildren = subs.length > 0 || workers.length > 0;
+    const hasChildren = subs.length > 0 || workers.length > 0 || harnessSubs.length > 0;
     const derived = this.derivedStateOf(a, view);
     const acts = view.sessionActions;
     const sp = acts?.prefs;
