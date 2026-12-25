@@ -38,6 +38,7 @@ colors_toml=""
 for candidate in \
   "${HOME}/.config/omarchy/themes/${slug}/colors.toml" \
   "/usr/share/omarchy/themes/${slug}/colors.toml" \
+  "${HOME}/.local/state/omarchy/current/theme/colors.toml" \
   "${CURRENT_THEME_LINK}/colors.toml"; do
   if [[ -f "$candidate" ]]; then
     colors_toml="$candidate"
@@ -77,10 +78,29 @@ def darken_hex(hex_color: str, factor: float = 0.85) -> str:
         max(0, min(255, int(b * factor))),
     )
 
+def rel_luminance(hex_color: str) -> float:
+    m = re.fullmatch(r"#([0-9a-fA-F]{6})", hex_color or "")
+    if not m:
+        return 0.0
+    rgb = [int(m.group(1)[i:i+2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [ch / 12.92 if ch <= 0.03928 else ((ch + 0.055) / 1.055) ** 2.4 for ch in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+def contrast_ratio(a: str, b: str) -> float:
+    la, lb = rel_luminance(a), rel_luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+def pick_on_color(accent_hex: str, bg_hex: str, fg_hex: str) -> str:
+    candidates = [bg_hex, fg_hex, "#111111", "#ffffff"]
+    return max(candidates, key=lambda col: contrast_ratio(accent_hex, col))
+
 bg = c.get("background")
 fg = c.get("foreground")
 if not bg or not fg:
     sys.exit(0)
+
+accent = c.get("accent") or c.get("blue") or fg
+on_accent = pick_on_color(accent, bg, fg)
 
 theme = {
     "background": bg,
@@ -108,6 +128,10 @@ theme = {
     "colors": {
         "chrome": bg,
         "canvas": c.get("dark_background") or darken_hex(bg, 0.85),
+        "accent": accent,
+        "accent_foreground": on_accent,
+        "solid": accent,
+        "solid_foreground": on_accent,
     },
 }
 

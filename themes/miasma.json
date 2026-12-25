@@ -23,6 +23,10 @@
   ],
   "colors": {
     "chrome": "#222222",
-    "canvas": "#191919"
+    "canvas": "#191919",
+    "accent": "#78824b",
+    "accent_foreground": "#111111",
+    "solid": "#78824b",
+    "solid_foreground": "#111111"
   }
 }
