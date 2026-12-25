@@ -1037,6 +1037,21 @@ export class Agents {
   harnessSubagentsFor(a) {
     if (!a?.address) return [];
     if (!this.harnessSubsByAgent) this.harnessSubsByAgent = new Map();
+    if (!this.harnessConvOwner) this.harnessConvOwner = new Map();
+    if (!this.userToggledFold) this.userToggledFold = new Set();
+
+    // Never attach parent subagents to a tab that was opened as a subagent session itself.
+    const openMap = shared("james.openConversations") ?? {};
+    const isOpenedSubagent = Object.values(openMap).some(
+      (entry) =>
+        entry?.isSubagent &&
+        ((entry.tabId && entry.tabId === a.tab) || (entry.tabName && entry.tabName === a.tab_name)),
+    );
+    if (isOpenedSubagent) {
+      this.harnessSubsByAgent.delete(a.address);
+      return [];
+    }
+
     const snap = shared("james.snapshot.subagents");
     if (a.focused && snap && typeof snap === "object") {
       const progKey = (a.program?.key ?? "").toLowerCase();
@@ -1047,12 +1062,24 @@ export class Agents {
         progKey.includes(snapHarness) ||
         progName.includes(snapHarness) ||
         (snapHarness === "antigravity" && (progKey === "agy" || progName.includes("antigravity")));
-      if (harnessMatches) {
-        const items = Array.isArray(snap.items)
-          ? snap.items.filter((it) => !it.kind || it.kind === "subagent")
-          : [];
-        if (items.length > 0) this.harnessSubsByAgent.set(a.address, items);
-        else this.harnessSubsByAgent.delete(a.address);
+      const items = Array.isArray(snap.items)
+        ? snap.items.filter((it) => !it.kind || it.kind === "subagent")
+        : [];
+      const tabMatchesChild =
+        Boolean(a.tab_name) &&
+        items.some((it) => (it.role || it.title || "").slice(0, 36) === a.tab_name);
+      const convId = snap.conversationId || "";
+      const liveAddrs = new Set(agents().map((x) => x.address));
+      const existingOwner = convId ? this.harnessConvOwner.get(convId) : null;
+      const ownedByOther = existingOwner && existingOwner !== a.address && liveAddrs.has(existingOwner);
+
+      if (harnessMatches && !tabMatchesChild && !ownedByOther) {
+        if (items.length > 0) {
+          if (convId) this.harnessConvOwner.set(convId, a.address);
+          this.harnessSubsByAgent.set(a.address, items);
+        } else {
+          this.harnessSubsByAgent.delete(a.address);
+        }
       }
     }
     return this.harnessSubsByAgent.get(a.address) ?? [];
@@ -1121,7 +1148,7 @@ export class Agents {
         const curMap = shared("james.openConversations") ?? {};
         setShared("james.openConversations", {
           ...curMap,
-          [convId]: { spaceId: targetSpace.id, tabName: title, cwd: spec.cwd || "", at: Date.now() },
+          [convId]: { spaceId: targetSpace.id, tabName: title, cwd: spec.cwd || "", isSubagent: true, at: Date.now() },
         });
         // Focus the newly created tab once Herdr registers it.
         let attempts = 0;
@@ -1134,7 +1161,7 @@ export class Agents {
             const m = shared("james.openConversations") ?? {};
             setShared("james.openConversations", {
               ...m,
-              [convId]: { ...(m[convId] ?? {}), spaceId: targetSpace.id, tabId: created.id, tabName: created.name, at: Date.now() },
+              [convId]: { ...(m[convId] ?? {}), spaceId: targetSpace.id, tabId: created.id, tabName: created.name, isSubagent: true, at: Date.now() },
             });
             return;
           }
@@ -1221,6 +1248,14 @@ export class Agents {
     const subs = this.tree(view.all, a.address);
     const workers = this.workersForLead(a, view);
     const harnessSubs = this.harnessSubagentsFor(a);
+    // Keep completed harness subagents collapsed by default unless any is running or user toggled.
+    if (harnessSubs.length > 0 && subs.length === 0 && workers.length === 0 && !this.userToggledFold?.has(a.address)) {
+      const anyRunning = harnessSubs.some((it) =>
+        ["running", "active", "in_progress", "working", "scheduled"].includes((it.status ?? "").toLowerCase()),
+      );
+      if (anyRunning) this.folded.delete(a.address);
+      else this.folded.add(a.address);
+    }
     const row = this.agentRow(a, subs, view, t, workers, harnessSubs);
     const out = [row];
     if (this.replyFor === a.address) out.push(this.replyRow(t, a.address, false));
@@ -1325,7 +1360,7 @@ export class Agents {
             .tooltip(`Snoozed until ${new Date(snoozeUntil).toLocaleString()}`),
         ),
       )
-      .when(hasChildren, (el) => el.child(this.foldButton(a, subs, t, workers)))
+      .when(hasChildren, (el) => el.child(this.foldButton(a, subs, t, workers, harnessSubs)))
       .when((hovered || menuOpen) && Boolean(acts), (el) =>
         el.child(this.sessionMenu(a, view, t)),
       )
@@ -1615,30 +1650,39 @@ export class Agents {
   }
 
   // The fold chevron; folded, the count too, colored by the most urgent one.
-  foldButton(a, subs, t, workers = []) {
+  foldButton(a, subs, t, workers = [], harnessSubs = []) {
     const subList = Array.isArray(subs) ? subs : [];
     const workerList = Array.isArray(workers) ? workers : [];
+    const hList = Array.isArray(harnessSubs) ? harnessSubs : [];
     const statuses = [
       ...subList.map((s) => kidStatus(s.t, this.listed)),
       ...workerList.map((w) => this.workerRankStatus(w.workerStatus)),
+      ...hList.map((it) => {
+        const st = (it.status ?? "").toLowerCase();
+        if (["error", "failed"].includes(st)) return "blocked";
+        if (["running", "active", "in_progress", "working", "scheduled"].includes(st)) return "working";
+        return "done";
+      }),
     ];
     const top = statuses.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
-    const count = subList.length + workerList.length || (typeof subs?.length === "number" ? subs.length : 0);
+    const count = subList.length + workerList.length + hList.length || (typeof subs?.length === "number" ? subs.length : 0);
     const open = !this.folded.has(a.address);
     return div()
       .id(`fold-${a.address}`)
       .h(18)
-      .px(3)
+      .px(4)
       .gap(3)
       .flex()
       .items_center()
-      .rounded(4)
+      .rounded(0)
       .text_size(TEXT.caption)
       .text_color(open ? t.dim : (t[top] ?? t.dim))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
+        if (!this.userToggledFold) this.userToggledFold = new Set();
+        this.userToggledFold.add(a.address);
         this.toggleFold(a.address, cx);
       })
       .child(Icon(`chevron-${open ? "down" : "right"}`, 11))
