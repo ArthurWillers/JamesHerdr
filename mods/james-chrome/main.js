@@ -30,7 +30,7 @@ export default class WorkspaceChrome extends View {
   }
   button(id, label, action, tip = "") {
     const t = theme();
-    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(0).cursor_pointer()
       .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .when(Boolean(tip), el => el.tooltip(tip))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(label);
@@ -57,7 +57,7 @@ export default class WorkspaceChrome extends View {
       .when(!collapsed, el => el.pl(14).pr(10).gap(4))
       .items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
-      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
+      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(0)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, el => el.child(this.button("github", svg("mods/activity-bar/icons/github.svg").size(14), () => openOverlay({ kind: "window", key: "james-github-page", keep: true, mod: "james-github", width: 0.6, height: 0.75 }), "GitHub PRs & CI")))
       .when(!collapsed, el => el.child(this.button("central-agent", svg("mods/source-control/icons/sparkles.svg").size(14).text_color(t.accent), () => openOverlay({ mod: "james-new-menu", kind: "popup", width: 320, height: 560, props: { central: true } }), "Central Agent")))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }), "Quick Picker")))

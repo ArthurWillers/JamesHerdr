@@ -15,7 +15,7 @@ export const TEXT = {
   menu: 12.8,
   body: 13,
 };
-export const RADIUS = { small: 4, control: 6, row: 7, card: 9, popover: 10 };
+export const RADIUS = { small: 0, control: 0, row: 0, card: 0, popover: 0 };
 export const SIZE = { group: 30, menu: 31, row: 28, icon: 26, iconSmall: 20 };
 
 export const Icon = (name, size = 14) =>
@@ -111,7 +111,7 @@ export function Rail(kind, mid = 15) {
     .self_stretch()
     .when(kind === "│" || kind === "├", (el) => el.child(line().bottom(0).border_l(1.5)))
     .when(kind === "├" || kind === "└", (el) =>
-      el.child(line().h(mid).w(7).border_l(1.5).border_b(1.5).rounded_bl(6)),
+      el.child(line().h(mid).w(7).border_l(1.5).border_b(1.5)),
     );
 }
 

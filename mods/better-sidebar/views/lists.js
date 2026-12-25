@@ -2526,7 +2526,7 @@ export class Lists {
         .h(30)
         .flex_none()
         .relative()
-        .rounded(8)
+        .rounded(0)
         .items_center()
         .justify_center()
         .cursor_pointer()
@@ -2557,11 +2557,11 @@ export class Lists {
         : `${p.name} · Click to launch`;
 
       const statusBadge = isBlocked
-        ? div().absolute().top(-2).right(-2).size(8).rounded(4).bg(t.blocked ?? "#f14c4c").border_1().border_color(t.chrome)
+        ? div().absolute().top(-2).right(-2).size(7).rounded(0).bg(t.blocked ?? "#f14c4c").border_1().border_color(t.chrome)
         : isWorking
-          ? div().absolute().top(-2).right(-2).size(8).rounded(4).bg(t.working ?? t.accent).border_1().border_color(t.chrome)
+          ? div().absolute().top(-2).right(-2).size(7).rounded(0).bg(t.working ?? t.accent).border_1().border_color(t.chrome)
           : isDone
-            ? div().absolute().top(-2).right(-2).size(7).rounded(4).bg(t.done ?? t.ansi2 ?? t.accent).border_1().border_color(t.chrome)
+            ? div().absolute().top(-2).right(-2).size(6).rounded(0).bg(t.done ?? t.ansi2 ?? t.accent).border_1().border_color(t.chrome)
             : null;
 
       return h_flex()
@@ -2577,10 +2577,10 @@ export class Lists {
             div()
               .absolute()
               .left(0)
-              .top(7)
+              .top(5)
               .w(2.5)
-              .h(18)
-              .rounded(2)
+              .h(22)
+              .rounded(0)
               .bg(t.accent),
           ),
         )
@@ -2590,7 +2590,7 @@ export class Lists {
             .w(30)
             .h(30)
             .relative()
-            .rounded(8)
+            .rounded(0)
             .items_center()
             .justify_center()
             .cursor_pointer()
@@ -3048,16 +3048,16 @@ export class Lists {
       h_flex()
         .id(`lists-tab-${id}`)
         .px(10)
-        .h(24)
+        .h(26)
         .gap(5)
         .justify_center()
         .items_center()
-        .rounded(6)
+        .rounded(0)
         .cursor_pointer()
         .text_size(TEXT.label)
         .font_medium()
         .text_color(this.tab === id ? t.foreground : t.dim)
-        .when(this.tab === id, (el) => el.bg(t.selected))
+        .when(this.tab === id, (el) => el.bg(t.selected).border_b(2).border_color(t.accent))
         .when(this.tab !== id, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
         .on_click((_e, cx) => this.pick(id, cx))
         .child(label)
@@ -3068,7 +3068,7 @@ export class Lists {
                   .flex_none()
                   .px(5)
                   .py(1)
-                  .rounded(4)
+                  .rounded(0)
                   .bg(tint.startsWith("#") && tint.length === 7 ? `${tint}26` : t.selected)
                   .text_size(TEXT.badge)
                   .font_semibold()

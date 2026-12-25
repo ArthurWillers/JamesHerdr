@@ -438,7 +438,7 @@ export default class Tabs extends View {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+    const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(0).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
     const item = (entry, i) => {
       const c = entry.tab;
@@ -457,13 +457,14 @@ export default class Tabs extends View {
         const ratio = e.local_position.x / w;
         return ratio < 0.22 ? "left" : ratio > 0.78 ? "right" : "merge";
       };
-      return h_flex().id(`tab-${c.id}`).h(29).pl(10).pr(7).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
+      return h_flex().id(`tab-${c.id}`).h(30).pl(10).pr(7).gap(7).rounded(0).items_center().flex_none().text_size(12.8)
         .when(this.dragging, el => el.cursor_grabbing())
         .when(!this.dragging, el => el.cursor_pointer())
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .border(1)
         .border_color(dropMode === "merge" ? t.accent : isSource ? t.accent + "55" : isActiveTab ? t.border : t.chrome)
+        .when(isActiveTab && !dropMode, el => el.border_b(2).border_color(t.accent))
         .when(dropMode === "left", el => el.border_l(3).border_color(t.accent))
         .when(dropMode === "right", el => el.border_r(3).border_color(t.accent))
         .bg(dropMode === "merge" ? t.selected : isSource ? t.canvas ?? t.chrome : isActiveTab ? t.raised : t.chrome)
@@ -537,7 +538,7 @@ export default class Tabs extends View {
         )
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(!this.dragging, el => el.child(div().id(`close-${c.id}`).size(16).flex_none().flex().items_center().justify_center().rounded(4).on_hover((hovered, cx) => { this.hoveredClose = hovered ? c.id : (this.hoveredClose === c.id ? null : this.hoveredClose); cx.notify(); }).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12).text_color(this.hoveredClose === c.id ? t.foreground : t.dim))));
+        .when(!this.dragging, el => el.child(div().id(`close-${c.id}`).size(16).flex_none().flex().items_center().justify_center().rounded(0).on_hover((hovered, cx) => { this.hoveredClose = hovered ? c.id : (this.hoveredClose === c.id ? null : this.hoveredClose); cx.notify(); }).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12).text_color(this.hoveredClose === c.id ? t.foreground : t.dim))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
@@ -602,7 +603,7 @@ export default class Tabs extends View {
                 .gap(6)
                 .flex_none()
                 .items_center()
-                .rounded(6)
+                .rounded(0)
                 .text_size(12)
                 .font_semibold()
                 .text_color(t.foreground)
@@ -624,10 +625,10 @@ export default class Tabs extends View {
                 p.content(
                   v_flex()
                     .w(240)
-                    .p(5)
+                    .p(4)
                     .mt(4)
                     .gap(2)
-                    .rounded(10)
+                    .rounded(0)
                     .border_1()
                     .border_color(t.border)
                     .bg(t.popover ?? t.surface)
@@ -642,7 +643,7 @@ export default class Tabs extends View {
                           .h(30)
                           .px(7)
                           .gap(8)
-                          .rounded(7)
+                          .rounded(0)
                           .items_center()
                           .cursor_pointer()
                           .when(isCur, d => d.bg(t.selected))
@@ -668,7 +669,7 @@ export default class Tabs extends View {
                             h_flex()
                               .size(20)
                               .flex_none()
-                              .rounded(5)
+                              .rounded(0)
                               .items_center()
                               .justify_center()
                               .bg(isCur ? t.accent : t.raised)
@@ -695,7 +696,7 @@ export default class Tabs extends View {
                               .id(`tabs-sw-add-${proj.id}`)
                               .size(20)
                               .flex_none()
-                              .rounded(4)
+                              .rounded(0)
                               .items_center()
                               .justify_center()
                               .text_color(t.dim)

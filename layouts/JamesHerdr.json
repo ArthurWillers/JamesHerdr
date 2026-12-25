@@ -155,8 +155,8 @@
                         "width": 1,
                         "color": "accent"
                       },
-                      "radius": 10,
-                      "gap": 8,
+                      "radius": 0,
+                      "gap": 4,
                       "lone": true
                     }
                   }
@@ -240,8 +240,8 @@
                   }
                 }
               ],
-              "padding": 8,
-              "gap": 8
+              "padding": 4,
+              "gap": 4
             },
             {
               "id": "status",
