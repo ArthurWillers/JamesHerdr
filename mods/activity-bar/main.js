@@ -147,7 +147,7 @@ export default class ActivityBar extends View {
       .items_center()
       .rounded(0)
       .bg(t.chrome ?? t.background)
-      .border_l(1)
+      .border_1()
       .border_color(t.border)
       .children(
         visibleItems.flatMap((item) => {

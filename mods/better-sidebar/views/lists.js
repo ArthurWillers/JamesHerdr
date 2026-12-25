@@ -3093,7 +3093,8 @@ export class Lists {
           ),
         );
     return h_flex()
-      .h(36)
+      .h(40)
+      .pt(4)
       .px(8)
       .mb(4)
       .border_b(1)

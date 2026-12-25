@@ -38,7 +38,7 @@ export function Panel({ id }) {
     .text_color(t.foreground)
     .text_size(TEXT.body)
     .rounded(0)
-    .border_l(1)
+    .border_1()
     .border_color(t.border);
 }
 

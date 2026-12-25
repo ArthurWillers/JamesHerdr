@@ -3890,7 +3890,7 @@ fi
       .rounded(0)
       .overflow_hidden()
       .bg(t.background)
-      .border_l(1)
+      .border_1()
       .border_color(t.border)
       .text_color(t.foreground)
       .text_size(13)

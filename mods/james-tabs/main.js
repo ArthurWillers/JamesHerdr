@@ -556,7 +556,7 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label);
     };
-    return h_flex().size_full().min_w(0).relative().pr(6).pl(lightsPadding).gap(4).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    return h_flex().size_full().min_w(0).relative().pr(4).pl(lightsPadding).gap(4).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .when(this.dragging, el => el.cursor_grabbing())
       .on_mouse_move((e, cx) => {
         if (this.pressed === null) return;

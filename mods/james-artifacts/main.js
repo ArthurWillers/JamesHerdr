@@ -600,7 +600,7 @@ export default class JamesArtifacts extends View {
       .min_h(0)
       .rounded(0)
       .overflow_hidden()
-      .border_l(1)
+      .border_1()
       .border_color(t.border)
       .bg(t.background)
       .text_color(t.foreground)
