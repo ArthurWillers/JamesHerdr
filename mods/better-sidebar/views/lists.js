@@ -2007,6 +2007,8 @@ export class Lists {
     for (const [wkKey, rec] of workerSources.entries()) {
       if (claimedWorkers.has(wkKey)) continue;
       const w = rec.meta;
+      const wkStatus = String(w?.workerStatus || "").toLowerCase();
+      if (wkStatus === "cleaned" || wkStatus === "discarded") continue;
       const wkId = `wk:${wkKey}`;
       const isForceUnread = Boolean(sessionPrefs.unread[wkId]);
       const wkTs = Number(w.updatedAtMs) || (w.updatedAt ? Date.parse(w.updatedAt) || 0 : 0);

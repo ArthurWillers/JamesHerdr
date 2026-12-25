@@ -103,3 +103,54 @@ func TestRunReconcileDeadProcess(t *testing.T) {
 		t.Fatalf("expected run failed, got %s", r.Status)
 	}
 }
+
+func TestRunCancelTransitionsTasksAndWorkers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	run, err := createRunRecord("Cancel test", "proj_1", "", "master", "lead", 0, []RunTask{
+		{ID: "t1", Title: "Running task"},
+		{ID: "t2", Title: "Pending task", DependsOn: []string{"t1"}},
+	})
+	if err != nil {
+		t.Fatalf("createRunRecord: %v", err)
+	}
+
+	wk := run.ID + "-t1"
+	if err := withFileLock(runsFile()+".lock", func() error {
+		doc := loadRunsUnlocked()
+		doc.Runs[0].Tasks[0].Status = taskStatusRunning
+		doc.Runs[0].Tasks[0].WorkerKey = wk
+		return saveRunsUnlocked(doc)
+	}); err != nil {
+		t.Fatalf("update run: %v", err)
+	}
+
+	if err := upsertWorker(WorkerRecord{
+		WorkerKey:    wk,
+		ProjectID:    "proj_1",
+		WorkerStatus: "working",
+	}); err != nil {
+		t.Fatalf("upsertWorker: %v", err)
+	}
+
+	if code := runRunsCancel([]string{run.ID}); code != 0 {
+		t.Fatalf("runRunsCancel exited %d", code)
+	}
+
+	doc := loadRuns()
+	r := doc.Runs[0]
+	if r.Status != runStatusCancelled {
+		t.Fatalf("expected run cancelled, got %s", r.Status)
+	}
+	if r.Tasks[0].Status != taskStatusFailed || r.Tasks[0].BlockedReason != "run_cancelled" {
+		t.Fatalf("expected t1 failed/run_cancelled, got %s/%s", r.Tasks[0].Status, r.Tasks[0].BlockedReason)
+	}
+	if r.Tasks[1].Status != taskStatusFailed || r.Tasks[1].BlockedReason != "run_cancelled" {
+		t.Fatalf("expected t2 failed/run_cancelled, got %s/%s", r.Tasks[1].Status, r.Tasks[1].BlockedReason)
+	}
+
+	wdoc := loadWorkers()
+	if len(wdoc.Workers) != 1 || wdoc.Workers[0].WorkerStatus != "discarded" {
+		t.Fatalf("expected worker discarded, got %+v", wdoc.Workers)
+	}
+}

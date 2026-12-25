@@ -1052,6 +1052,7 @@ func runRunsCancel(args []string) int {
 	runID := strings.TrimSpace(args[0])
 	now := time.Now().UnixMilli()
 	var updated RunRecord
+	var workerKeys []string
 	err := withFileLock(runsFile()+".lock", func() error {
 		doc := loadRunsUnlocked()
 		idx := findRunIdx(doc, runID)
@@ -1061,11 +1062,47 @@ func runRunsCancel(args []string) int {
 		doc.Runs[idx].Status = runStatusCancelled
 		doc.Runs[idx].UpdatedAt = now
 		doc.Runs[idx].FinishedAt = now
+		for j := range doc.Runs[idx].Tasks {
+			t := &doc.Runs[idx].Tasks[j]
+			switch t.Status {
+			case taskStatusPending, taskStatusReady, taskStatusRunning, taskStatusNeedsInput:
+				t.Status = taskStatusFailed
+				if strings.TrimSpace(t.BlockedReason) == "" {
+					t.BlockedReason = "run_cancelled"
+				}
+				t.LastEventAt = now
+				t.UpdatedAt = now
+			}
+			if wk := strings.TrimSpace(t.WorkerKey); wk != "" {
+				workerKeys = append(workerKeys, wk)
+			}
+		}
 		updated = doc.Runs[idx]
 		return saveRunsUnlocked(doc)
 	})
 	if err != nil {
 		return outErr("cancel_failed", err.Error())
+	}
+	if len(workerKeys) > 0 {
+		_ = withFileLock(workersFile()+".lock", func() error {
+			wdoc := loadWorkersUnlocked()
+			dirty := false
+			wkSet := make(map[string]bool, len(workerKeys))
+			for _, wk := range workerKeys {
+				wkSet[wk] = true
+			}
+			for i := range wdoc.Workers {
+				if wkSet[wdoc.Workers[i].WorkerKey] && isActiveWorkerStatus(wdoc.Workers[i].WorkerStatus) {
+					wdoc.Workers[i].WorkerStatus = "discarded"
+					wdoc.Workers[i].UpdatedAt = now
+					dirty = true
+				}
+			}
+			if !dirty {
+				return nil
+			}
+			return saveWorkersUnlocked(wdoc)
+		})
 	}
 	emitRunHook(updated, nil, "run_concluida", fmt.Sprintf("Run %s cancelled", updated.ID), "", map[string]any{"status": runStatusCancelled})
 	return outOK(updated, fmt.Sprintf("Run %s cancelled.\n", updated.ID))
