@@ -68,14 +68,16 @@ Prefer MCP `james-herdr` tools (`herdr_project_context`, `herdr_delegate`, `herd
 - `jh tool list|add|run|rm [--project P|--general]` — store reusable Python/Go tools in `~/.local/share/james-herdr/tools/`, never inside the repo
 
 ## Orchestration (`JAMES_AGENT_ROLE=lead`)
-- Resolve scope via `jh --agent project context`. Do not edit app code directly when delegating; split into 2–7 atomic DAG subtasks.
-- `jh --agent lead init|status|tasks <set|list|update>|record-error|checkpoint|check [--project P]`
-  - Caps: 4 concurrent workers, 3× same error, 15m no-progress -> `stuck`, 60m worker / 90m lead, checkpoint @60% ctx or 2 compactions.
-- `jh --agent agent delegate --task "<desc>" [--role implementer|reviewer|tester|researcher] [--mode assign|handoff] [--no-worktree] [--wait] [--gate "<cmd>"] [--cli C] [--model M] [--env-allow F] [--target-branch B] [--request-id ID] [--dry-run]`
-  - Isolated worktree outside repo (`jh/<slug>`), `0600` `.env`, disjoint ports, `PROGRESS.md`; `--gate` (or `DefaultQualityGate`) required for write roles.
-- `jh --agent agent workers [--project P]` — reconcile `workers.json` vs `git worktree list`
-- `jh --agent agent merge-worker <key> [--integration B] [--cleanup] [--approve-main] [--request-id ID]` — pre-merge gate, review, secret scan, `git diff --check`, safe 2-gate cleanup, revert-only rollback
-- `jh --agent agent resume <key>` (max 2) | `handoff <key> --to <harness>`
+- Resolve scope via `jh --agent project context`. Do not edit app code directly when delegating.
+- **Event-driven loop (zero polling):**
+  1. Create a run with DAG tasks: `jh --agent runs create --objective "<goal>" --project <id> --by lead --tasks '<json>'`
+  2. Dispatch ready tasks into isolated worktrees (`jh/<run>/<task>`): `jh --agent runs dispatch <run-id>` (or `jh --agent agent delegate ...`)
+  3. Block waiting for the next event: `jh check --wait --run <run-id> --json` (exit `0` = event, `2` = timeout, `1` = error). **Never** poll screens or files in a loop.
+  4. On `worker_pergunta`, reply with `jh worker answer --run <id> --task <tid> --answer "<text>"` (or let Arthur answer from the Event Inbox).
+  5. On `worker_done`, review diff and harvest explicitly: `jh runs harvest <run-id> <task-id> [--strategy merge|squash|cherry-pick] [--cleanup]` (never auto-merge without command).
+  6. Inspect scoreboard/history: `jh runs show <run-id>` | `jh runs scoreboard <run-id>` | `jh events inbox`.
+- **Worker protocol:** Never guess or hang silently. Use `jh worker ask` for questions, `jh worker escalate` when stuck (escalating is protocol success, not failure), and `jh worker done` with summary, files, and tests when finished.
+- Legacy/helpers: `jh --agent lead status|check`, `jh --agent agent workers`, `jh --agent agent merge-worker <key>`, `jh --agent agent resume|handoff <key>`, `jh reconcile`.
 EOF
 
 ln -sf "$DATA_DIR/HERDR_AGENT.md" "$DATA_DIR/AGENTS.md"

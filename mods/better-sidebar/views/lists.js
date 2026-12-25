@@ -432,7 +432,7 @@ export class Lists {
     return [
       base,
       "",
-      "Role: **Project Lead** (`JAMES_AGENT_ROLE=lead`). Delegate via MCP `herdr_delegate`/`herdr_workers`/`herdr_merge_worker` (or `jh --agent agent ...`); track ledger via `jh --agent lead status`.",
+      "Role: **Project Lead** (`JAMES_AGENT_ROLE=lead`). Create a run via `jh --agent runs create`, dispatch isolated workers (`jh --agent runs dispatch <run-id>`), and block on `jh check --wait --run <run-id> --json` (zero polling). Harvest diffs with `jh runs harvest <run-id> <task-id>`.",
       ...(meta ? [meta] : []),
     ].join("\n");
   }
