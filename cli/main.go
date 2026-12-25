@@ -4005,6 +4005,8 @@ func main() {
 		os.Exit(runRuns(rest))
 	case "events":
 		os.Exit(runEvents(rest))
+	case "check":
+		os.Exit(runCheck(rest))
 	case "reconcile":
 		os.Exit(runReconcile(rest))
 	case "mcp":
