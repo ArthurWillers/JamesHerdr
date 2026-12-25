@@ -607,6 +607,8 @@ export class Spaces {
     return projects.map((p) => {
       const isFolded = Boolean(collapsedMap[p.id]);
       const memberRows = rows.filter((r) => spaceProjectId(r.w, allProjects) === p.id);
+      const extraRows = !isFolded && typeof this.projectExtra === "function" ? (this.projectExtra(p, t) ?? []) : [];
+      const headerSummary = isFolded && typeof this.projectSummary === "function" ? this.projectSummary(p, t) : null;
       return v_flex()
         .id(`sidebar-project-${p.id}`)
         .flex_none()
@@ -637,6 +639,7 @@ export class Spaces {
                 .text_color(t.foreground)
                 .child(p.name),
             )
+            .when(Boolean(headerSummary), (el) => el.child(headerSummary))
             .child(
               h_flex()
                 .id(`sidebar-project-new-${p.id}`)
@@ -682,11 +685,11 @@ export class Spaces {
                 .child(Icon("settings", 11)),
             ),
         )
-        .when(!isFolded && memberRows.length > 0, (box) =>
+        .when(!isFolded && (memberRows.length > 0 || extraRows.length > 0), (box) =>
           box.child(
             v_flex()
               .pl(10)
-              .children(memberRows.flatMap(draw)),
+              .children([...memberRows.flatMap(draw), ...extraRows]),
           ),
         );
     });

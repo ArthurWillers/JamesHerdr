@@ -25,6 +25,12 @@ import { findNode } from "./find-node.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
+import {
+  SESSION_STATES,
+  deriveSessionState,
+  stateMeta,
+  stateColor,
+} from "../session-state.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
@@ -189,11 +195,13 @@ export class Agents {
     this.replyInput = InputState.new({ placeholder: "Short reply… (Enter sends, Esc closes)" });
     this.replyInput.on("submit", (_ev, icx) => this.sendReply(icx));
     this.nameBy = DEFAULT_SETTINGS.agent_name;
+    this.reducedMotion = Boolean(DEFAULT_SETTINGS.reduced_motion);
     cx.timer.every(30000, (cx) => cx.notify());
     // The spaces view reports problems with the settings; this one only needs the name.
     cx.spawn(async (cx) => {
       const { settings } = await loadSettings("better-sidebar", DEFAULT_SETTINGS);
       this.nameBy = settings.agent_name;
+      this.reducedMotion = Boolean(settings.reduced_motion);
       cx.notify();
     });
   }
@@ -492,70 +500,96 @@ export class Agents {
       );
   }
 
-  // compact: a ! for blocked where a header already says "Needs you".
-  status(t, a, compact = false, onBlockedClick = null) {
-    const color = t[a.status] ?? t.dim;
-    const interactive = a.status === "blocked" && typeof onBlockedClick === "function";
+  derivedStateOf(a, view) {
+    const pre = view?.derivedStates?.get(a.address);
+    if (pre) return pre.state;
+    const readings = [
+      {
+        source: "agent",
+        rawStatus: a.status,
+        updatedAt: this.since(a),
+        since: this.since(a),
+        detail: a.title || "",
+        seen: Boolean(a.focused),
+      },
+    ];
+    return deriveSessionState(readings, { seen: Boolean(a.focused) }).state;
+  }
+
+  // Unified state indicator: icon/shape + color (never color alone).
+  // Only awaiting-* and error get prominent highlight; working is a discrete
+  // spinner (static when reduced motion is enabled); idle renders nothing.
+  status(t, a, compact = false, onBlockedClick = null, derivedState = null) {
+    const st =
+      derivedState ??
+      deriveSessionState(
+        [{ source: "agent", rawStatus: a.status, detail: a.title || "", seen: Boolean(a.focused) }],
+        { seen: Boolean(a.focused) },
+      ).state;
+    if (st === SESSION_STATES.IDLE) return div().size(0).flex_none();
+
+    const color = stateColor(t, st);
+    const reduced = Boolean(this.reducedMotion || shared("james.reducedMotion"));
+    const interactive =
+      (st === SESSION_STATES.AWAITING_INPUT || st === SESSION_STATES.AWAITING_APPROVAL) &&
+      typeof onBlockedClick === "function";
     const wireBlocked = (el) =>
       interactive
         ? el
             .id(`reply-badge-${a.address}`)
             .cursor_pointer()
             .tooltip(this.replyFor === a.address ? "Close reply" : "Reply inline")
-            .hover((s) => s.bg(t.blocked + "40"))
+            .hover((s) => s.bg(color + "40"))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => {
               cx.stop_propagation();
               onBlockedClick(cx);
             })
         : el;
-    if (a.status === "working")
-      return Icon("spinner").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-    if (a.status === "blocked" && compact)
+
+    if (st === SESSION_STATES.WORKING) {
+      const iconEl = Icon("spinner").size(12).mx(1).flex_none().text_color(color);
+      return reduced ? iconEl : iconEl.spin(900);
+    }
+
+    if (st === SESSION_STATES.READY) {
+      return div().size(7).mx(3).flex_none().rounded(4).bg(color);
+    }
+
+    const meta = stateMeta(st);
+    const badgeBg = color.startsWith("#") && color.length === 7 ? `${color}26` : t.selected;
+    if (compact || st === SESSION_STATES.ERROR || st === SESSION_STATES.AWAITING_APPROVAL) {
       return wireBlocked(
         div()
-          .size(14)
+          .size(16)
           .flex_none()
           .rounded(4)
-          .bg(t.blocked + "26")
+          .bg(badgeBg)
           .text_size(TEXT.avatar)
           .font_bold()
-          .text_color(t.blocked)
+          .text_color(color)
           .flex()
           .items_center()
           .justify_center()
-          .child("!"),
+          .tooltip(meta.label)
+          .child(meta.glyph),
       );
-    if (a.status === "blocked")
-      return wireBlocked(
-        div()
-          .flex_none()
-          .px(6)
-          .h(18)
-          .rounded(5)
-          .bg(t.blocked + "26")
-          .text_size(TEXT.avatar)
-          .font_semibold()
-          .text_color(t.blocked)
-          .flex()
-          .items_center()
-          .child("Needs you"),
-      );
-    // Idle: a ring; done: a dot.
-    if (a.status === "idle")
-      return div()
-        .size(7)
-        .mx(3)
+    }
+    return wireBlocked(
+      div()
         .flex_none()
-        .rounded(4)
-        .border(1.5)
-        .border_color(t.idle ?? t.dim);
-    return div()
-      .size(7)
-      .mx(3)
-      .flex_none()
-      .rounded(4)
-      .bg(a.status === "done" ? color : t.dim + "00");
+        .px(6)
+        .h(18)
+        .rounded(5)
+        .bg(badgeBg)
+        .text_size(TEXT.avatar)
+        .font_semibold()
+        .text_color(color)
+        .flex()
+        .items_center()
+        .tooltip(meta.label)
+        .child(meta.shortLabel),
+    );
   }
 
   // opts, from the lists view: `view` already read, `heading: false` under its tabs.
@@ -1050,6 +1084,7 @@ export class Agents {
     const hovered = this.hovered === a.address;
     const when = this.since(a);
     const hasChildren = subs.length > 0 || workers.length > 0;
+    const derived = this.derivedStateOf(a, view);
     // An agent on another machine (`vps/t7`) says which.
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     return h_flex()
@@ -1073,7 +1108,7 @@ export class Agents {
         run("pane.focus", { pane: a.pane });
       })
       .when(Boolean(pic), (el) => el.child(this.agentIcon(a, pic, hasChildren)))
-      .child(this.agentName(a, view, t))
+      .child(this.agentName(a, view, t, derived))
       .when(Boolean(machine), (el) =>
         el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
       )
@@ -1089,7 +1124,13 @@ export class Agents {
         ),
       )
       .child(
-        this.status(t, a, view.byPriority && !a.pinned, (cx) => this.openReply(a.address, cx)),
+        this.status(
+          t,
+          a,
+          view.nested || (view.byPriority && !a.pinned),
+          (cx) => this.openReply(a.address, cx),
+          derived,
+        ),
       );
   }
 
@@ -1164,12 +1205,14 @@ export class Agents {
   }
 
   // The row's name, then quietly its space; nested under its space's row, its program.
-  agentName(a, view, t) {
+  agentName(a, view, t, derivedState = null) {
     const label = view.label(a);
     const namesSpace = !view.nested;
     const name = this.rowName(a, label);
     const prog = a.program?.name;
-    const idle = a.status === "idle" && !a.focused;
+    const st = derivedState ?? this.derivedStateOf(a, view);
+    const meta = stateMeta(st);
+    const idle = st === SESSION_STATES.IDLE && !a.focused;
     return h_flex()
       .flex_1()
       .min_w(0)
@@ -1180,6 +1223,7 @@ export class Agents {
           .min_w(0)
           .max_w(namesSpace ? 140 : 200)
           .truncate()
+          .when(meta.unreadWeight, (el) => el.font_semibold())
           .text_color(idle ? t.muted : t.foreground)
           .child(name),
       )

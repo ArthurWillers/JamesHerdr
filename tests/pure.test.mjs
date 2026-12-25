@@ -17,6 +17,14 @@ import {
 import { parseLocalhostUrl, normalizePosixPath, resolveFileLink } from "../mods/better-files/files/link.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../mods/better-sidebar/project-prefs.js";
 import { matchWorkerProjectForSpace, resolvePendingAttaches } from "../mods/better-sidebar/worker-sweep.js";
+import {
+  SESSION_STATES,
+  normalizeRawStatus,
+  deriveSessionState,
+  buildNeedsYouItems,
+  stateMeta,
+  formatRelativeWait,
+} from "../mods/better-sidebar/session-state.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -266,4 +274,74 @@ test("resolvePendingAttaches matches concurrent entries to distinct spaces", () 
   );
   assert.equal(tol.matched.length, 1);
   assert.equal(tol.matched[0].space.id, "sp9");
+});
+
+test("session-state derives all 6 canonical states and resolves source conflicts", () => {
+  assert.equal(normalizeRawStatus("agent", "working"), SESSION_STATES.WORKING);
+  assert.equal(normalizeRawStatus("agent", "blocked", { detail: "Approval needed" }), SESSION_STATES.AWAITING_APPROVAL);
+  assert.equal(normalizeRawStatus("agent", "blocked", { detail: "What branch?" }), SESSION_STATES.AWAITING_INPUT);
+  assert.equal(normalizeRawStatus("agent", "done", { seen: false }), SESSION_STATES.READY);
+  assert.equal(normalizeRawStatus("agent", "done", { seen: true }), SESSION_STATES.IDLE);
+  assert.equal(normalizeRawStatus("worker", "failed"), SESSION_STATES.ERROR);
+  assert.equal(normalizeRawStatus("agent", "idle", { forceUnread: true }), SESSION_STATES.READY);
+
+  // Agreeing sources: no conflict
+  const ok = deriveSessionState([
+    { source: "agent", rawStatus: "working", updatedAt: 100 },
+    { source: "worker", rawStatus: "spawning", updatedAt: 150 },
+  ]);
+  assert.equal(ok.state, SESSION_STATES.WORKING);
+  assert.equal(ok.conflict, null);
+
+  // Conflicting sources: most recent timestamp wins and conflict is reported
+  const tsConflict = deriveSessionState([
+    { source: "agent", rawStatus: "idle", updatedAt: 100 },
+    { source: "worker", rawStatus: "failed", updatedAt: 250 },
+  ]);
+  assert.equal(tsConflict.state, SESSION_STATES.ERROR);
+  assert.equal(tsConflict.source, "worker");
+  assert.equal(tsConflict.conflict?.reason, "timestamp");
+  assert.equal(tsConflict.conflict?.winner.source, "worker");
+  assert.equal(tsConflict.conflict?.others.length, 1);
+
+  // Newer idle still overrides stale error when timestamp is strictly newer
+  const newerIdle = deriveSessionState([
+    { source: "worker", rawStatus: "failed", updatedAt: 100 },
+    { source: "agent", rawStatus: "idle", updatedAt: 500 },
+  ]);
+  assert.equal(newerIdle.state, SESSION_STATES.IDLE);
+  assert.equal(newerIdle.conflict?.reason, "timestamp");
+
+  // Equal-timestamp conflict breaks tie by urgency and still reports conflict
+  const tie = deriveSessionState([
+    { source: "agent", rawStatus: "working", updatedAt: 300 },
+    { source: "harness", rawStatus: "awaiting_approval", updatedAt: 300 },
+  ]);
+  assert.equal(tie.state, SESSION_STATES.AWAITING_APPROVAL);
+  assert.equal(tie.conflict?.reason, "urgency_tiebreak");
+});
+
+test("buildNeedsYouItems orders approval > error > input > ready, longest wait first, and respects snooze", () => {
+  const now = 1_000_000;
+  const items = buildNeedsYouItems(
+    [
+      { id: "r1", state: SESSION_STATES.READY, since: now - 60_000 },
+      { id: "i_new", state: SESSION_STATES.AWAITING_INPUT, since: now - 10_000 },
+      { id: "i_old", state: SESSION_STATES.AWAITING_INPUT, since: now - 300_000 },
+      { id: "w1", state: SESSION_STATES.WORKING, since: now - 500_000 },
+      { id: "e1", state: SESSION_STATES.ERROR, since: now - 20_000 },
+      { id: "a1", state: SESSION_STATES.AWAITING_APPROVAL, since: now - 5_000 },
+      { id: "idle1", state: SESSION_STATES.IDLE, since: now - 900_000 },
+    ],
+    { now, snoozedUntil: { i_new: now + 60_000, e1: now + 60_000 } }
+  );
+  // i_new is snoozed (input), e1 breaks snooze (error), working & idle excluded
+  assert.deepEqual(
+    items.map((x) => x.id),
+    ["a1", "e1", "i_old", "r1"]
+  );
+  assert.equal(stateMeta(SESSION_STATES.IDLE).glyph, null);
+  assert.equal(formatRelativeWait(45_000), "<1m");
+  assert.equal(formatRelativeWait(12 * 60_000), "12m");
+  assert.equal(formatRelativeWait(2 * 3600_000), "2h");
 });

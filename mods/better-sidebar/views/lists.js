@@ -31,6 +31,14 @@ import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
 import { matchWorkerProjectForSpace, resolvePendingAttaches, normalizePath } from "../worker-sweep.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
 import {
+  SESSION_STATES,
+  deriveSessionState,
+  buildNeedsYouItems,
+  stateMeta,
+  stateColor,
+  formatRelativeWait,
+} from "../session-state.js";
+import {
   UNDO_TTL_MS,
   updateSpaceMru,
   nextMruSpace,
@@ -1644,6 +1652,291 @@ export class Lists {
       );
   }
 
+  deriveAllSessions(view, spList) {
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const homeDir = home();
+    const projectById = new Map(projects.map((p) => [p.id, p]));
+    const spaceById = new Map(spList.map((s) => [s.id, s]));
+
+    const resolveProject = (spaceId, fallbackProjId = null) => {
+      if (fallbackProjId && projectById.has(fallbackProjId)) return projectById.get(fallbackProjId);
+      if (!spaceId) return null;
+      const byId = projects.find((p) => Array.isArray(p.spaceIds) && p.spaceIds.includes(spaceId));
+      if (byId) return byId;
+      const sp = spaceById.get(spaceId);
+      if (!sp?.folder) return null;
+      const sf = normalizePath(sp.folder, homeDir);
+      return (
+        projects.find((p) => {
+          if ((p.machine ?? null) !== (sp.machine ?? null)) return false;
+          return (p.folders ?? []).some((f) => {
+            const fp = normalizePath(f.path || "", homeDir);
+            return fp && (sf === fp || sf.startsWith(`${fp}/`));
+          });
+        }) ?? null
+      );
+    };
+
+    const fileWorkers = Array.isArray(shared("james.workers")) ? shared("james.workers") : [];
+    const snapWorkers = Array.isArray(shared("james.snapshot.workers"))
+      ? shared("james.snapshot.workers")
+      : [];
+    const workerSources = new Map();
+    const addWorkerReading = (w, sourceTag) => {
+      if (!w?.workerKey) return;
+      const st = String(w.workerStatus || "").toLowerCase();
+      if (st === "cleaned" || st === "discarded" || st === "merged") return;
+      const rec = workerSources.get(w.workerKey) ?? { meta: w, readings: [] };
+      rec.meta = { ...rec.meta, ...w };
+      const ts = Number(w.updatedAtMs) || (w.updatedAt ? Date.parse(w.updatedAt) || 0 : 0);
+      rec.readings.push({
+        source: "worker",
+        rawStatus: w.workerStatus || "working",
+        updatedAt: ts,
+        since: ts,
+        detail: [w.lastError, w.statusReason, w.role, sourceTag].filter(Boolean).join(" "),
+      });
+      workerSources.set(w.workerKey, rec);
+    };
+    for (const w of fileWorkers) addWorkerReading(w, "workers.json");
+    for (const w of snapWorkers) addWorkerReading(w, "snapshot");
+
+    const harnessSnap = shared("james.snapshot.harness") ?? null;
+    const harnessTs = harnessSnap?.updatedAt ? Date.parse(harnessSnap.updatedAt) || 0 : 0;
+
+    const derivedStates = new Map();
+    const entries = [];
+    const claimedWorkers = new Set();
+
+    for (const a of view.model) {
+      const aSince = this.agents.since(a);
+      const readings = [
+        {
+          source: "agent",
+          rawStatus: a.status,
+          updatedAt: aSince,
+          since: aSince,
+          detail: a.title || "",
+          seen: Boolean(a.focused),
+        },
+      ];
+      // Attach matching worker readings if this agent owns a worker address.
+      for (const [wkKey, rec] of workerSources.entries()) {
+        const w = rec.meta;
+        if ((w.address && w.address === a.address) || (w.paneAddress && w.paneAddress === a.address)) {
+          claimedWorkers.add(wkKey);
+          for (const r of rec.readings) readings.push(r);
+        }
+      }
+      // Attach coordinator harness snapshot when it explicitly targets this agent/space.
+      if (
+        harnessSnap &&
+        harnessSnap.status &&
+        ((harnessSnap.address && harnessSnap.address === a.address) ||
+          (harnessSnap.spaceId && harnessSnap.spaceId === a.space && a.focused))
+      ) {
+        readings.push({
+          source: "harness",
+          rawStatus: harnessSnap.status,
+          updatedAt: harnessTs,
+          since: harnessTs,
+          detail: harnessSnap.reason || "",
+          seen: Boolean(a.focused),
+        });
+      }
+
+      const derived = deriveSessionState(readings, { seen: Boolean(a.focused) });
+      derivedStates.set(a.address, derived);
+
+      const proj = resolveProject(a.space);
+      const sp = spaceById.get(a.space);
+      entries.push({
+        id: a.address,
+        kind: "agent",
+        address: a.address,
+        paneId: a.pane,
+        spaceId: a.space,
+        tabId: a.tab,
+        projectId: proj?.id ?? null,
+        projectName: proj?.name ?? sp?.name ?? a.space_name ?? "",
+        title: this.agents.rowName(a, view.label(a)),
+        state: derived.state,
+        since: derived.since || aSince,
+        conflict: derived.conflict,
+      });
+    }
+
+    // Delegated workers without a matching live agent row in agents().
+    for (const [wkKey, rec] of workerSources.entries()) {
+      if (claimedWorkers.has(wkKey)) continue;
+      const w = rec.meta;
+      const derived = deriveSessionState(rec.readings);
+      let proj = resolveProject(w.spaceId, w.projectId);
+      if (!proj && w.spaceId && spaceById.has(w.spaceId)) {
+        proj = matchWorkerProjectForSpace(spaceById.get(w.spaceId), [w], projects, homeDir);
+      }
+      entries.push({
+        id: `wk:${wkKey}`,
+        kind: "worker",
+        workerKey: wkKey,
+        address: w.address || w.paneAddress || "",
+        paneId: null,
+        spaceId: w.spaceId || null,
+        tabId: null,
+        projectId: proj?.id ?? w.projectId ?? null,
+        projectName: proj?.name ?? "",
+        title: w.role ? `${w.role} · ${wkKey}` : wkKey,
+        state: derived.state,
+        since: derived.since,
+        conflict: derived.conflict,
+      });
+    }
+
+    const conflicts = entries
+      .filter((e) => e.conflict)
+      .map((e) => ({ id: e.id, title: e.title, ...e.conflict }));
+
+    return {
+      derivedStates,
+      entries,
+      needsYou: buildNeedsYouItems(entries, { now: view.now }),
+      conflicts,
+    };
+  }
+
+  focusNeedsYouItem(item, cx) {
+    if (!item) return;
+    if (item.projectId && shared("james.projectPrefs")?.collapsed?.[item.projectId]) {
+      this.spaces.toggleProjectCollapse(item.projectId, cx);
+    }
+    if (item.spaceId && this.spaces.collapsedSpaces.has(item.spaceId)) {
+      this.spaces.toggleSpaceCollapse(item.spaceId, cx);
+    }
+    if (item.paneId) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("pane.focus", { pane: item.paneId });
+      return;
+    }
+    if (item.address) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("pane.focus", { terminal: item.address });
+      return;
+    }
+    if (item.spaceId) {
+      run("layout.select", { stack: "center-stage", child: "work" });
+      run("space.select", { id: item.spaceId });
+      if (item.tabId) run("tab.select", { id: item.tabId });
+      return;
+    }
+    if (item.kind === "worker") {
+      run("layout.select", { stack: "right-panel", child: "tasks-panel" });
+    }
+  }
+
+  needsYouSection(items, t, now) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const topState = items[0].state;
+    const accentColor = stateColor(t, topState);
+    const header = h_flex()
+      .id("needs-you-header")
+      .h(26)
+      .flex_none()
+      .px(8)
+      .gap(6)
+      .items_center()
+      .child(
+        div()
+          .text_size(TEXT.caption)
+          .font_semibold()
+          .text_color(accentColor)
+          .child("Needs you"),
+      )
+      .child(Badge(items.length))
+      .child(div().flex_1());
+
+    const rows = items.map((item) => {
+      const meta = stateMeta(item.state);
+      const color = stateColor(t, item.state);
+      const badgeBg = color.startsWith("#") && color.length === 7 ? `${color}26` : t.selected;
+      const waitText = item.since > 0 ? formatRelativeWait(now - item.since) : "";
+      const indicator =
+        item.state === SESSION_STATES.READY
+          ? div().size(7).mx(4).flex_none().rounded(4).bg(color)
+          : div()
+              .size(16)
+              .flex_none()
+              .rounded(4)
+              .bg(badgeBg)
+              .text_size(TEXT.avatar)
+              .font_bold()
+              .text_color(color)
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(meta.glyph || "!");
+
+      return h_flex()
+        .id(`needs-you-${item.id}`)
+        .h(28)
+        .flex_none()
+        .px(8)
+        .gap(7)
+        .rounded(7)
+        .items_center()
+        .cursor_pointer()
+        .tooltip(`${meta.label}${item.projectName ? ` · ${item.projectName}` : ""}`)
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.focusNeedsYouItem(item, cx);
+        })
+        .child(indicator)
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .font_semibold()
+            .text_size(TEXT.small)
+            .text_color(t.foreground)
+            .child(item.title || item.id),
+        )
+        .when(Boolean(item.projectName), (el) =>
+          el.child(
+            div()
+              .max_w(72)
+              .flex_none()
+              .truncate()
+              .text_size(TEXT.caption)
+              .text_color(t.dim)
+              .child(item.projectName),
+          ),
+        )
+        .when(Boolean(waitText), (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(TEXT.caption)
+              .text_color(t.dim)
+              .child(waitText),
+          ),
+        );
+    });
+
+    return [
+      v_flex()
+        .id("needs-you-section")
+        .flex_none()
+        .pb(6)
+        .mb(4)
+        .border_b(1)
+        .border_color(t.border)
+        .gap(1)
+        .child(header)
+        .children(rows),
+    ];
+  }
+
   render(cx) {
     if (!checking()) {
       if (!this._spaceTrackingQueued) {
@@ -1674,6 +1967,8 @@ export class Lists {
     this.spaces.under = null;
     this.spaces.quiet = null;
     this.spaces.above = null;
+    this.spaces.projectExtra = null;
+    this.spaces.projectSummary = null;
     if (!this.spaces.settings.combined || collapsed)
       return root
         .when(!collapsed, (r) => r.child(this.cockpitDock(t)))
@@ -1687,8 +1982,21 @@ export class Lists {
         .child(v_flex().flex_1().min_h(0).child(this.agents.render()));
 
     const view = this.agents.readView();
+    const spList = spaces();
+    const { derivedStates, entries, needsYou, conflicts } = this.deriveAllSessions(view, spList);
+    view.derivedStates = derivedStates;
+    if (!checking()) {
+      const sig = JSON.stringify(conflicts);
+      if (sig !== this._lastConflictSig) {
+        this._lastConflictSig = sig;
+        if (conflicts.length > 0) {
+          console.warn("[better-sidebar] session state conflicts:", sig);
+        }
+        cx.timer.after(0, () => setShared("james.sidebar.stateConflicts", conflicts));
+      }
+    }
     this.conversations.syncIfDirty(cx);
-    root.child(this.cockpitDock(t)).child(this.tabBar(t, view));
+    root.child(this.cockpitDock(t)).child(this.tabBar(t, view, needsYou));
     if (this.tab === "agents") return root.child(this.agents.render({ view, heading: false }));
     if (this.tab === "chats") return root.child(this.conversations.render(cx));
 
@@ -1698,7 +2006,72 @@ export class Lists {
     const pinned = view.groups.find((g) => g.id === "pinned");
     const pins = pinned?.members.map((a) => a.address) ?? [];
     order.push(...pins);
-    this.spaces.above = () => (pinned ? this.agents.groupRows(pinned, 0, view, t) : []);
+    this.spaces.above = () => [
+      ...this.needsYouSection(needsYou, t, view.now),
+      ...(pinned ? this.agents.groupRows(pinned, 0, view, t) : []),
+    ];
+    // Unattached delegated workers belong inside their project in the tree too.
+    this.spaces.projectExtra = (proj, themeObj) => {
+      const projWorkers = entries.filter((e) => e.kind === "worker" && e.projectId === proj.id);
+      if (!projWorkers.length) return [];
+      return projWorkers.map((wk) => {
+        const meta = stateMeta(wk.state);
+        const color = stateColor(themeObj, wk.state);
+        const badgeBg = color.startsWith("#") && color.length === 7 ? `${color}26` : themeObj.selected;
+        const waitText = wk.since > 0 ? formatRelativeWait(view.now - wk.since) : "";
+        return h_flex()
+          .id(`proj-wk-${wk.workerKey}`)
+          .h(28)
+          .px(8)
+          .gap(7)
+          .rounded(7)
+          .flex_none()
+          .items_center()
+          .cursor_pointer()
+          .hover((s) => s.bg(themeObj.hover))
+          .on_click((_e, clickCx) => {
+            clickCx.stop_propagation();
+            this.focusNeedsYouItem(wk, clickCx);
+          })
+          .child(
+            wk.state === SESSION_STATES.READY
+              ? div().size(7).mx(4).flex_none().rounded(4).bg(color)
+              : wk.state === SESSION_STATES.IDLE
+                ? div().size(7).mx(4).flex_none()
+                : div()
+                    .size(16)
+                    .flex_none()
+                    .rounded(4)
+                    .bg(badgeBg)
+                    .text_size(TEXT.avatar)
+                    .font_bold()
+                    .text_color(color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(meta.glyph || "·"),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .when(meta.unreadWeight, (el) => el.font_semibold())
+              .text_size(TEXT.small)
+              .text_color(wk.state === SESSION_STATES.IDLE ? themeObj.muted : themeObj.foreground)
+              .child(wk.title),
+          )
+          .when(Boolean(waitText), (el) =>
+            el.child(
+              div()
+                .flex_none()
+                .text_size(TEXT.caption)
+                .text_color(themeObj.dim)
+                .child(waitText),
+            ),
+          );
+      });
+    };
     const nest = (lines, row) => h_flex().children(lines.map((l) => Rail(l))).child(row.flex_1().min_w(0));
     const shownTab = focused()?.tab;
     const plain = (tab) => !all.some((a) => a.tab === tab.id);
@@ -1725,8 +2098,10 @@ export class Lists {
     return root.child(body);
   }
 
-  tabBar(t, view) {
-    const tab = (id, label, count) =>
+  tabBar(t, view, needsYou = []) {
+    const needsCount = Array.isArray(needsYou) ? needsYou.length : 0;
+    const needsTint = needsCount > 0 ? stateColor(t, needsYou[0].state) : null;
+    const tab = (id, label, count, tint = null) =>
       h_flex()
         .id(`lists-tab-${id}`)
         .px(10)
@@ -1743,7 +2118,22 @@ export class Lists {
         .when(this.tab !== id, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
         .on_click((_e, cx) => this.pick(id, cx))
         .child(label)
-        .when(count !== null, (el) => el.child(Badge(count)));
+        .when(count !== null, (el) =>
+          el.child(
+            tint
+              ? div()
+                  .flex_none()
+                  .px(5)
+                  .py(1)
+                  .rounded(4)
+                  .bg(tint.startsWith("#") && tint.length === 7 ? `${tint}26` : t.selected)
+                  .text_size(TEXT.badge)
+                  .font_semibold()
+                  .text_color(tint)
+                  .child(String(count))
+              : Badge(count),
+          ),
+        );
     return h_flex()
       .px(8)
       .pt(6)
@@ -1758,7 +2148,7 @@ export class Lists {
         h_flex()
           .flex_1()
           .gap(2)
-          .child(tab("spaces", "Projects", null))
+          .child(tab("spaces", "Projects", needsCount > 0 ? needsCount : null, needsTint))
           .child(tab("agents", "Agents", view.count))
           .child(tab("chats", "Chats", this.conversations.count() || null)),
       )

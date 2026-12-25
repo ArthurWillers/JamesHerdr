@@ -7,4 +7,5 @@ export const DEFAULT_SETTINGS = {
   pull_request_status: true,
   combined: true,
   agent_name: "tab",
+  reduced_motion: false,
 };
