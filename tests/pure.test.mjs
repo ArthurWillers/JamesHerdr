@@ -25,6 +25,18 @@ import {
   stateMeta,
   formatRelativeWait,
 } from "../mods/better-sidebar/session-state.js";
+import {
+  defaultSessionPrefs,
+  togglePin,
+  settleSession,
+  unsettleSession,
+  computeSnoozeTarget,
+  snoozeSession,
+  markUnread,
+  markRead,
+  reconcileSessionLifecycle,
+  partitionProjectSessions,
+} from "../mods/better-sidebar/session-lifecycle.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -344,4 +356,88 @@ test("buildNeedsYouItems orders approval > error > input > ready, longest wait f
   assert.equal(formatRelativeWait(45_000), "<1m");
   assert.equal(formatRelativeWait(12 * 60_000), "12m");
   assert.equal(formatRelativeWait(2 * 3600_000), "2h");
+});
+
+test("session-lifecycle handles pin, settle, auto-settle, auto-unsettle, snooze break, unread, and working collapse", () => {
+  const now = new Date(2026, 11, 24, 15, 0, 0).getTime(); // Thu Dec 24 2026 15:00
+  let prefs = defaultSessionPrefs();
+
+  // Pin preserves order and clears settled
+  prefs = togglePin(prefs, "a1");
+  prefs = togglePin(prefs, "a2");
+  assert.deepEqual(prefs.pinned, ["a1", "a2"]);
+  prefs = togglePin(prefs, "a1");
+  assert.deepEqual(prefs.pinned, ["a2"]);
+
+  // Manual settle removes pin and unread
+  prefs = markUnread(prefs, "a2");
+  prefs = settleSession(prefs, "a2", { now: now - 10_000, reason: "manual" });
+  assert.equal(Boolean(prefs.settled.a2), true);
+  assert.equal(prefs.pinned.includes("a2"), false);
+  assert.equal(Boolean(prefs.unread.a2), false);
+
+  // Unsettle restores
+  prefs = unsettleSession(prefs, "a2");
+  assert.equal(Boolean(prefs.settled.a2), false);
+
+  // Snooze presets
+  assert.equal(computeSnoozeTarget("1h", now), now + 3600_000);
+  const tom = new Date(computeSnoozeTarget("tomorrow_9", now));
+  assert.equal(tom.getHours(), 9);
+  assert.equal(tom.getDate(), 25);
+  const mon = new Date(computeSnoozeTarget("next_monday_9", now));
+  assert.equal(mon.getDay(), 1);
+  assert.equal(mon.getHours(), 9);
+
+  // Reconcile:
+  // - a_old (idle 4 days) auto-settles
+  // - wk_done (merged worker) auto-settles
+  // - a_revived (was settled, now working) auto-unsettles & becomes unread
+  // - a_snoozed_err (was snoozed, now error) breaks snooze immediately
+  // - a_focused (was unread, now focused) clears unread
+  prefs = settleSession(prefs, "a_revived", { now: now - 60_000 });
+  prefs = snoozeSession(prefs, "a_snoozed_err", now + 3600_000);
+  prefs = markUnread(prefs, "a_focused");
+
+  const { prefs: next, changed } = reconcileSessionLifecycle(
+    prefs,
+    [
+      { id: "a_old", kind: "agent", state: SESSION_STATES.IDLE, since: now - 4 * 86400_000 },
+      { id: "wk:merged1", kind: "worker", workerStatus: "merged", state: SESSION_STATES.IDLE, since: now - 1000 },
+      { id: "a_revived", kind: "agent", state: SESSION_STATES.WORKING, since: now },
+      { id: "a_snoozed_err", kind: "agent", state: SESSION_STATES.ERROR, since: now },
+      { id: "a_focused", kind: "agent", state: SESSION_STATES.IDLE, since: now, focused: true },
+    ],
+    { now, autoSettleDays: 3, focusedId: "a_focused" }
+  );
+  assert.equal(changed, true);
+  assert.equal(next.settled.a_old?.reason, "auto");
+  assert.equal(next.settled["wk:merged1"]?.reason, "worker_closed");
+  assert.equal(Boolean(next.settled.a_revived), false);
+  assert.equal(Boolean(next.unread.a_revived), true);
+  assert.equal(Boolean(next.snoozed.a_snoozed_err), false);
+  assert.equal(Boolean(next.unread.a_focused), false);
+
+  // Mark read explicitly
+  const readPrefs = markRead(next, "a_revived", now + 5000);
+  assert.equal(Boolean(readPrefs.unread.a_revived), false);
+
+  // Partition project sessions: pinned, active, workingCollapsed, settled
+  let partPrefs = togglePin(defaultSessionPrefs(), "p1");
+  partPrefs = settleSession(partPrefs, "s1", { now });
+  const part = partitionProjectSessions(
+    [
+      { id: "w_bg", state: SESSION_STATES.WORKING, focused: false },
+      { id: "w_foc", state: SESSION_STATES.WORKING, focused: true },
+      { id: "p1", state: SESSION_STATES.WORKING, focused: false },
+      { id: "s1", state: SESSION_STATES.IDLE, focused: false },
+      { id: "a_norm", state: SESSION_STATES.AWAITING_INPUT, focused: false },
+    ],
+    partPrefs,
+    { collapseWorking: true, focusedId: "w_foc" }
+  );
+  assert.deepEqual(part.pinned.map((x) => x.id), ["p1"]);
+  assert.deepEqual(part.workingCollapsed.map((x) => x.id), ["w_bg"]);
+  assert.deepEqual(part.settled.map((x) => x.id), ["s1"]);
+  assert.deepEqual(part.active.map((x) => x.id), ["w_foc", "a_norm"]);
 });

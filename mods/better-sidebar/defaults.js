@@ -8,4 +8,6 @@ export const DEFAULT_SETTINGS = {
   combined: true,
   agent_name: "tab",
   reduced_motion: false,
+  auto_settle_days: 3,
+  collapse_working: true,
 };

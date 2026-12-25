@@ -283,7 +283,14 @@ export default class JamesSettings extends View {
       this.save();
     });
 
-    this.sidebarCfg = { combined: true, pull_request_status: true, agent_name: "tab" };
+    this.sidebarCfg = {
+      combined: true,
+      pull_request_status: true,
+      agent_name: "tab",
+      auto_settle_days: 3,
+      collapse_working: true,
+      reduced_motion: false,
+    };
     this.filesCfg = { gutter: true, markdown: "preview", refresh: { tree: "10s", file: "2s" } };
     this.alertsCfg = { blocked: true, done: true, harness: true };
 
@@ -890,6 +897,9 @@ export default class JamesSettings extends View {
           combined: s.combined !== false,
           pull_request_status: s.pull_request_status !== false,
           agent_name: s.agent_name === "title" ? "title" : "tab",
+          auto_settle_days: typeof s.auto_settle_days === "number" ? s.auto_settle_days : 3,
+          collapse_working: s.collapse_working !== false,
+          reduced_motion: Boolean(s.reduced_motion),
         };
         const f = effective["better-files"] ?? {};
         this.filesCfg = {
@@ -4074,6 +4084,75 @@ export default class JamesSettings extends View {
                           chip("sb-ag-title", "Terminal live title", sb.agent_name === "title", (cx) => {
                             this.sidebarCfg = { ...sb, agent_name: "title" };
                             this.saveExternalModConfig("better-sidebar", { agent_name: "title" }, cx);
+                            cx.notify();
+                          })
+                        )
+                    )
+                )
+                .child(
+                  v_flex()
+                    .gap(8)
+                    .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Auto-settle inactive sessions"))
+                    .child(
+                      h_flex()
+                        .gap(8)
+                        .children(
+                          [
+                            { days: 0, label: "Off" },
+                            { days: 1, label: "1 day" },
+                            { days: 3, label: "3 days" },
+                            { days: 7, label: "7 days" },
+                          ].map((opt) =>
+                            chip(`sb-settle-${opt.days}`, opt.label, (sb.auto_settle_days ?? 3) === opt.days, (cx) => {
+                              this.sidebarCfg = { ...sb, auto_settle_days: opt.days };
+                              this.saveExternalModConfig("better-sidebar", { auto_settle_days: opt.days }, cx);
+                              cx.notify();
+                            })
+                          )
+                        )
+                    )
+                )
+                .child(
+                  v_flex()
+                    .gap(8)
+                    .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Collapse working sessions"))
+                    .child(
+                      h_flex()
+                        .gap(8)
+                        .child(
+                          chip("sb-cw-on", "On", sb.collapse_working !== false, (cx) => {
+                            this.sidebarCfg = { ...sb, collapse_working: true };
+                            this.saveExternalModConfig("better-sidebar", { collapse_working: true }, cx);
+                            cx.notify();
+                          })
+                        )
+                        .child(
+                          chip("sb-cw-off", "Off", sb.collapse_working === false, (cx) => {
+                            this.sidebarCfg = { ...sb, collapse_working: false };
+                            this.saveExternalModConfig("better-sidebar", { collapse_working: false }, cx);
+                            cx.notify();
+                          })
+                        )
+                    )
+                )
+                .child(
+                  v_flex()
+                    .gap(8)
+                    .child(div().text_size(12).font_weight(600).text_color(t.foreground).child("Reduced motion"))
+                    .child(
+                      h_flex()
+                        .gap(8)
+                        .child(
+                          chip("sb-rm-off", "Off", !sb.reduced_motion, (cx) => {
+                            this.sidebarCfg = { ...sb, reduced_motion: false };
+                            this.saveExternalModConfig("better-sidebar", { reduced_motion: false }, cx);
+                            cx.notify();
+                          })
+                        )
+                        .child(
+                          chip("sb-rm-on", "On", Boolean(sb.reduced_motion), (cx) => {
+                            this.sidebarCfg = { ...sb, reduced_motion: true };
+                            this.saveExternalModConfig("better-sidebar", { reduced_motion: true }, cx);
                             cx.notify();
                           })
                         )

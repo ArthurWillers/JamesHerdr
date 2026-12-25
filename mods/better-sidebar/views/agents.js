@@ -172,6 +172,8 @@ export class Agents {
   init(_props, cx) {
     this.sortOpen = false;
     this.sortFocus = cx.focus_handle();
+    this.menuFor = null;
+    this.menuFocus = cx.focus_handle();
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try {
@@ -1085,6 +1087,12 @@ export class Agents {
     const when = this.since(a);
     const hasChildren = subs.length > 0 || workers.length > 0;
     const derived = this.derivedStateOf(a, view);
+    const acts = view.sessionActions;
+    const sp = acts?.prefs;
+    const isPinned = Boolean(sp?.pinned?.includes(a.address) || a.pinned);
+    const snoozeUntil = Number(sp?.snoozed?.[a.address]) || 0;
+    const isSnoozed = snoozeUntil > view.now;
+    const menuOpen = this.menuFor === a.address;
     // An agent on another machine (`vps/t7`) says which.
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     return h_flex()
@@ -1094,7 +1102,7 @@ export class Agents {
       .flex_none()
       .rounded(8)
       .items_center()
-      .gap(9)
+      .gap(7)
       .when(a.focused, (el) => el.bg(t.selected))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -1103,7 +1111,14 @@ export class Agents {
         else if (hovered) this.hovered = null;
         cx.notify();
       })
-      .on_click(() => {
+      .on_mouse_down("right", (_e, cx) => {
+        if (!acts) return;
+        cx.stop_propagation();
+        this.menuFor = menuOpen ? null : a.address;
+        cx.notify();
+      })
+      .on_click((_e, cx) => {
+        acts?.onFocusSession?.(a.address, cx);
         run("layout.select", { stack: "center-stage", child: "work" });
         run("pane.focus", { pane: a.pane });
       })
@@ -1112,9 +1127,22 @@ export class Agents {
       .when(Boolean(machine), (el) =>
         el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
       )
+      .when(isPinned && !hovered && !menuOpen, (el) =>
+        el.child(Icon("pin", 11).text_color(t.accent).tooltip("Pinned")),
+      )
+      .when(isSnoozed && !hovered && !menuOpen, (el) =>
+        el.child(
+          Icon("clock", 11)
+            .text_color(t.dim)
+            .tooltip(`Snoozed until ${new Date(snoozeUntil).toLocaleString()}`),
+        ),
+      )
       .when(hasChildren, (el) => el.child(this.foldButton(a, subs, t, workers)))
-      .when(hovered, (el) => el.child(this.pinButton(a, t)))
-      .when(!hovered && Boolean(when), (el) =>
+      .when((hovered || menuOpen) && Boolean(acts), (el) =>
+        el.child(this.sessionMenu(a, view, t)),
+      )
+      .when(hovered && !acts, (el) => el.child(this.pinButton(a, t)))
+      .when(!hovered && !menuOpen && Boolean(when), (el) =>
         el.child(
           div()
             .flex_none()
@@ -1132,6 +1160,163 @@ export class Agents {
           derived,
         ),
       );
+  }
+
+  sessionMenu(a, view, t) {
+    const acts = view.sessionActions;
+    const sp = acts?.prefs;
+    const id = a.address;
+    const isPinned = Boolean(sp?.pinned?.includes(id));
+    const isSettled = Boolean(sp?.settled?.[id]);
+    const snoozeUntil = Number(sp?.snoozed?.[id]) || 0;
+    const isSnoozed = snoozeUntil > view.now;
+    const isUnread = Boolean(sp?.unread?.[id]);
+    const open = this.menuFor === id;
+    const close = (cx) => {
+      this.menuFor = null;
+      this.hovered = null;
+      cx.notify();
+    };
+    const trigger = div()
+      .id(`ag-menu-btn-${id}`)
+      .size(20)
+      .flex_none()
+      .rounded(4)
+      .flex()
+      .items_center()
+      .justify_center()
+      .text_size(TEXT.small)
+      .text_color(open ? t.foreground : t.dim)
+      .when(open, (el) => el.bg(t.selected))
+      .cursor_pointer()
+      .tooltip("Session actions")
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.menuFor = open ? null : id;
+        cx.notify();
+      })
+      .child("⋯");
+
+    const items = [
+      MenuOption({
+        id: `sm-pin-${id}`,
+        icon: isPinned ? "pin-off" : "pin",
+        label: isPinned ? "Unpin" : "Pin to project",
+        selected: false,
+        onClick: (cx) => {
+          acts.onTogglePin(id, cx);
+          close(cx);
+        },
+      }),
+      MenuOption({
+        id: `sm-settle-${id}`,
+        icon: "check",
+        label: isSettled ? "Unsettle" : "Settle",
+        selected: false,
+        onClick: (cx) => {
+          if (isSettled) acts.onUnsettle(id, cx);
+          else acts.onSettle(id, this.rowName(a, view.label(a)), cx);
+          close(cx);
+        },
+      }),
+      MenuOption({
+        id: `sm-unread-${id}`,
+        icon: "tag",
+        label: isUnread ? "Mark read" : "Mark unread",
+        selected: false,
+        onClick: (cx) => {
+          if (isUnread) acts.onMarkRead(id, cx);
+          else acts.onMarkUnread(id, cx);
+          close(cx);
+        },
+      }),
+      MenuLabel("Snooze"),
+      ...(isSnoozed
+        ? [
+            MenuOption({
+              id: `sm-snooze-clear-${id}`,
+              icon: "clock",
+              label: "Clear snooze",
+              selected: true,
+              onClick: (cx) => {
+                acts.onClearSnooze(id, cx);
+                close(cx);
+              },
+            }),
+          ]
+        : [
+            MenuOption({
+              id: `sm-snooze-1h-${id}`,
+              icon: "clock",
+              label: "1 hour",
+              selected: false,
+              onClick: (cx) => {
+                acts.onSnooze(id, "1h", cx);
+                close(cx);
+              },
+            }),
+            MenuOption({
+              id: `sm-snooze-tom-${id}`,
+              icon: "clock",
+              label: "Tomorrow 9:00",
+              selected: false,
+              onClick: (cx) => {
+                acts.onSnooze(id, "tomorrow_9", cx);
+                close(cx);
+              },
+            }),
+            MenuOption({
+              id: `sm-snooze-mon-${id}`,
+              icon: "clock",
+              label: "Next Monday 9:00",
+              selected: false,
+              onClick: (cx) => {
+                acts.onSnooze(id, "next_monday_9", cx);
+                close(cx);
+              },
+            }),
+          ]),
+      MenuLabel("Session"),
+      ...(a.tab
+        ? [
+            MenuOption({
+              id: `sm-rename-${id}`,
+              icon: "sliders",
+              label: "Rename",
+              selected: false,
+              onClick: (cx) => {
+                run("tab.rename", { id: a.tab });
+                close(cx);
+              },
+            }),
+          ]
+        : []),
+      MenuOption({
+        id: `sm-new-${id}`,
+        icon: "plus",
+        label: "New session in project",
+        selected: false,
+        onClick: (cx) => {
+          acts.onNewInProject(a.space, cx);
+          close(cx);
+        },
+      }),
+    ];
+
+    return Menu({
+      id: `ag-session-menu-${id}`,
+      open,
+      focus: this.menuFocus,
+      width: 210,
+      onOpenChange: (next, cx) => {
+        this.menuFor = next ? id : null;
+        cx.notify();
+      },
+      trigger,
+      children: items,
+    });
   }
 
   // A tab with no agent, under its space in the lists view: its program and its name.

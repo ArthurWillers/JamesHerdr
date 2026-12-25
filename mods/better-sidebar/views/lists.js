@@ -39,6 +39,19 @@ import {
   formatRelativeWait,
 } from "../session-state.js";
 import {
+  normalizeSessionPrefs,
+  togglePin,
+  settleSession,
+  unsettleSession,
+  computeSnoozeTarget,
+  snoozeSession,
+  clearSnooze,
+  markUnread,
+  markRead,
+  reconcileSessionLifecycle,
+  partitionProjectSessions,
+} from "../session-lifecycle.js";
+import {
   UNDO_TTL_MS,
   updateSpaceMru,
   nextMruSpace,
@@ -283,6 +296,10 @@ export class Lists {
     this.lastSpacesMap = new Map();
     this.lastActiveSpaceId = null;
     this.focusRegion = "terminal";
+    this.expandedWorking = new Set();
+    this.expandedSettled = new Set();
+    this._lastSettleUndoKey = "";
+    this._reconcileQueued = false;
     if (!checking()) {
       cx.spawn(async (spawnCx) => {
         try {
@@ -555,6 +572,11 @@ export class Lists {
         ...(sp.name ? { name: sp.name } : {}),
         machine: sp.machine ?? "",
       });
+    } else if (entry.kind === "session.settle" && entry.payload?.id) {
+      const sp = normalizeSessionPrefs(shared("james.projectPrefs")?.sessions);
+      const next = unsettleSession(sp, entry.payload.id);
+      this.saveSessionPrefs(next, cx);
+      if (cx) cx.notify();
     } else if (entry.kind === "todo.archive" && entry.payload) {
       const { bucket, todoId } = entry.payload;
       const raw = shared("james-todos.data");
@@ -1652,7 +1674,121 @@ export class Lists {
       );
   }
 
-  deriveAllSessions(view, spList) {
+  getSessionPrefs() {
+    return normalizeSessionPrefs(shared("james.projectPrefs")?.sessions);
+  }
+
+  saveSessionPrefs(nextSessionPrefs, cx) {
+    const cur = shared("james.projectPrefs");
+    const base = cur && typeof cur === "object" && !Array.isArray(cur) ? cur : { collapsed: {} };
+    const nextDoc = { ...base, sessions: normalizeSessionPrefs(nextSessionPrefs) };
+    setShared("james.projectPrefs", nextDoc);
+    const dir = `${home()}/.local/share/james-herdr`;
+    if (cx?.spawn) {
+      cx.spawn(async () => {
+        try {
+          await writeJsonAtomic(`${dir}/project-prefs.json`, nextDoc);
+        } catch {}
+      });
+    }
+  }
+
+  makeSessionActions(sessionPrefs, spList) {
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const resolveProjectId = (spaceId) => {
+      if (!spaceId) return null;
+      const byId = projects.find((p) => Array.isArray(p.spaceIds) && p.spaceIds.includes(spaceId));
+      if (byId) return byId.id;
+      const sp = spList.find((s) => s.id === spaceId);
+      if (!sp?.folder) return null;
+      const sf = normalizePath(sp.folder, home());
+      const byFolder = projects.find((p) => {
+        if ((p.machine ?? null) !== (sp.machine ?? null)) return false;
+        return (p.folders ?? []).some((f) => {
+          const fp = normalizePath(f.path || "", home());
+          return fp && (sf === fp || sf.startsWith(`${fp}/`));
+        });
+      });
+      return byFolder?.id ?? null;
+    };
+
+    return {
+      prefs: sessionPrefs,
+      onTogglePin: (id, cx) => {
+        const next = togglePin(this.getSessionPrefs(), id);
+        this.saveSessionPrefs(next, cx);
+        cx.notify();
+      },
+      onSettle: (id, label, cx) => {
+        const now = Date.now();
+        const next = settleSession(this.getSessionPrefs(), id, { now, reason: "manual" });
+        this.saveSessionPrefs(next, cx);
+        // Dedupe 5s undo toast outside render so double clicks never stack toasts.
+        const dedupeKey = `${id}:${Math.floor(now / 1500)}`;
+        if (this._lastSettleUndoKey !== dedupeKey) {
+          this._lastSettleUndoKey = dedupeKey;
+          const { list } = pushUndoEntry(
+            shared("james.undo"),
+            { kind: "session.settle", label: `Settled ${label || id}`, payload: { id } },
+            UNDO_TTL_MS,
+            now,
+          );
+          setShared("james.undo", list);
+          notify({
+            title: `Settled ${label || "session"}`,
+            body: "Press Ctrl+Z or Undo within 5s to restore.",
+            action: { name: "better-sidebar.undo" },
+          });
+        }
+        cx.notify();
+      },
+      onUnsettle: (id, cx) => {
+        const next = unsettleSession(this.getSessionPrefs(), id);
+        this.saveSessionPrefs(next, cx);
+        cx.notify();
+      },
+      onSnooze: (id, preset, cx) => {
+        const until = computeSnoozeTarget(preset, Date.now());
+        const next = snoozeSession(this.getSessionPrefs(), id, until);
+        this.saveSessionPrefs(next, cx);
+        cx.notify();
+      },
+      onClearSnooze: (id, cx) => {
+        const next = clearSnooze(this.getSessionPrefs(), id);
+        this.saveSessionPrefs(next, cx);
+        cx.notify();
+      },
+      onMarkUnread: (id, cx) => {
+        const next = markUnread(this.getSessionPrefs(), id);
+        this.saveSessionPrefs(next, cx);
+        cx.notify();
+      },
+      onMarkRead: (id, cx) => {
+        const next = markRead(this.getSessionPrefs(), id, Date.now());
+        this.saveSessionPrefs(next, cx);
+        cx.notify();
+      },
+      onFocusSession: (id, cx) => {
+        const cur = this.getSessionPrefs();
+        if (cur.unread[id]) {
+          const next = markRead(cur, id, Date.now());
+          this.saveSessionPrefs(next, cx);
+        }
+      },
+      onNewInProject: (spaceId) => {
+        const projId = resolveProjectId(spaceId);
+        openOverlay({
+          mod: "james-new-menu",
+          kind: "popup",
+          width: 360,
+          height: 560,
+          props: projId ? { projectId: projId } : { spaceId },
+        });
+      },
+    };
+  }
+
+  deriveAllSessions(view, spList, sessionPrefs) {
     const projects = shared("james.projects.v2")?.projects ?? [];
     const homeDir = home();
     const projectById = new Map(projects.map((p) => [p.id, p]));
@@ -1684,8 +1820,6 @@ export class Lists {
     const workerSources = new Map();
     const addWorkerReading = (w, sourceTag) => {
       if (!w?.workerKey) return;
-      const st = String(w.workerStatus || "").toLowerCase();
-      if (st === "cleaned" || st === "discarded" || st === "merged") return;
       const rec = workerSources.get(w.workerKey) ?? { meta: w, readings: [] };
       rec.meta = { ...rec.meta, ...w };
       const ts = Number(w.updatedAtMs) || (w.updatedAt ? Date.parse(w.updatedAt) || 0 : 0);
@@ -1710,6 +1844,8 @@ export class Lists {
 
     for (const a of view.model) {
       const aSince = this.agents.since(a);
+      const isForceUnread = Boolean(sessionPrefs.unread[a.address]);
+      const isSeen = Boolean(a.focused || (sessionPrefs.seenAt[a.address] || 0) >= aSince);
       const readings = [
         {
           source: "agent",
@@ -1717,7 +1853,8 @@ export class Lists {
           updatedAt: aSince,
           since: aSince,
           detail: a.title || "",
-          seen: Boolean(a.focused),
+          seen: isSeen,
+          forceUnread: isForceUnread,
         },
       ];
       // Attach matching worker readings if this agent owns a worker address.
@@ -1741,11 +1878,12 @@ export class Lists {
           updatedAt: harnessTs,
           since: harnessTs,
           detail: harnessSnap.reason || "",
-          seen: Boolean(a.focused),
+          seen: isSeen,
+          forceUnread: isForceUnread,
         });
       }
 
-      const derived = deriveSessionState(readings, { seen: Boolean(a.focused) });
+      const derived = deriveSessionState(readings, { seen: isSeen, forceUnread: isForceUnread });
       derivedStates.set(a.address, derived);
 
       const proj = resolveProject(a.space);
@@ -1753,10 +1891,12 @@ export class Lists {
       entries.push({
         id: a.address,
         kind: "agent",
+        agent: a,
         address: a.address,
         paneId: a.pane,
         spaceId: a.space,
         tabId: a.tab,
+        focused: Boolean(a.focused),
         projectId: proj?.id ?? null,
         projectName: proj?.name ?? sp?.name ?? a.space_name ?? "",
         title: this.agents.rowName(a, view.label(a)),
@@ -1770,19 +1910,25 @@ export class Lists {
     for (const [wkKey, rec] of workerSources.entries()) {
       if (claimedWorkers.has(wkKey)) continue;
       const w = rec.meta;
-      const derived = deriveSessionState(rec.readings);
+      const wkId = `wk:${wkKey}`;
+      const isForceUnread = Boolean(sessionPrefs.unread[wkId]);
+      const wkTs = Number(w.updatedAtMs) || (w.updatedAt ? Date.parse(w.updatedAt) || 0 : 0);
+      const isSeen = Boolean((sessionPrefs.seenAt[wkId] || 0) >= wkTs && wkTs > 0);
+      const derived = deriveSessionState(rec.readings, { seen: isSeen, forceUnread: isForceUnread });
       let proj = resolveProject(w.spaceId, w.projectId);
       if (!proj && w.spaceId && spaceById.has(w.spaceId)) {
         proj = matchWorkerProjectForSpace(spaceById.get(w.spaceId), [w], projects, homeDir);
       }
       entries.push({
-        id: `wk:${wkKey}`,
+        id: wkId,
         kind: "worker",
         workerKey: wkKey,
+        workerStatus: w.workerStatus || "",
         address: w.address || w.paneAddress || "",
         paneId: null,
         spaceId: w.spaceId || null,
         tabId: null,
+        focused: false,
         projectId: proj?.id ?? w.projectId ?? null,
         projectName: proj?.name ?? "",
         title: w.role ? `${w.role} · ${wkKey}` : wkKey,
@@ -1796,10 +1942,16 @@ export class Lists {
       .filter((e) => e.conflict)
       .map((e) => ({ id: e.id, title: e.title, ...e.conflict }));
 
+    // Filter out settled sessions from Needs You (reconcile auto-unsettles if live work arrives).
+    const activeEntries = entries.filter((e) => !sessionPrefs.settled[e.id]);
+
     return {
       derivedStates,
       entries,
-      needsYou: buildNeedsYouItems(entries, { now: view.now }),
+      needsYou: buildNeedsYouItems(activeEntries, {
+        now: view.now,
+        snoozedUntil: sessionPrefs.snoozed,
+      }),
       conflicts,
     };
   }
@@ -1967,6 +2119,7 @@ export class Lists {
     this.spaces.under = null;
     this.spaces.quiet = null;
     this.spaces.above = null;
+    this.spaces.projectTop = null;
     this.spaces.projectExtra = null;
     this.spaces.projectSummary = null;
     if (!this.spaces.settings.combined || collapsed)
@@ -1983,8 +2136,14 @@ export class Lists {
 
     const view = this.agents.readView();
     const spList = spaces();
-    const { derivedStates, entries, needsYou, conflicts } = this.deriveAllSessions(view, spList);
+    const sessionPrefs = this.getSessionPrefs();
+    const { derivedStates, entries, needsYou, conflicts } = this.deriveAllSessions(
+      view,
+      spList,
+      sessionPrefs,
+    );
     view.derivedStates = derivedStates;
+    view.sessionActions = this.makeSessionActions(sessionPrefs, spList);
     if (!checking()) {
       const sig = JSON.stringify(conflicts);
       if (sig !== this._lastConflictSig) {
@@ -1993,6 +2152,21 @@ export class Lists {
           console.warn("[better-sidebar] session state conflicts:", sig);
         }
         cx.timer.after(0, () => setShared("james.sidebar.stateConflicts", conflicts));
+      }
+      const autoSettleDays = Number(this.spaces.settings.auto_settle_days ?? 3);
+      const focusedId = focused()?.agent ?? null;
+      const reconciled = reconcileSessionLifecycle(sessionPrefs, entries, {
+        now: view.now,
+        autoSettleDays,
+        focusedId,
+      });
+      if (reconciled.changed && !this._reconcileQueued) {
+        this._reconcileQueued = true;
+        cx.timer.after(0, (timerCx) => {
+          this._reconcileQueued = false;
+          this.saveSessionPrefs(reconciled.prefs, timerCx);
+          timerCx.notify();
+        });
       }
     }
     this.conversations.syncIfDirty(cx);
@@ -2003,75 +2177,186 @@ export class Lists {
     const nested = { ...view, sort: { id: "grouped" }, byPriority: false, nested: true };
     const order = [];
     const all = view.model;
-    const pinned = view.groups.find((g) => g.id === "pinned");
-    const pins = pinned?.members.map((a) => a.address) ?? [];
-    order.push(...pins);
-    this.spaces.above = () => [
-      ...this.needsYouSection(needsYou, t, view.now),
-      ...(pinned ? this.agents.groupRows(pinned, 0, view, t) : []),
-    ];
-    // Unattached delegated workers belong inside their project in the tree too.
-    this.spaces.projectExtra = (proj, themeObj) => {
-      const projWorkers = entries.filter((e) => e.kind === "worker" && e.projectId === proj.id);
-      if (!projWorkers.length) return [];
-      return projWorkers.map((wk) => {
-        const meta = stateMeta(wk.state);
-        const color = stateColor(themeObj, wk.state);
-        const badgeBg = color.startsWith("#") && color.length === 7 ? `${color}26` : themeObj.selected;
-        const waitText = wk.since > 0 ? formatRelativeWait(view.now - wk.since) : "";
-        return h_flex()
-          .id(`proj-wk-${wk.workerKey}`)
-          .h(28)
-          .px(8)
-          .gap(7)
-          .rounded(7)
-          .flex_none()
-          .items_center()
-          .cursor_pointer()
-          .hover((s) => s.bg(themeObj.hover))
-          .on_click((_e, clickCx) => {
-            clickCx.stop_propagation();
-            this.focusNeedsYouItem(wk, clickCx);
-          })
-          .child(
-            wk.state === SESSION_STATES.READY
-              ? div().size(7).mx(4).flex_none().rounded(4).bg(color)
-              : wk.state === SESSION_STATES.IDLE
-                ? div().size(7).mx(4).flex_none()
-                : div()
-                    .size(16)
-                    .flex_none()
-                    .rounded(4)
-                    .bg(badgeBg)
-                    .text_size(TEXT.avatar)
-                    .font_bold()
-                    .text_color(color)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(meta.glyph || "·"),
-          )
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .truncate()
-              .when(meta.unreadWeight, (el) => el.font_semibold())
-              .text_size(TEXT.small)
-              .text_color(wk.state === SESSION_STATES.IDLE ? themeObj.muted : themeObj.foreground)
-              .child(wk.title),
-          )
-          .when(Boolean(waitText), (el) =>
-            el.child(
-              div()
-                .flex_none()
-                .text_size(TEXT.caption)
-                .text_color(themeObj.dim)
-                .child(waitText),
-            ),
-          );
+    const collapseWorking = this.spaces.settings.collapse_working !== false;
+    const focusedId = focused()?.agent ?? null;
+
+    // Partition entries per project so pinned stay at top of their project,
+    // working sessions collapse cleanly, and settled sessions sit at the bottom.
+    const projectPartitions = new Map();
+    const movedFromSpaces = new Set();
+    const projectIds = new Set(entries.map((e) => e.projectId).filter(Boolean));
+    for (const pid of projectIds) {
+      const projEntries = entries.filter((e) => e.projectId === pid);
+      const part = partitionProjectSessions(projEntries, sessionPrefs, {
+        collapseWorking,
+        focusedId,
       });
+      projectPartitions.set(pid, part);
+      for (const e of [...part.pinned, ...part.workingCollapsed, ...part.settled]) {
+        if (e.kind === "agent") movedFromSpaces.add(e.address);
+      }
+    }
+
+    this.spaces.above = () => this.needsYouSection(needsYou, t, view.now);
+
+    const renderWorkerEntry = (wk, themeObj) => {
+      const meta = stateMeta(wk.state);
+      const color = stateColor(themeObj, wk.state);
+      const badgeBg = color.startsWith("#") && color.length === 7 ? `${color}26` : themeObj.selected;
+      const waitText = wk.since > 0 ? formatRelativeWait(view.now - wk.since) : "";
+      return h_flex()
+        .id(`proj-wk-${wk.workerKey}`)
+        .h(28)
+        .px(8)
+        .gap(7)
+        .rounded(7)
+        .flex_none()
+        .items_center()
+        .cursor_pointer()
+        .hover((s) => s.bg(themeObj.hover))
+        .on_click((_e, clickCx) => {
+          clickCx.stop_propagation();
+          this.focusNeedsYouItem(wk, clickCx);
+        })
+        .child(
+          wk.state === SESSION_STATES.READY
+            ? div().size(7).mx(4).flex_none().rounded(4).bg(color)
+            : wk.state === SESSION_STATES.IDLE
+              ? div().size(7).mx(4).flex_none()
+              : div()
+                  .size(16)
+                  .flex_none()
+                  .rounded(4)
+                  .bg(badgeBg)
+                  .text_size(TEXT.avatar)
+                  .font_bold()
+                  .text_color(color)
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .child(meta.glyph || "·"),
+        )
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .when(meta.unreadWeight, (el) => el.font_semibold())
+            .text_size(TEXT.small)
+            .text_color(wk.state === SESSION_STATES.IDLE ? themeObj.muted : themeObj.foreground)
+            .child(wk.title),
+        )
+        .when(Boolean(waitText), (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(TEXT.caption)
+              .text_color(themeObj.dim)
+              .child(waitText),
+          ),
+        );
     };
+
+    const renderEntryRow = (e, idx, themeObj) =>
+      e.kind === "agent" && e.agent
+        ? this.agents.agentWithSubs(e.agent, idx, nested, themeObj)
+        : [renderWorkerEntry(e, themeObj)];
+
+    // Pinned sessions stay at the top of their own project.
+    this.spaces.projectTop = (proj, themeObj) => {
+      const part = projectPartitions.get(proj.id);
+      if (!part?.pinned?.length) return [];
+      order.push(...part.pinned.filter((e) => e.kind === "agent").map((e) => e.address));
+      return part.pinned.flatMap((e, i) => renderEntryRow(e, i, themeObj));
+    };
+
+    // Unattached active workers + collapsible Working (N) + collapsible N settled.
+    this.spaces.projectExtra = (proj, themeObj) => {
+      const part = projectPartitions.get(proj.id);
+      if (!part) return [];
+      const out = [];
+      for (const wk of part.active.filter((e) => e.kind === "worker")) {
+        out.push(renderWorkerEntry(wk, themeObj));
+      }
+      if (part.workingCollapsed.length > 0) {
+        const open = this.expandedWorking.has(proj.id);
+        out.push(
+          h_flex()
+            .id(`proj-working-${proj.id}`)
+            .h(24)
+            .px(8)
+            .gap(6)
+            .rounded(6)
+            .flex_none()
+            .items_center()
+            .cursor_pointer()
+            .text_size(TEXT.caption)
+            .text_color(themeObj.dim)
+            .hover((s) => s.bg(themeObj.hover).text_color(themeObj.foreground))
+            .on_click((_e, clickCx) => {
+              clickCx.stop_propagation();
+              if (this.expandedWorking.has(proj.id)) this.expandedWorking.delete(proj.id);
+              else this.expandedWorking.add(proj.id);
+              clickCx.notify();
+            })
+            .child(
+              svg(`mods/better-sidebar/icons/${open ? "chevron-down" : "chevron-right"}.svg`)
+                .size(10)
+                .flex_none()
+                .text_color(themeObj.dim),
+            )
+            .child(
+              svg("mods/better-sidebar/icons/spinner.svg")
+                .size(11)
+                .flex_none()
+                .text_color(themeObj.working ?? themeObj.accent),
+            )
+            .child(`Working (${part.workingCollapsed.length})`),
+        );
+        if (open) {
+          for (let i = 0; i < part.workingCollapsed.length; i++) {
+            out.push(...renderEntryRow(part.workingCollapsed[i], i, themeObj));
+          }
+        }
+      }
+      if (part.settled.length > 0) {
+        const open = this.expandedSettled.has(proj.id);
+        out.push(
+          h_flex()
+            .id(`proj-settled-${proj.id}`)
+            .h(24)
+            .px(8)
+            .gap(6)
+            .rounded(6)
+            .flex_none()
+            .items_center()
+            .cursor_pointer()
+            .text_size(TEXT.caption)
+            .text_color(themeObj.dim)
+            .hover((s) => s.bg(themeObj.hover).text_color(themeObj.foreground))
+            .on_click((_e, clickCx) => {
+              clickCx.stop_propagation();
+              if (this.expandedSettled.has(proj.id)) this.expandedSettled.delete(proj.id);
+              else this.expandedSettled.add(proj.id);
+              clickCx.notify();
+            })
+            .child(
+              svg(`mods/better-sidebar/icons/${open ? "chevron-down" : "chevron-right"}.svg`)
+                .size(10)
+                .flex_none()
+                .text_color(themeObj.dim),
+            )
+            .child(`${part.settled.length} settled`),
+        );
+        if (open) {
+          for (let i = 0; i < part.settled.length; i++) {
+            out.push(...renderEntryRow(part.settled[i], i, themeObj));
+          }
+        }
+      }
+      return out;
+    };
+
     const nest = (lines, row) => h_flex().children(lines.map((l) => Rail(l))).child(row.flex_1().min_w(0));
     const shownTab = focused()?.tab;
     const plain = (tab) => !all.some((a) => a.tab === tab.id);
@@ -2079,7 +2364,9 @@ export class Lists {
       const items = w.tabs.flatMap((tab) =>
         plain(tab)
           ? tab.settled ? [] : [{ tab }]
-          : all.filter((a) => a.tab === tab.id && !pins.includes(a.address)).map((a) => ({ a })),
+          : all
+              .filter((a) => a.tab === tab.id && !movedFromSpaces.has(a.address))
+              .map((a) => ({ a })),
       );
       order.push(...items.filter((x) => x.a).map((x) => x.a.address));
       const before = tree ? [tree.startsWith("└") ? "" : "│"] : [];
