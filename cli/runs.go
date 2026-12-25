@@ -732,6 +732,8 @@ func runRuns(rest []string) int {
 		return runRunsReconcile(args)
 	case "dispatch":
 		return runRunsDispatch(args)
+	case "harvest":
+		return runRunsHarvest(args)
 	case "scoreboard":
 		return runRunsScoreboard(args)
 	default:

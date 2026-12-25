@@ -43,6 +43,8 @@ func runWorkerProtocol(rest []string) int {
 		return runWorkerAnswer(args)
 	case "escalate":
 		return runWorkerEscalate(args)
+	case "done":
+		return runWorkerDone(args)
 	case "check-timeouts":
 		return runWorkerCheckTimeouts(args)
 	default:
