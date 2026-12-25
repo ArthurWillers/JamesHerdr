@@ -357,6 +357,17 @@ export default class NewMenu extends View {
 
   async launchInProject(proj, mode, agent = null) {
     const model = agent ? this.selectedModels[agent.key] || "" : "";
+    if (mode === "lead") {
+      setShared("james.projectLaunchReq", {
+        projectId: proj.id,
+        folder: this.selectedFolder || proj.folders?.[0]?.path || "",
+        mode: "lead",
+        cli: agent ? agentBin(agent) : "",
+        model: model || "",
+        at: Date.now(),
+      });
+      return;
+    }
     let argv = null;
     if (agent) {
       const presetArgs = withPresetArgs(agent.run, this.launchPreset).slice(agent.run.length);
@@ -1153,6 +1164,17 @@ export default class NewMenu extends View {
               true,
               this.modelBadge(defaultAgent),
             ),
+          ),
+        )
+        .child(
+          this.row(
+            "proj-lead",
+            svg("mods/activity-bar/icons/tasks.svg").size(14).flex_none().text_color(t.accent),
+            "Project Lead (Orchestrator)",
+            () => this.launchInProject(proj, "lead", defaultAgent),
+            "",
+            true,
+            defaultAgent ? this.modelBadge(defaultAgent) : null,
           ),
         )
         .child(div().flex_none().px(9).pt(6).pb(3).text_size(11).text_color(t.dim).child("Or start with another agent"))
