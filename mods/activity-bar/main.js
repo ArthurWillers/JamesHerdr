@@ -3,6 +3,9 @@ import { v_flex, h_flex, Popup } from "gpui-base";
 import { layout, run, theme, shared, keys, window } from "herdr";
 import { tr } from "./i18n.js";
 
+const DEFAULT_PANELS = ["files", "source-control", "runbook", "artifacts", "tasks"];
+const CODE_PANELS = new Set(["files", "source-control"]);
+
 const ITEMS = [
   {
     id: "files",
@@ -125,6 +128,16 @@ export default class ActivityBar extends View {
     const body = find(root, "panel-body");
     const activeId = panel && !panel.hidden ? body?.active : null;
 
+    const enabledRaw = shared("workspace.panels");
+    const enabledSet = new Set(
+      Array.isArray(enabledRaw) && enabledRaw.length > 0
+        ? enabledRaw.map((p) => (p === "changes" ? "source-control" : p))
+        : DEFAULT_PANELS,
+    );
+    const visibleItems = ITEMS.filter((item) => enabledSet.has(item.id));
+    let seenCode = false;
+    let dividerAdded = false;
+
     return v_flex()
       .id("activity-bar")
       .size_full()
@@ -136,7 +149,11 @@ export default class ActivityBar extends View {
       .border_1()
       .border_color(t.border)
       .children(
-        ITEMS.map((item) => {
+        visibleItems.flatMap((item) => {
+          const isCode = CODE_PANELS.has(item.id);
+          const needDivider = seenCode && !isCode && !dividerAdded;
+          if (isCode) seenCode = true;
+          if (needDivider) dividerAdded = true;
           const on = activeId === item.id;
           const badge = badgeCountFor(item.id);
           const badgeLabel = badge > 99 ? "99+" : String(badge);
@@ -207,7 +224,7 @@ export default class ActivityBar extends View {
               )
             );
 
-          return Popup.new(`tip-act-${item.id}`, btn)
+          const popup = Popup.new(`tip-act-${item.id}`, btn)
             .anchor("bottom_right")
             .when(this.hoveredTip === item.id, (el) =>
               el.content(
@@ -224,6 +241,9 @@ export default class ActivityBar extends View {
                   .child(tipText)
               )
             );
+          return needDivider
+            ? [div().w(18).h(1).my(2).flex_none().bg(t.border), popup]
+            : [popup];
         })
       );
   }

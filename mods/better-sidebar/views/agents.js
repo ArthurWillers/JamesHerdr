@@ -1251,21 +1251,23 @@ export class Agents {
             .child(duration(view.now - when)),
         ),
       )
-      .child(
-        h_flex()
-          .w(16)
-          .flex_none()
-          .items_center()
-          .justify_center()
-          .child(
-            this.status(
-              t,
-              a,
-              view.nested || (view.byPriority && !a.pinned),
-              (cx) => this.openReply(a.address, cx),
-              derived,
+      .when(derived !== SESSION_STATES.IDLE, (el) =>
+        el.child(
+          h_flex()
+            .w(16)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .child(
+              this.status(
+                t,
+                a,
+                view.nested || (view.byPriority && !a.pinned),
+                (cx) => this.openReply(a.address, cx),
+                derived,
+              ),
             ),
-          ),
+        ),
       );
   }
 
@@ -1465,8 +1467,7 @@ export class Agents {
           .min_w(0)
           .gap(5)
           .items_center()
-          .child(div().min_w(0).truncate().text_color(lit ? t.foreground : t.muted).child(name))
-          .when(Boolean(prog) && prog !== name, (el) => el.child(this.programName(prog, t))),
+          .child(div().min_w(0).truncate().text_color(lit ? t.foreground : t.muted).child(name)),
       );
   }
 
@@ -1519,12 +1520,10 @@ export class Agents {
           .text_color(idle ? t.muted : t.foreground)
           .child(name),
       )
-      // The space, quietly after the name.
+      // The space, quietly after the name in the flat Agents view.
       .when(namesSpace && Boolean(a.space_name), (el) =>
         el.child(div().flex_1().min_w(0).truncate().text_size(TEXT.caption).text_color(t.dim).child(a.space_name)),
-      )
-      // Under its space, the program instead.
-      .when(view.nested && Boolean(prog) && prog !== name, (el) => el.child(this.programName(prog, t)));
+      );
   }
 
   // The fold chevron; folded, the count too, colored by the most urgent one.

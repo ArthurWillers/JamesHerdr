@@ -2538,7 +2538,6 @@ export class Lists {
     this.spaces.projectSummary = null;
     if (!this.spaces.settings.combined || collapsed)
       return root
-        .when(!collapsed, (r) => r.child(this.cockpitDock(t)))
         .child(
           v_flex()
             .flex_1()
@@ -2587,7 +2586,7 @@ export class Lists {
       }
     }
     this.conversations.syncIfDirty(cx);
-    root.child(this.cockpitDock(t)).child(this.tabBar(t, view, needsYou));
+    root.child(this.tabBar(t, view, needsYou));
     const qsBox = this.quickSearchBox(t, entries, cx);
     if (qsBox) root.child(qsBox);
     const qnBox = this.quickNewBox(t);

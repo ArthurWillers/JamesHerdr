@@ -82,8 +82,9 @@ export default class Pane extends View {
   button(t, id, iconPath, tip, fn) {
     return div()
       .id(id)
-      .p(3)
-      .rounded(4)
+      .p(4)
+      .rounded(5)
+      .cursor_pointer()
       .text_color(t.dim)
       .tooltip(tip)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -109,7 +110,7 @@ export default class Pane extends View {
     const siblings = panes().filter((x) => x.tab === p.tab);
     const canDetach = siblings.length > 1 && Boolean(p.terminal);
     const bottom = paneFrame(layout())?.header?.position === "bottom";
-    const place = p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd);
+    const place = folder(p.cwd);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
