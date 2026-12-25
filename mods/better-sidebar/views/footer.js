@@ -58,7 +58,7 @@ export class Footer {
     return h_flex()
       .id("sidebar-footer")
       .size_full()
-      .px(8)
+      .px(6)
       .gap(2)
       .items_center()
       .bg(t.chrome)

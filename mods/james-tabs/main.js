@@ -446,16 +446,15 @@ export default class Tabs extends View {
         const ratio = e.local_position.x / w;
         return ratio < 0.22 ? "left" : ratio > 0.78 ? "right" : "merge";
       };
-      return h_flex().id(`tab-${c.id}`).h(30).pl(10).pr(7).gap(7).rounded(0).items_center().flex_none().text_size(12.8)
+      return h_flex().id(`tab-${c.id}`).h(28).pl(10).pr(7).gap(7).rounded(0).items_center().flex_none().text_size(12.5)
         .when(this.dragging, el => el.cursor_grabbing())
         .when(!this.dragging, el => el.cursor_pointer())
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .border(1)
-        .border_color(dropMode === "merge" ? t.accent : isSource ? t.accent + "55" : isActiveTab ? t.border : t.chrome)
-        .when(isActiveTab && !dropMode, el => el.border_b(2).border_color(t.accent))
-        .when(dropMode === "left", el => el.border_l(3).border_color(t.accent))
-        .when(dropMode === "right", el => el.border_r(3).border_color(t.accent))
+        .border_1()
+        .border_color(dropMode === "merge" ? t.accent : isSource ? t.accent + "55" : isActiveTab ? t.accent : t.border)
+        .when(dropMode === "left", el => el.border_l(2).border_color(t.accent))
+        .when(dropMode === "right", el => el.border_r(2).border_color(t.accent))
         .bg(dropMode === "merge" ? t.selected : isSource ? t.canvas ?? t.chrome : isActiveTab ? t.raised : t.chrome)
         .text_color(isSource ? t.dim : isActiveTab || dropMode === "merge" ? t.foreground : t.muted)
         .hover(s => s.bg(dropMode === "merge" ? t.selected : isSource ? t.canvas ?? t.chrome : t.hover))
@@ -517,7 +516,7 @@ export default class Tabs extends View {
             div()
               .px(5)
               .py(1)
-              .rounded(4)
+              .rounded(0)
               .bg(t.accent)
               .text_size(9.5)
               .font_weight(700)
@@ -526,14 +525,14 @@ export default class Tabs extends View {
           )
         )
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(0).bg(t[c.status])))
         .when(!this.dragging, el => el.child(div().id(`close-${c.id}`).size(16).flex_none().flex().items_center().justify_center().rounded(0).on_hover((hovered, cx) => { this.hoveredClose = hovered ? c.id : (this.hoveredClose === c.id ? null : this.hoveredClose); cx.notify(); }).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12).text_color(this.hoveredClose === c.id ? t.foreground : t.dim))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-      : 10;
+      ? Math.max(8, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+      : 4;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const centerStage = find(root, "center-stage");
     if (allSpaces.length === 0) {
@@ -557,7 +556,7 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label);
     };
-    return h_flex().size_full().min_w(0).relative().px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    return h_flex().size_full().min_w(0).relative().pr(6).pl(lightsPadding).gap(4).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .when(this.dragging, el => el.cursor_grabbing())
       .on_mouse_move((e, cx) => {
         if (this.pressed === null) return;
@@ -580,7 +579,7 @@ export default class Tabs extends View {
         cx.notify();
       })
       .on_scroll_wheel(e => this.wheel(e))
-      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
+      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(4).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({

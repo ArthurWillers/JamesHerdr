@@ -808,7 +808,7 @@ export const viewerMethods = {
       .w_full()
       .min_w(0)
       .flex_none()
-      .rounded(6)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -1142,7 +1142,7 @@ export const viewerMethods = {
           .top(6)
           .right(18)
           .p(3)
-          .rounded(7)
+          .rounded(0)
           .bg(`${t.background.slice(0, 7)}E6`)
           .child(this.viewerActions()),
       );

@@ -21,7 +21,7 @@
             "mod": "james-chrome"
           },
           "size": {
-            "px": 46
+            "px": 42
           },
           "window_drag": true
         },
@@ -240,8 +240,8 @@
                   }
                 }
               ],
-              "padding": 4,
-              "gap": 4
+              "padding": 0,
+              "gap": 0
             },
             {
               "id": "status",

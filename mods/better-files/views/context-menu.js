@@ -77,7 +77,7 @@ export const contextMenuMethods = {
       .max_h(520)
       .overflow_y_scrollbar()
       .p(4)
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.popover)
@@ -94,7 +94,7 @@ export const contextMenuMethods = {
             .px(8)
             .flex()
             .items_center()
-            .rounded(5)
+            .rounded(0)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => {

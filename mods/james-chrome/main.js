@@ -53,8 +53,9 @@ export default class WorkspaceChrome extends View {
         .child(row("machine", "plus", tr("chrome.add_machine"), true, () => run("mod.open", { name: "machine-add" })));
     }
     return h_flex().size_full().bg(t.chrome)
+      .border_b(1).border_color(t.border)
       .when(collapsed, el => el.justify_center().px(0))
-      .when(!collapsed, el => el.pl(14).pr(10).gap(4))
+      .when(!collapsed, el => el.pl(12).pr(8).gap(4))
       .items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(0)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))

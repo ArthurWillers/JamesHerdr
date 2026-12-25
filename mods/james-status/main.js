@@ -558,7 +558,7 @@ export default class WorkspaceStatus extends View {
 
     return h_flex()
       .size_full()
-      .px(14)
+      .px(8)
       .gap(10)
       .items_center()
       .bg(t.chrome)

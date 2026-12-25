@@ -141,12 +141,13 @@ export default class ActivityBar extends View {
     return v_flex()
       .id("activity-bar")
       .size_full()
-      .p(4)
+      .py(4)
+      .px(4)
       .gap(4)
       .items_center()
       .rounded(0)
       .bg(t.chrome ?? t.background)
-      .border_1()
+      .border_l(1)
       .border_color(t.border)
       .children(
         visibleItems.flatMap((item) => {
