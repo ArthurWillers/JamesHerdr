@@ -1,6 +1,6 @@
 // The world outside Herdr: code editors, Finder/Explorer/the file manager. This computer only: a
 // path on another machine means nothing to an app here.
-import { appHome, exec, knownAgents, readTextFile, setShared, shared, window } from "herdr";
+import { appHome, exec, home, knownAgents, readTextFile, setShared, shared, window } from "herdr";
 import { EDITORS } from "../files/model.js";
 import {
   pickDetectEditors,
@@ -73,10 +73,66 @@ export const outsideMethods = {
   findNewAgents(on, cx) {
     cx.spawn(async (cx) => {
       try {
-        const known = await knownAgents({ on: on ?? null });
+        const machine = on ?? null;
+        const [known, realRes] = await Promise.all([
+          knownAgents({ on: machine }),
+          machine
+            ? Promise.resolve({ code: 1, stdout: "" })
+            : exec(`${home()}/.local/bin/james-herdr`, ["--agent", "harness", "installed"]).catch(() => ({
+                code: 1,
+                stdout: "",
+              })),
+        ]);
+
+        let realBins = null;
+        if (realRes.code === 0 && realRes.stdout) {
+          try {
+            const parsed = JSON.parse(realRes.stdout);
+            if (parsed?.ok && Array.isArray(parsed.data?.bins)) {
+              realBins = new Set(parsed.data.bins);
+            }
+          } catch {
+            // fallback to shell check below
+          }
+        }
+
+        const candidates = (known ?? []).filter((a) => a?.installed);
+        if (!realBins && candidates.length > 0) {
+          const bins = [...new Set(candidates.map((a) => (a.run?.[0] ?? "").split("/").pop()).filter(Boolean))];
+          if (bins.length > 0) {
+            const quoted = bins.map((b) => `'${b.replace(/'/g, "'\\''")}'`).join(" ");
+            const checkScript = `
+CLEAN_PATH=$(printf '%s' "$PATH" | tr ':' '\\n' | grep -Ev 'mise/(shims|command-wrappers)' | paste -sd ':' -)
+for b in ${quoted}; do
+  if [ -d "$HOME/.local/share/mise/installs/$b/latest" ] || PATH="$CLEAN_PATH" command -v "$b" >/dev/null 2>&1; then
+    printf '%s\\n' "$b"
+  fi
+done
+`;
+            const shRes = await exec("sh", ["-c", checkScript], machine ? { on: machine } : undefined).catch(() => ({
+              code: 1,
+              stdout: "",
+            }));
+            if (shRes.code === 0) {
+              realBins = new Set(
+                (shRes.stdout || "")
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              );
+            }
+          }
+        }
+
+        const filtered = candidates.filter((a) => {
+          if (!realBins) return false;
+          const bin = (a.run?.[0] ?? "").split("/").pop();
+          return realBins.has(a.run?.[0] ?? "") || realBins.has(bin) || realBins.has(a.key);
+        });
+
         setShared(
           "better-files.new-agents",
-          known.filter((a) => a.installed).map((a) => ({ key: a.key, name: a.name, run: a.run })),
+          filtered.map((a) => ({ key: a.key, name: a.name, run: a.run })),
         );
       } catch {
         setShared("better-files.new-agents", []);

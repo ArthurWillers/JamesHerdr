@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -63,7 +65,9 @@ func init() {
 			ev.Address = task.Address
 			ev.SpaceID = task.SpaceID
 		}
-		_, _ = appendOrchEvent(ev)
+		if _, err := appendOrchEvent(ev); err != nil {
+			fmt.Fprintf(os.Stderr, "james-herdr: failed to append orchestration event %s: %v\n", ev.Type, err)
+		}
 	}
 }
 
@@ -99,6 +103,63 @@ func lastEventSeqUnlocked() int64 {
 		return 0
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return 0
+	}
+
+	// Fast path O(1): read only the trailing chunk of the append-only JSONL file
+	// and parse from the last non-empty line backwards.
+	const tailChunkSize int64 = 64 * 1024
+	size := info.Size()
+	offset := size - tailChunkSize
+	if offset < 0 {
+		offset = 0
+	}
+	buf := make([]byte, size-offset)
+	n, err := f.ReadAt(buf, offset)
+	if err == nil || (err == io.EOF && n > 0) {
+		chunk := buf[:n]
+		// If we started mid-file, discard the potentially truncated first line.
+		if offset > 0 {
+			if idx := bytes.IndexByte(chunk, '\n'); idx >= 0 {
+				chunk = chunk[idx+1:]
+			} else {
+				chunk = nil
+			}
+		}
+		for len(chunk) > 0 {
+			chunk = bytes.TrimRight(chunk, " \t\r\n")
+			if len(chunk) == 0 {
+				break
+			}
+			var line []byte
+			if idx := bytes.LastIndexByte(chunk, '\n'); idx >= 0 {
+				line = chunk[idx+1:]
+				chunk = chunk[:idx]
+			} else {
+				line = chunk
+				chunk = nil
+			}
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
+				continue
+			}
+			var ev OrchEvent
+			if err := json.Unmarshal(line, &ev); err == nil && ev.Seq > 0 {
+				return ev.Seq
+			}
+		}
+		if offset == 0 {
+			return 0
+		}
+	}
+
+	// Fallback: full scan if the trailing chunk contained no valid event line
+	// (e.g. a single event line larger than 64 KiB).
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return 0
+	}
 	var maxSeq int64
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)

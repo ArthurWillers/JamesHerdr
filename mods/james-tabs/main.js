@@ -543,7 +543,7 @@ export default class Tabs extends View {
         run("layout.select", { stack: "center-stage", child: "dashboard-page" });
       }
     }
-    const enabledRaw = shared("workspace.panels") ?? ["files", "source-control", "runbook", "artifacts", "tasks"];
+    const enabledRaw = shared("workspace.panels") ?? ["files", "source-control", "todos", "runbook", "artifacts", "tasks"];
     const enabled = [...new Set(enabledRaw.map((p) => (p === "changes" ? "source-control" : p)))];
     this.syncPanel(activeProject?.id ?? space?.id, panel, body, enabled);
     const panelButton = (id, label, icon) => {

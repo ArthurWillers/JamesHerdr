@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -62,5 +64,31 @@ func TestEventsAppendAndCursorsAndInbox(t *testing.T) {
 	}
 	if inbox2 := filterInboxEvents(all2, run.ID); len(inbox2) != 0 {
 		t.Fatalf("expected empty inbox after resolution, got %d", len(inbox2))
+	}
+}
+
+func TestLastEventSeqUnlockedLargeFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ensureDirs()
+
+	// Write > 64 KiB of events so lastEventSeqUnlocked exercises the O(1) tail-seek fast path.
+	pad := strings.Repeat("x", 1024)
+	var b strings.Builder
+	for i := 1; i <= 100; i++ {
+		if _, err := appendOrchEvent(OrchEvent{
+			Type:    eventTaskPronta,
+			RunID:   "run_big",
+			Summary: pad,
+		}); err != nil {
+			t.Fatalf("appendOrchEvent %d: %v", i, err)
+		}
+	}
+	_ = b
+	info, err := os.Stat(eventsFile())
+	if err != nil || info.Size() <= 64*1024 {
+		t.Fatalf("expected events.jsonl > 64 KiB, got err=%v size=%d", err, info.Size())
+	}
+	if got := lastEventSeqUnlocked(); got != 100 {
+		t.Fatalf("expected lastEventSeqUnlocked() == 100, got %d", got)
 	}
 }

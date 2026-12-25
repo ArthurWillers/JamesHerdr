@@ -476,3 +476,126 @@ func TestAgentWorkersSetPIDAndReconcileReleasesDeadPID(t *testing.T) {
 		t.Fatalf("expected wk-auto port allocation removed after reconcile")
 	}
 }
+
+func TestReconcilePrunesCancelledRunsDiscardedWorkersAndOrphanPrefs(t *testing.T) {
+	setupTestEnv(t)
+
+	if err := saveRunsUnlocked(RunsDoc{
+		Version: currentRunsVersion,
+		Runs: []RunRecord{
+			{
+				ID:        "run_cancelled_1",
+				ProjectID: "proj-prune",
+				Status:    runStatusCancelled,
+				Tasks:     []RunTask{{ID: "t1", Status: taskStatusFailed, WorkerKey: "run_cancelled_1-t1"}},
+			},
+			{
+				ID:        "run_done_1",
+				ProjectID: "proj-prune",
+				Status:    runStatusDone,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("saveRunsUnlocked: %v", err)
+	}
+
+	if err := saveWorkers(WorkersDoc{
+		Version: currentWorkersVersion,
+		Workers: []WorkerRecord{
+			{
+				WorkerKey:    "run_cancelled_1-t1",
+				ProjectID:    "proj-prune",
+				Role:         "auditor",
+				WorkerStatus: "discarded",
+			},
+			{
+				WorkerKey:    "wk-keep",
+				ProjectID:    "proj-prune",
+				Role:         "implementer",
+				NoWorktree:   true,
+				WorkerStatus: "working",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("saveWorkers: %v", err)
+	}
+
+	prefsRaw := `{
+  "collapsed": {},
+  "sessions": {
+    "pinned": ["wk:run_cancelled_1-t1", "wk:wk-keep"],
+    "settled": {
+      "wk:run_cancelled_1-t1": {"at": 100, "reason": "worker_closed"},
+      "wk:wk-keep": {"at": 200, "reason": "done"}
+    },
+    "seenAt": {"t1": 100}
+  }
+}`
+	if err := writeAtomic(projectPrefsFile(), []byte(prefsRaw)); err != nil {
+		t.Fatalf("write project-prefs: %v", err)
+	}
+
+	stubReconcileDeps(t, nil, false, map[int]bool{})
+
+	// Dry-run reports candidates without mutating files.
+	drySummary, err := runReconcileLogic("proj-prune", true)
+	if err != nil {
+		t.Fatalf("dry-run reconcile: %v", err)
+	}
+	if len(drySummary.PrunedRuns) != 1 || len(drySummary.PrunedWorkers) != 1 || len(drySummary.PrunedPrefs) != 1 {
+		t.Fatalf("unexpected dry-run prune counts: %+v", drySummary)
+	}
+	if len(loadRunsUnlocked().Runs) != 2 || len(loadWorkers().Workers) != 2 {
+		t.Fatalf("dry-run must not mutate runs.json or workers.json")
+	}
+
+	// Real reconcile prunes cancelled run, discarded worker, and orphan wk:* prefs.
+	summary, err := runReconcileLogic("proj-prune", false)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(summary.PrunedRuns) != 1 || summary.PrunedRuns[0] != "run_cancelled_1" {
+		t.Fatalf("expected run_cancelled_1 pruned, got %+v", summary.PrunedRuns)
+	}
+	if len(summary.PrunedWorkers) != 1 || summary.PrunedWorkers[0] != "run_cancelled_1-t1" {
+		t.Fatalf("expected run_cancelled_1-t1 pruned, got %+v", summary.PrunedWorkers)
+	}
+	if len(summary.PrunedPrefs) != 1 || summary.PrunedPrefs[0] != "wk:run_cancelled_1-t1" {
+		t.Fatalf("expected wk:run_cancelled_1-t1 pref pruned, got %+v", summary.PrunedPrefs)
+	}
+	if rdoc := loadRunsUnlocked(); len(rdoc.Runs) != 1 || rdoc.Runs[0].ID != "run_done_1" {
+		t.Fatalf("unexpected remaining runs: %+v", rdoc.Runs)
+	}
+	if wdoc := loadWorkers(); len(wdoc.Workers) != 1 || wdoc.Workers[0].WorkerKey != "wk-keep" {
+		t.Fatalf("unexpected remaining workers: %+v", wdoc.Workers)
+	}
+	updatedPrefs, err := os.ReadFile(projectPrefsFile())
+	if err != nil {
+		t.Fatalf("read project-prefs: %v", err)
+	}
+	if string(updatedPrefs) == "" || len(updatedPrefs) == 0 {
+		t.Fatalf("empty project-prefs after prune")
+	}
+	if bytesContains := filepath.Base(projectPrefsFile()); bytesContains == "" {
+		t.Fatalf("impossible")
+	}
+	if stringContains := string(updatedPrefs); containsStr(stringContains, "run_cancelled_1-t1") {
+		t.Fatalf("expected orphan pref removed, still found in:\n%s", stringContains)
+	}
+	if !containsStr(string(updatedPrefs), "wk:wk-keep") {
+		t.Fatalf("expected live worker pref preserved, got:\n%s", string(updatedPrefs))
+	}
+}
+
+func containsStr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

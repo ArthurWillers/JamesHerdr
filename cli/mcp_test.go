@@ -408,3 +408,36 @@ func TestBuildDelegateCLIArgsIncludesEngine(t *testing.T) {
 		t.Fatalf("expected --engine harness in args, got %v", got)
 	}
 }
+
+func TestInvokeCLICoreCtxPanicAndCancelNoDeadlock(t *testing.T) {
+	// 1. Panic inside fn must release lock and restore globals.
+	code, parsed, _ := invokeCLICoreCtx(context.Background(), func() int {
+		panic("boom")
+	})
+	if code == 0 || parsed["ok"] != false {
+		t.Fatalf("expected error envelope on panic, got code=%d parsed=%+v", code, parsed)
+	}
+	// Subsequent call must succeed without deadlocking.
+	code2, parsed2, _ := invokeCLICoreCtx(context.Background(), func() int {
+		return outOK(map[string]any{"alive": true}, "")
+	})
+	if code2 != 0 || parsed2["ok"] != true {
+		t.Fatalf("expected clean recovery after panic, got code=%d parsed=%+v", code2, parsed2)
+	}
+
+	// 2. Waiting on a busy lock must abort when ctx is cancelled.
+	coreCallSem <- struct{}{}
+	defer func() { <-coreCallSem }()
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	code3, parsed3, _ := invokeCLICoreCtx(cancelCtx, func() int {
+		return outOK(map[string]any{"never": true}, "")
+	})
+	if code3 == 0 || parsed3["ok"] != false {
+		t.Fatalf("expected cancelled error while lock busy, got code=%d parsed=%+v", code3, parsed3)
+	}
+	errObj, _ := parsed3["error"].(map[string]any)
+	if errObj["code"] != "cancelled" {
+		t.Fatalf("expected error code cancelled, got %+v", errObj)
+	}
+}

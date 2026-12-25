@@ -123,26 +123,56 @@ func NewMCPServer(in io.Reader, out io.Writer) *MCPServer {
 	}
 }
 
-// coreCallMu serializes in-process CLI core invocations so outputSink and agentMode
-// remain isolated from os.Stdout and safe across concurrent calls/timeouts.
-var coreCallMu sync.Mutex
+// coreCallSem serializes in-process CLI core invocations so outputSink and agentMode
+// remain isolated from os.Stdout and safe across concurrent calls/timeouts without
+// risking deadlocks when a caller's context is cancelled or times out.
+var coreCallSem = make(chan struct{}, 1)
 
 // invokeCLICore runs a CLI handler function with agentMode=true and captures its JSON
 // output without writing to os.Stdout (keeping the MCP stdio stream clean).
 func invokeCLICore(fn func() int) (int, map[string]any, []byte) {
-	coreCallMu.Lock()
+	return invokeCLICoreCtx(context.Background(), fn)
+}
+
+// invokeCLICoreCtx acquires the CLI core lock respecting ctx cancellation, guarantees
+// cleanup via defer (including panic recovery), and captures JSON output.
+func invokeCLICoreCtx(ctx context.Context, fn func() int) (code int, parsed map[string]any, raw []byte) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case coreCallSem <- struct{}{}:
+	case <-ctx.Done():
+		env := mcpErrorEnvelope("cancelled", fmt.Sprintf("CLI core call aborted while waiting for lock: %v", ctx.Err()), true, nil)
+		b, _ := json.Marshal(env)
+		return 1, env, b
+	}
+
 	var buf bytes.Buffer
 	prevSink := outputSink
 	prevAgent := agentMode
 	outputSink = &buf
 	agentMode = true
-	code := fn()
-	outputSink = prevSink
-	agentMode = prevAgent
-	coreCallMu.Unlock()
+	var panicVal any
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicVal = r
+			}
+			outputSink = prevSink
+			agentMode = prevAgent
+			<-coreCallSem
+		}()
+		code = fn()
+	}()
 
-	raw := bytes.TrimSpace(buf.Bytes())
-	var parsed map[string]any
+	if panicVal != nil {
+		env := mcpErrorEnvelope("internal_error", fmt.Sprintf("CLI core panic: %v", panicVal), false, nil)
+		b, _ := json.Marshal(env)
+		return 1, env, b
+	}
+
+	raw = bytes.TrimSpace(buf.Bytes())
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &parsed)
 	}
@@ -621,7 +651,7 @@ func (s *MCPServer) CallTool(ctx context.Context, name string, args map[string]a
 		}()
 	}
 
-	env := s.dispatchSingleTool(name, args)
+	env := s.dispatchSingleTool(ctx, name, args)
 
 	if stopProg != nil {
 		close(stopProg)
@@ -673,7 +703,7 @@ func checkMCPPermissionCeiling(name string) map[string]any {
 	)
 }
 
-func (s *MCPServer) dispatchSingleTool(name string, args map[string]any) map[string]any {
+func (s *MCPServer) dispatchSingleTool(ctx context.Context, name string, args map[string]any) map[string]any {
 	if denied := checkMCPPermissionCeiling(name); denied != nil {
 		return denied
 	}
@@ -703,7 +733,7 @@ func (s *MCPServer) dispatchSingleTool(name string, args map[string]any) map[str
 			if v := argIntStr(args, "cursor"); v != "" {
 				cliArgs = append(cliArgs, "--cursor", v)
 			}
-			_, env, _ := invokeCLICore(func() int { return runProject(cliArgs) })
+			_, env, _ := invokeCLICoreCtx(ctx, func() int { return runProject(cliArgs) })
 			return env
 		}
 		var cliArgs []string
@@ -713,12 +743,12 @@ func (s *MCPServer) dispatchSingleTool(name string, args map[string]any) map[str
 		if space != "" {
 			cliArgs = append(cliArgs, "--space", space)
 		}
-		_, env, _ := invokeCLICore(func() int { return runContext(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runContext(cliArgs) })
 		return env
 
 	case "herdr_delegate":
 		cliArgs := buildDelegateCLIArgs(args)
-		_, env, _ := invokeCLICore(func() int { return runAgentDelegate(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runAgentDelegate(cliArgs) })
 		return env
 
 	case "herdr_workers":
@@ -736,13 +766,13 @@ func (s *MCPServer) dispatchSingleTool(name string, args map[string]any) map[str
 		if argBool(args, "all") {
 			cliArgs = append(cliArgs, "--all")
 		}
-		_, env, _ := invokeCLICore(func() int { return runAgentWorkers(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runAgentWorkers(cliArgs) })
 		applyWorkersPagination(env, args)
 		return env
 
 	case "herdr_merge_worker", "herdr_merge":
 		cliArgs := buildMergeCLIArgs(args)
-		_, env, _ := invokeCLICore(func() int { return runAgentMergeWorker(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runAgentMergeWorker(cliArgs) })
 		return env
 
 	case "herdr_send":
@@ -758,17 +788,17 @@ func (s *MCPServer) dispatchSingleTool(name string, args map[string]any) map[str
 		if reqID := argStr(args, "request_id"); reqID != "" {
 			cliArgs = append(cliArgs, "--request-id", reqID)
 		}
-		_, env, _ := invokeCLICore(func() int { return runAgent(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runAgent(cliArgs) })
 		return env
 
 	case "herdr_resume":
 		cliArgs := buildResumeCLIArgs(args)
-		_, env, _ := invokeCLICore(func() int { return runAgentResume(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runAgentResume(cliArgs) })
 		return env
 
 	case "herdr_handoff":
 		cliArgs := buildHandoffCLIArgs(args)
-		_, env, _ := invokeCLICore(func() int { return runAgentHandoff(cliArgs) })
+		_, env, _ := invokeCLICoreCtx(ctx, func() int { return runAgentHandoff(cliArgs) })
 		return env
 
 	default:
@@ -933,7 +963,7 @@ func (s *MCPServer) runBatchTool(ctx context.Context, args map[string]any, progr
 		stepCtx, stepCancel := context.WithTimeout(totalCtx, stepTimeout)
 		resCh := make(chan map[string]any, 1)
 		go func(tool string, a map[string]any) {
-			resCh <- s.dispatchSingleTool(tool, a)
+			resCh <- s.dispatchSingleTool(stepCtx, tool, a)
 		}(st.Tool, st.effectiveArgs())
 
 		var env map[string]any

@@ -291,30 +291,33 @@ func writeAtomicMode(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	tmpName := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmpName)
-	}
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if _, err := f.Write(data); err != nil {
-		cleanup()
 		return err
 	}
 	if err := f.Chmod(perm); err != nil {
-		cleanup()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		cleanup()
 		return err
 	}
+	closed = true
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
+	committed = true
 	return nil
 }
 

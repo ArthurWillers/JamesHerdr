@@ -59,6 +59,9 @@ type ReconcileSummary struct {
 	ReleasedPorts      []ReconciledReleasedPort      `json:"releasedPorts"`
 	BlockedTasks       []ReconciledBlockedTask       `json:"blockedTasks"`
 	RunTasks           []ReconciledRunTask           `json:"runTasks,omitempty"`
+	PrunedRuns         []string                      `json:"prunedRuns,omitempty"`
+	PrunedWorkers      []string                      `json:"prunedWorkers,omitempty"`
+	PrunedPrefs        []string                      `json:"prunedPrefs,omitempty"`
 	Quarantine         []QuarantineEntry             `json:"quarantine"`
 	QuarantineCount    int                           `json:"quarantineCount"`
 	PruneDryRun        []PruneDryRunReport           `json:"pruneDryRun,omitempty"`
@@ -370,8 +373,173 @@ func runReconcileLogic(projectID string, dryRun bool) (ReconcileSummary, error) 
 	if runTasks, err := reconcileRunsLogic(projectID, "", dryRun); err == nil && len(runTasks) > 0 {
 		summary.RunTasks = runTasks
 	}
-	summary.ChangesCount = len(summary.InterruptedWorkers) + len(summary.ReleasedPorts) + len(summary.BlockedTasks) + len(summary.RunTasks)
+
+	// Prune cancelled runs, discarded workers (without live worktrees), and orphan wk:* entries in project-prefs.json.
+	prunedRuns, err := pruneCancelledRuns(projectID, dryRun)
+	if err != nil {
+		return summary, err
+	}
+	summary.PrunedRuns = prunedRuns
+
+	prunedWorkers, liveWorkerKeys, err := pruneDiscardedWorkers(projectID, dryRun)
+	if err != nil {
+		return summary, err
+	}
+	summary.PrunedWorkers = prunedWorkers
+
+	prunedPrefs, err := pruneOrphanWorkerPrefs(liveWorkerKeys, dryRun)
+	if err != nil {
+		return summary, err
+	}
+	summary.PrunedPrefs = prunedPrefs
+
+	summary.ChangesCount = len(summary.InterruptedWorkers) + len(summary.ReleasedPorts) + len(summary.BlockedTasks) + len(summary.RunTasks) + len(summary.PrunedRuns) + len(summary.PrunedWorkers) + len(summary.PrunedPrefs)
 	return summary, nil
+}
+
+func pruneCancelledRuns(projectID string, dryRun bool) ([]string, error) {
+	var pruned []string
+	err := withFileLock(runsFile()+".lock", func() error {
+		doc := loadRunsUnlocked()
+		if len(doc.Runs) == 0 {
+			return nil
+		}
+		kept := make([]RunRecord, 0, len(doc.Runs))
+		dirty := false
+		for _, r := range doc.Runs {
+			inScope := projectID == "" || r.ProjectID == projectID
+			if inScope && strings.EqualFold(strings.TrimSpace(r.Status), runStatusCancelled) {
+				hasRunning := false
+				for _, t := range r.Tasks {
+					if t.Status == taskStatusRunning {
+						hasRunning = true
+						break
+					}
+				}
+				if !hasRunning {
+					pruned = append(pruned, r.ID)
+					dirty = true
+					continue
+				}
+			}
+			kept = append(kept, r)
+		}
+		if dirty && !dryRun {
+			doc.Runs = kept
+			return saveRunsUnlocked(doc)
+		}
+		return nil
+	})
+	return pruned, err
+}
+
+func pruneDiscardedWorkers(projectID string, dryRun bool) ([]string, map[string]bool, error) {
+	var pruned []string
+	liveKeys := map[string]bool{}
+	err := withFileLock(workersFile()+".lock", func() error {
+		wdoc := loadWorkersUnlocked()
+		if len(wdoc.Workers) == 0 {
+			return nil
+		}
+		kept := make([]WorkerRecord, 0, len(wdoc.Workers))
+		dirty := false
+		for _, w := range wdoc.Workers {
+			inScope := projectID == "" || w.ProjectID == projectID
+			isDiscarded := strings.EqualFold(strings.TrimSpace(w.WorkerStatus), "discarded")
+			wtExists := false
+			if wt := strings.TrimSpace(w.WorktreePath); wt != "" {
+				if _, statErr := os.Stat(wt); statErr == nil {
+					wtExists = true
+				}
+			}
+			if inScope && isDiscarded && !wtExists {
+				pruned = append(pruned, w.WorkerKey)
+				dirty = true
+				continue
+			}
+			liveKeys[w.WorkerKey] = true
+			kept = append(kept, w)
+		}
+		if dirty && !dryRun {
+			wdoc.Workers = kept
+			return saveWorkersUnlocked(wdoc)
+		}
+		return nil
+	})
+	return pruned, liveKeys, err
+}
+
+func pruneOrphanWorkerPrefs(liveWorkerKeys map[string]bool, dryRun bool) ([]string, error) {
+	var pruned []string
+	err := withFileLock(projectPrefsFile()+".lock", func() error {
+		raw, err := os.ReadFile(projectPrefsFile())
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+			return nil
+		}
+		sessions, ok := doc["sessions"].(map[string]any)
+		if !ok || sessions == nil {
+			return nil
+		}
+		dirty := false
+		seenPruned := map[string]bool{}
+		recordPruned := func(key string) {
+			if !seenPruned[key] {
+				seenPruned[key] = true
+				pruned = append(pruned, key)
+			}
+		}
+		for _, field := range []string{"settled", "snoozed", "unread", "seenAt"} {
+			m, ok := sessions[field].(map[string]any)
+			if !ok || len(m) == 0 {
+				continue
+			}
+			for k := range m {
+				if !strings.HasPrefix(k, "wk:") {
+					continue
+				}
+				wk := strings.TrimPrefix(k, "wk:")
+				if !liveWorkerKeys[wk] {
+					delete(m, k)
+					recordPruned(k)
+					dirty = true
+				}
+			}
+		}
+		if pinned, ok := sessions["pinned"].([]any); ok && len(pinned) > 0 {
+			keptPinned := make([]any, 0, len(pinned))
+			for _, item := range pinned {
+				if s, ok := item.(string); ok && strings.HasPrefix(s, "wk:") {
+					wk := strings.TrimPrefix(s, "wk:")
+					if !liveWorkerKeys[wk] {
+						recordPruned(s)
+						dirty = true
+						continue
+					}
+				}
+				keptPinned = append(keptPinned, item)
+			}
+			if dirty {
+				sessions["pinned"] = keptPinned
+			}
+		}
+		sort.Strings(pruned)
+		if dirty && !dryRun {
+			b, err := json.MarshalIndent(doc, "", "  ")
+			if err != nil {
+				return err
+			}
+			return writeAtomic(projectPrefsFile(), append(b, '\n'))
+		}
+		return nil
+	})
+	return pruned, err
 }
 
 func runReconcile(rest []string) int {
@@ -437,6 +605,15 @@ func runReconcile(rest []string) int {
 	}
 	for _, t := range summary.BlockedTasks {
 		b.WriteString(fmt.Sprintf("  - task %s/%s: %s -> blocked (%s)\n", t.ProjectID, t.TaskID, t.PrevStatus, t.BlockedReason))
+	}
+	for _, rid := range summary.PrunedRuns {
+		b.WriteString(fmt.Sprintf("  - run %s: pruned (cancelled)\n", rid))
+	}
+	for _, wk := range summary.PrunedWorkers {
+		b.WriteString(fmt.Sprintf("  - worker %s: pruned (discarded)\n", wk))
+	}
+	for _, pk := range summary.PrunedPrefs {
+		b.WriteString(fmt.Sprintf("  - pref %s: pruned (orphan worker)\n", pk))
 	}
 	for _, q := range summary.Quarantine {
 		b.WriteString(fmt.Sprintf("  - quarantine [%s]: %s\n", q.Kind, q.Message))

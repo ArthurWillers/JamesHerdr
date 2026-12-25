@@ -3,7 +3,7 @@ import { v_flex, h_flex, Popup } from "gpui-base";
 import { layout, run, theme, shared, keys, window } from "herdr";
 import { tr } from "./i18n.js";
 
-const DEFAULT_PANELS = ["files", "source-control", "runbook", "artifacts", "tasks"];
+const DEFAULT_PANELS = ["files", "source-control", "todos", "runbook", "artifacts", "tasks"];
 const CODE_PANELS = new Set(["files", "source-control"]);
 
 const ITEMS = [

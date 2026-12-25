@@ -28,6 +28,7 @@ import { findNode } from "./find-node.js";
 import { TEXT, RADIUS, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
+import { syncOsRoutine } from "../os-sync.js";
 import { matchWorkerProjectForSpace, resolvePendingAttaches, normalizePath } from "../worker-sweep.js";
 import { parseEventInbox, needsYouEvents } from "../events-inbox.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
@@ -127,148 +128,6 @@ function computeNextRoutineRun(routine, fromMs = Date.now()) {
   }
   const mins = Math.max(1, Number(routine.intervalMinutes) || 30);
   return fromMs + mins * 60 * 1000;
-}
-
-function routineToCronExpr(r) {
-  if (r.scheduleType === "cron") return (r.cronExpr || "0 * * * *").trim();
-  if (r.scheduleType === "daily") {
-    const m = /^(\d{1,2}):(\d{2})$/.exec((r.dailyTime || "09:00").trim());
-    const hh = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
-    const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
-    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
-      ? r.weekdays.join(",")
-      : "*";
-    return `${mm} ${hh} * * ${days}`;
-  }
-  const mins = Math.max(1, Number(r.intervalMinutes) || 30);
-  if (mins < 60) return `*/${mins} * * * *`;
-  if (mins === 60) return "0 * * * *";
-  if (mins < 1440 && mins % 60 === 0) return `0 */${mins / 60} * * *`;
-  return "0 0 * * *";
-}
-
-function routineToSystemdCalendar(r) {
-  const sysNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  if (r.scheduleType === "cron") return "hourly";
-  if (r.scheduleType === "daily") {
-    const m = /^(\d{1,2}):(\d{2})$/.exec((r.dailyTime || "09:00").trim());
-    const hh = String(m ? Math.min(23, Math.max(0, Number(m[1]))) : 9).padStart(2, "0");
-    const mm = String(m ? Math.min(59, Math.max(0, Number(m[2]))) : 0).padStart(2, "0");
-    const days = Array.isArray(r.weekdays) && r.weekdays.length > 0 && r.weekdays.length < 7
-      ? r.weekdays.map((d) => sysNames[d]).filter(Boolean).join(",")
-      : "";
-    return days ? `${days} *-*-* ${hh}:${mm}:00` : `*-*-* ${hh}:${mm}:00`;
-  }
-  const mins = Math.max(1, Number(r.intervalMinutes) || 30);
-  if (mins < 60) return `*:0/${mins}`;
-  if (mins === 60) return "hourly";
-  if (mins < 1440 && mins % 60 === 0) return `*-*-* 0/${mins / 60}:00:00`;
-  return "daily";
-}
-
-async function syncOsRoutineFromBridge(routine, removeOnly = false) {
-  const sid = String(routine.id || "").replace(/[^a-zA-Z0-9_-]/g, "");
-  if (!sid) return { backend: null };
-  const opts = routine.machine ? { on: routine.machine } : undefined;
-  const uninstallScript = `
-set -e
-UNIT="james-routine-${sid}"
-if command -v crontab >/dev/null 2>&1; then
-  (crontab -l 2>/dev/null | grep -v "# james-routine:${sid}$" || true) | crontab - 2>/dev/null || true
-fi
-if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user disable --now "\${UNIT}.timer" >/dev/null 2>&1 || true
-  rm -f "$HOME/.config/systemd/user/\${UNIT}.service" "$HOME/.config/systemd/user/\${UNIT}.timer"
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
-fi
-rm -f "$HOME/.local/share/james-routines/${sid}.sh"
-`;
-  if (removeOnly || !routine.enabled || routine.engine !== "os") {
-    await exec("sh", ["-c", uninstallScript], opts).catch(() => null);
-    return { backend: null };
-  }
-  const sp = routine.spaceId ? spaces().find((s) => s.id === routine.spaceId) : null;
-  const proj = routine.projectId
-    ? (shared("james.projects.v2")?.projects ?? []).find((p) => p.id === routine.projectId)
-    : null;
-  const cwd = routine.cwd || sp?.folder || proj?.folders?.[0]?.path || "";
-  const def = shared("james.defaultAgent");
-  const baseArgv = routine.agentRun ?? def?.run ?? ["claude"];
-  const m = (routine.agentModel || "").trim();
-  const bin0 = (baseArgv[0] || "claude").split("/").pop();
-  let execLine = routine.cmd;
-  if (routine.mode === "agent") {
-    const args = [
-      "jh", "--agent", "harness", "launch-spec",
-      "--harness", shQuote(bin0),
-      "--base-bin", shQuote(baseArgv[0] || bin0),
-    ];
-    if (m) args.push("--model", shQuote(m));
-    args.push("--mode", "headless");
-    for (const extra of baseArgv.slice(1)) {
-      args.push("--flag", shQuote(extra));
-    }
-    if (routine.cmd) args.push("--prompt", shQuote(routine.cmd));
-    args.push("--exec");
-    execLine = args.join(" ");
-  }
-  const scriptBody = [
-    "#!/usr/bin/env sh",
-    'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin:$PATH"',
-    'mkdir -p "$HOME/.local/share/james-routines"',
-    `LOG="$HOME/.local/share/james-routines/${sid}.log"`,
-    "{",
-    '  echo "=== $(date -Iseconds) ==="',
-    cwd ? `  cd ${shQuote(cwd)} || exit 1` : "",
-    `  ${execLine}`,
-    '  EC=$?',
-    '  echo "EXIT:$EC"',
-    '  exit $EC',
-    '} > "$LOG" 2>&1',
-  ].filter(Boolean).join("\n");
-  const cronExpr = routineToCronExpr(routine);
-  const calExpr = routineToSystemdCalendar(routine);
-  const installScript = `
-set -e
-UNIT="james-routine-${sid}"
-mkdir -p "$HOME/.local/share/james-routines"
-SCRIPT="$HOME/.local/share/james-routines/${sid}.sh"
-cat <<'JAMES_EOF' > "$SCRIPT"
-${scriptBody}
-JAMES_EOF
-chmod +x "$SCRIPT"
-if command -v crontab >/dev/null 2>&1; then
-  (crontab -l 2>/dev/null | grep -v "# james-routine:${sid}$" || true; echo "${cronExpr} $SCRIPT # james-routine:${sid}") | crontab -
-  echo "BACKEND:cron"
-elif command -v systemctl >/dev/null 2>&1; then
-  mkdir -p "$HOME/.config/systemd/user"
-  cat <<UNIT_EOF > "$HOME/.config/systemd/user/\${UNIT}.service"
-[Unit]
-Description=JamesHerdr Routine: ${String(routine.name || "Routine").replace(/\n/g, " ")}
-
-[Service]
-Type=oneshot
-ExecStart=$SCRIPT
-UNIT_EOF
-  cat <<TIMER_EOF > "$HOME/.config/systemd/user/\${UNIT}.timer"
-[Unit]
-Description=JamesHerdr Routine Timer: ${String(routine.name || "Routine").replace(/\n/g, " ")}
-
-[Timer]
-OnCalendar=${calExpr}
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-TIMER_EOF
-  systemctl --user daemon-reload
-  systemctl --user enable --now "\${UNIT}.timer"
-  echo "BACKEND:systemd"
-fi
-`;
-  const res = await exec("sh", ["-c", installScript], opts);
-  const match = /BACKEND:(cron|systemd)/.exec(res.stdout || "");
-  return { backend: match ? match[1] : "os" };
 }
 
 export class Lists {
@@ -1472,7 +1331,7 @@ export class Lists {
                 const curR = shared("james-routines.data");
                 const target = Array.isArray(curR) ? curR.find((r) => r.id === cmd.id) : null;
                 if (target) {
-                  syncOsRoutineFromBridge(target, !target.enabled || target.engine !== "os")
+                  syncOsRoutine(target, !target.enabled || target.engine !== "os")
                     .then(({ backend }) => {
                       const latest = shared("james-routines.data");
                       if (Array.isArray(latest)) {
@@ -1497,7 +1356,7 @@ export class Lists {
                     });
                 }
               } else if (cmd.action === "routine.remove" && cmd.id) {
-                syncOsRoutineFromBridge(
+                syncOsRoutine(
                   { id: cmd.id, engine: cmd.engine || "os", machine: cmd.machine || null },
                   true,
                 ).catch(() => null);
