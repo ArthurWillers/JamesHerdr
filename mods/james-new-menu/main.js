@@ -198,14 +198,25 @@ export default class NewMenu extends View {
     // a harness + model, then launch in the local Central space. The normal
     // space "+" menu no longer carries a Central entry.
     this.central = !!p.central;
+    // Home mode (opened from the sidebar "+" menu): launch without a project,
+    // reusing or creating a standalone "~" space on the target machine.
+    this.homeMode = !!p.home;
     const projects = shared("james.projects.v2")?.projects ?? [];
-    const proj = this.projectId ? projects.find((x) => x.id === this.projectId) : null;
-    const targetSpace = this.targetSpaceId
-      ? spaces().find((s) => s.id === this.targetSpaceId)
-      : spaces().find((s) => s.active);
+    const proj = !this.homeMode && this.projectId ? projects.find((x) => x.id === this.projectId) : null;
+    const targetSpace = this.homeMode
+      ? null
+      : this.targetSpaceId
+        ? spaces().find((s) => s.id === this.targetSpaceId)
+        : spaces().find((s) => s.active);
     this.selectedFolder = proj?.folders?.[0]?.path || "";
     // Central is always local, regardless of the focused/active space.
-    const machine = this.central ? undefined : proj ? (proj.machine ?? undefined) : targetSpace?.machine;
+    const machine = this.central
+      ? undefined
+      : this.homeMode
+        ? (p.machine || undefined)
+        : proj
+          ? (proj.machine ?? undefined)
+          : targetSpace?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.useAutoPrompt = shared("james.autoPrompt") !== false;
@@ -228,7 +239,7 @@ export default class NewMenu extends View {
     this.machine = machine;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    if (!checking() && !machine && !this.central) {
+    if (!checking() && !machine && !this.central && !this.homeMode) {
       const targetProj = proj || (targetSpace?.id ? projects.find((x) => (x.spaceIds ?? []).includes(targetSpace.id)) : null);
       const listArgs = ["--agent", "harness", "conversations", "list", "--limit", "1"];
       if (targetProj?.id) listArgs.push("--project", targetProj.id);
@@ -461,8 +472,42 @@ export default class NewMenu extends View {
     }
   }
 
+  findHomeSpace(targetMachine) {
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const belongsToProject = (s) => projects.some((pr) => (pr.spaceIds ?? []).includes(s.id));
+    const localHome = !targetMachine ? home().replace(/\/+$/, "") : "";
+    return (
+      spaces().find((s) => {
+        if ((s.machine ?? null) !== targetMachine) return false;
+        if (belongsToProject(s)) return false;
+        if (s.name === "~") return true;
+        if (localHome && (s.folder ?? "").replace(/\/+$/, "") === localHome) return true;
+        return false;
+      }) ?? null
+    );
+  }
+
+  openHomeTerminal(cx = null) {
+    const targetMachine = this.machine ?? null;
+    const existing = this.findHomeSpace(targetMachine);
+    run("layout.select", { stack: "center-stage", child: "work" });
+    if (existing) {
+      run("space.select", { id: existing.id });
+      const beforeTabs = tabIdsOf(existing.id);
+      run("tab.new", { space: existing.id, focus: true });
+      focusNewTabAfterLaunch(cx, existing.id, beforeTabs);
+      return;
+    }
+    run("space.new", {
+      ...(targetMachine ? {} : { folder: home() }),
+      name: "~",
+      machine: targetMachine ?? "",
+      focus: true,
+    });
+  }
+
   async launchAgentInner(agent, space, central = false, cx = null) {
-    const task = this.buildAgentTask(space, central);
+    const task = this.buildAgentTask(this.homeMode ? null : space, central);
     const bin = agentBin(agent);
     const presetArgs = withPresetArgs(agent.run, this.launchPreset).slice(agent.run.length);
     const extraArgs = [...agent.run.slice(1), ...presetArgs];
@@ -476,6 +521,34 @@ export default class NewMenu extends View {
     });
     const finalArgv = spec?.argv ?? withPresetArgs(agent.run, this.launchPreset);
     const finalTask = spec ? spec.promptArg : task;
+    if (this.homeMode) {
+      const targetMachine = this.machine ?? null;
+      const existing = this.findHomeSpace(targetMachine);
+      run("layout.select", { stack: "center-stage", child: "work" });
+      if (existing) {
+        run("space.select", { id: existing.id });
+        const beforeTabs = tabIdsOf(existing.id);
+        run("tab.new", {
+          name: agent.name,
+          space: existing.id,
+          focus: true,
+          argv: finalArgv,
+          ...(finalTask ? { task: finalTask } : {}),
+        });
+        focusNewTabAfterLaunch(cx, existing.id, beforeTabs, agent.name);
+        return;
+      }
+      run("space.new", {
+        ...(targetMachine ? {} : { folder: home() }),
+        name: "~",
+        machine: targetMachine ?? "",
+        focus: true,
+        tab: agent.name,
+        argv: finalArgv,
+        ...(finalTask ? { task: finalTask } : {}),
+      });
+      return;
+    }
     if (central) {
       const centralDir = `${home()}/.local/share/james-herdr`;
       const existing = spaces().find(
@@ -1202,13 +1275,15 @@ export default class NewMenu extends View {
     // Central mode (dock sparkles button): every pick launches the Central
     // Agent in the local Central space with the chosen harness + model.
     const central = !!this.central;
+    const homeMode = !!this.homeMode;
     const centralDir = `${home()}/.local/share/james-herdr`;
     const centralSpace = central
       ? spaces().find((s) => s.name === "Central" || (s.folder ?? "").replace(/\/+$/, "") === centralDir)
       : null;
     const centralOpenTab =
       centralSpace?.tabs?.find((tb) => tb.name === "Central Agent" && !tb.settled) ?? null;
-    const launchTarget = (agent, cx) => this.launchAgent(agent, central ? null : space, central, cx ?? null);
+    const launchTarget = (agent, cx) =>
+      this.launchAgent(agent, central || homeMode ? null : space, central, cx ?? null);
     return v_flex().min_h(0).w_full().max_h(560).overflow_y_scrollbar().bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e, cx) => {
@@ -1231,6 +1306,26 @@ export default class NewMenu extends View {
             .child(div().font_semibold().text_size(12.8).child("Central Agent (Workspace)"))
             .child(div().text_size(11).text_color(t.dim).child("pick a harness & model"))
         )
+      )
+      .when(Boolean(homeMode), (el) =>
+        el.child(
+          h_flex()
+            .px(9)
+            .pt(4)
+            .pb(6)
+            .items_center()
+            .gap(8)
+            .child(svg("mods/source-control/icons/sparkles.svg").size(14).flex_none().text_color(t.accent))
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .font_semibold()
+                .text_size(12.4)
+                .child(this.machine ? `No project (~ · ${this.machine})` : "No project (~)"),
+            ),
+        ),
       )
       .when(Boolean(central && centralOpenTab), (el) =>
         el.child(this.row(
@@ -1261,13 +1356,27 @@ export default class NewMenu extends View {
         ))
         .child(div().h(1).mx(4).my(4).bg(t.border))
       )
-      .when(Boolean(!central), (el) => el.child(this.row("terminal", svg("icons/shell.svg").size(14), tr("menu.terminal"), () => {
-        run("layout.select", { stack: "center-stage", child: "work" });
-        if (space?.id) {
-          run("space.select", { id: space.id });
-        }
-        run("tab.new", { space: space?.id });
-      }, shortcut("tab.new"))))
+      .when(Boolean(!central), (el) =>
+        el.child(
+          this.row(
+            "terminal",
+            svg("icons/shell.svg").size(14),
+            tr("menu.terminal"),
+            (cx) => {
+              if (homeMode) {
+                this.openHomeTerminal(cx);
+                return;
+              }
+              run("layout.select", { stack: "center-stage", child: "work" });
+              if (space?.id) {
+                run("space.select", { id: space.id });
+              }
+              run("tab.new", { space: space?.id });
+            },
+            homeMode ? "" : shortcut("tab.new"),
+          ),
+        ),
+      )
       .when(choices.length > 0 || this.failed || this.agents.length === 0, el => el
         .child(
           h_flex()
@@ -1295,7 +1404,7 @@ export default class NewMenu extends View {
                     .tooltip("Copy initial prompt for an existing session")
                     .on_mouse_down("left", (_ev, cx) => {
                       cx.stop_propagation();
-                      const text = this.buildAgentTask(central ? null : space, central, true);
+                      const text = this.buildAgentTask(central || homeMode ? null : space, central, true);
                       if (text) cx.write_to_clipboard(text);
                       closeOverlay(props().overlay);
                     })
@@ -1364,7 +1473,7 @@ export default class NewMenu extends View {
               () => launchTarget(a), a.installed ? (num <= 9 ? String(num) : "") : tr("menu.not_installed"), a.installed, this.modelBadge(a));
           }))
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? tr("menu.check_failed") : tr("menu.checking_agents"))))))
-      .when(Boolean(!central && space), (el) => el
+      .when(Boolean(!central && !homeMode && space), (el) => el
         .child(div().h(1).mx(4).my(5).bg(t.border))
         .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.new_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
         .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), tr("menu.open_worktree"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space))));

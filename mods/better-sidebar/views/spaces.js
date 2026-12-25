@@ -23,7 +23,7 @@ import { spaceFolder, checkoutKey, readCheckout } from "../git/checkouts.js";
 import { loadSettings, duration } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 import { findNode } from "./find-node.js";
-import { TEXT, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption } from "./ui.js";
+import { TEXT, RADIUS, SIZE, Icon, IconButton, Badge, Rail, Menu, MenuLabel, MenuOption } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 
 // How the spaces list is ordered, picked from the menu beside New space and kept in shared
@@ -126,6 +126,8 @@ export class Spaces {
     this.clickedAt = -Infinity;
     this.sortOpen = false;
     this.sortFocus = cx.focus_handle();
+    this.newMenuKey = null;
+    this.newMenuFocus = cx.focus_handle();
     // Each tab's last state and when it changed (ms), kept across restarts, for Recent.
     try {
       this.changed = JSON.parse(localStorage.getItem("spaces.changed") ?? "{}");
@@ -1058,28 +1060,137 @@ export class Spaces {
       .child(Icon(`chevron-${this.folded.has(m) ? "right" : "down"}`, 11));
   }
 
+  findHomeSpace(machine = null) {
+    const targetMachine = machine ?? null;
+    const projects = shared("james.projects.v2")?.projects ?? [];
+    const belongsToProject = (s) => projects.some((pr) => (pr.spaceIds ?? []).includes(s.id));
+    const localHome = !targetMachine ? home().replace(/\/+$/, "") : "";
+    return (
+      spaces().find((s) => {
+        if ((s.machine ?? null) !== targetMachine) return false;
+        if (belongsToProject(s)) return false;
+        if (s.name === "~") return true;
+        if (localHome && (s.folder ?? "").replace(/\/+$/, "") === localHome) return true;
+        return false;
+      }) ?? null
+    );
+  }
+
+  openHomeAgentMenu(machine = null) {
+    openOverlay({
+      mod: "james-new-menu",
+      kind: "popup",
+      width: 320,
+      height: 560,
+      props: { home: true, machine: machine ?? "" },
+    });
+  }
+
+  openHomeTerminal(machine = null) {
+    const targetMachine = machine ?? null;
+    const existing = this.findHomeSpace(targetMachine);
+    run("layout.select", { stack: "center-stage", child: "work" });
+    if (existing) {
+      run("space.select", { id: existing.id });
+      run("tab.new", { space: existing.id, focus: true });
+      return;
+    }
+    run("space.new", {
+      ...(targetMachine ? {} : { folder: home() }),
+      name: "~",
+      machine: targetMachine ?? "",
+      focus: true,
+    });
+  }
+
+  newMenuItem(id, iconEl, label, onClick, t) {
+    return h_flex()
+      .id(id)
+      .h(SIZE.menu)
+      .flex_none()
+      .px(8)
+      .gap(9)
+      .items_center()
+      .rounded(RADIUS.control)
+      .cursor_pointer()
+      .text_size(TEXT.menu)
+      .text_color(t.foreground)
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.newMenuKey = null;
+        onClick(cx);
+        cx.notify();
+      })
+      .child(iconEl)
+      .child(div().flex_1().min_w(0).truncate().child(label));
+  }
+
+  newMenu(id, key, machine, t, trigger) {
+    const open = this.newMenuKey === key;
+    return Menu({
+      id,
+      open,
+      width: 230,
+      focus: this.newMenuFocus,
+      onOpenChange: (next, cx) => {
+        if (next) this.newMenuKey = key;
+        else if (this.newMenuKey === key) this.newMenuKey = null;
+        cx.notify();
+      },
+      trigger,
+      children: [
+        MenuLabel(machine ? `New on ${machine}` : "New"),
+        this.newMenuItem(
+          `${id}-project`,
+          svg("mods/activity-bar/icons/folder.svg").size(14).flex_none().text_color(t.muted),
+          "New Project",
+          () => this.openProjectSettings("", machine),
+          t,
+        ),
+        this.newMenuItem(
+          `${id}-agent`,
+          svg("mods/source-control/icons/sparkles.svg").size(14).flex_none().text_color(t.accent),
+          "New Agent (no project)",
+          () => this.openHomeAgentMenu(machine),
+          t,
+        ),
+        this.newMenuItem(
+          `${id}-terminal`,
+          svg("icons/shell.svg").size(14).flex_none().text_color(t.muted),
+          "New Terminal (no project)",
+          () => this.openHomeTerminal(machine),
+          t,
+        ),
+      ],
+    });
+  }
+
   machineAddButton(m, t) {
+    const key = m ?? "local";
+    const open = this.newMenuKey === key;
+    const trigger = h_flex()
+      .id(`machine-new-proj-${key}`)
+      .size(18)
+      .rounded(4)
+      .items_center()
+      .justify_center()
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(`New project, agent, or terminal on ${m ?? "This computer"}`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.newMenuKey = open ? null : key;
+        cx.notify();
+      })
+      .child(Icon("plus", 11));
     return h_flex()
       .flex_none()
       .gap(2)
       .items_center()
-      .child(
-        h_flex()
-          .id(`machine-new-proj-${m ?? "local"}`)
-          .size(18)
-          .rounded(4)
-          .items_center()
-          .justify_center()
-          .cursor_pointer()
-          .text_color(t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(`New Project on ${m ?? "This computer"}`)
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.openProjectSettings("", m);
-          })
-          .child(Icon("plus", 11)),
-      );
+      .child(this.newMenu(`machine-new-menu-${key}`, key, m, t, trigger));
   }
 
   // ── Branch and PR descriptions ───────────────────────────────────────────
@@ -1457,16 +1568,20 @@ export class Spaces {
   }
 
   newSpaceButton() {
-    return IconButton({
-      id: "space-new",
-      icon: "plus",
-      label: "New project",
-      iconSize: 14,
-      muted: true,
-      onClick: () => {
-        this.openProjectSettings("", null);
-      },
-    });
+    const t = theme();
+    return this.newMenu(
+      "space-new-menu",
+      "__header__",
+      null,
+      t,
+      IconButton({
+        id: "space-new",
+        icon: "plus",
+        label: "New project, agent, or terminal",
+        iconSize: 14,
+        muted: true,
+      }),
+    );
   }
 
   // New project button for the header and the lists view's tab bar.
