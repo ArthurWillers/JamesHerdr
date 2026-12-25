@@ -2845,7 +2845,7 @@ export class Lists {
         .h(28)
         .px(8)
         .gap(7)
-        .rounded(7)
+        .rounded(0)
         .flex_none()
         .items_center()
         .cursor_pointer()
@@ -2855,22 +2855,28 @@ export class Lists {
           this.focusNeedsYouItem(wk, clickCx);
         })
         .child(
-          wk.state === SESSION_STATES.READY
-            ? div().size(7).mx(4).flex_none().rounded(4).bg(color)
-            : wk.state === SESSION_STATES.IDLE
-              ? div().size(7).mx(4).flex_none()
-              : div()
-                  .size(16)
-                  .flex_none()
-                  .rounded(4)
-                  .bg(badgeBg)
-                  .text_size(TEXT.avatar)
-                  .font_bold()
-                  .text_color(color)
-                  .flex()
-                  .items_center()
-                  .justify_center()
-                  .child(meta.glyph || "·"),
+          wk.state === SESSION_STATES.WORKING
+            ? svg("mods/better-sidebar/icons/spinner.svg")
+                .size(12)
+                .flex_none()
+                .text_color(color)
+                .when(shared("james.reducedMotion") !== true, (el) => el.spin(900))
+            : wk.state === SESSION_STATES.READY
+              ? div().size(7).mx(4).flex_none().rounded(0).bg(color)
+              : wk.state === SESSION_STATES.IDLE
+                ? div().size(7).mx(4).flex_none()
+                : div()
+                    .size(16)
+                    .flex_none()
+                    .rounded(0)
+                    .bg(badgeBg)
+                    .text_size(TEXT.avatar)
+                    .font_bold()
+                    .text_color(color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(meta.glyph || "·"),
         )
         .child(
           div()
@@ -2906,12 +2912,19 @@ export class Lists {
       return part.pinned.flatMap((e, i) => renderEntryRow(e, i, themeObj));
     };
 
+    const attachedWorkerKeys = new Set();
+    for (const a of all) {
+      for (const wk of this.agents.workersForLead(a, nested)) {
+        if (wk?.workerKey) attachedWorkerKeys.add(wk.workerKey);
+      }
+    }
+
     // Unattached active workers + collapsible Working (N) + collapsible N settled.
     this.spaces.projectExtra = (proj, themeObj) => {
       const part = projectPartitions.get(proj.id);
       if (!part) return [];
       const out = [];
-      for (const wk of part.active.filter((e) => e.kind === "worker")) {
+      for (const wk of part.active.filter((e) => e.kind === "worker" && !attachedWorkerKeys.has(e.workerKey))) {
         out.push(renderWorkerEntry(wk, themeObj));
       }
       if (part.workingCollapsed.length > 0) {
