@@ -58,6 +58,7 @@ type ReconcileSummary struct {
 	InterruptedWorkers []ReconciledInterruptedWorker `json:"interruptedWorkers"`
 	ReleasedPorts      []ReconciledReleasedPort      `json:"releasedPorts"`
 	BlockedTasks       []ReconciledBlockedTask       `json:"blockedTasks"`
+	RunTasks           []ReconciledRunTask           `json:"runTasks,omitempty"`
 	Quarantine         []QuarantineEntry             `json:"quarantine"`
 	QuarantineCount    int                           `json:"quarantineCount"`
 	PruneDryRun        []PruneDryRunReport           `json:"pruneDryRun,omitempty"`
@@ -366,7 +367,10 @@ func runReconcileLogic(projectID string, dryRun bool) (ReconcileSummary, error) 
 		}
 	}
 
-	summary.ChangesCount = len(summary.InterruptedWorkers) + len(summary.ReleasedPorts) + len(summary.BlockedTasks)
+	if runTasks, err := reconcileRunsLogic(projectID, "", dryRun); err == nil && len(runTasks) > 0 {
+		summary.RunTasks = runTasks
+	}
+	summary.ChangesCount = len(summary.InterruptedWorkers) + len(summary.ReleasedPorts) + len(summary.BlockedTasks) + len(summary.RunTasks)
 	return summary, nil
 }
 

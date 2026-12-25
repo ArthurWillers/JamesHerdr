@@ -4001,6 +4001,8 @@ func main() {
 		os.Exit(runAgent(rest))
 	case "lead":
 		os.Exit(runLead(rest))
+	case "runs":
+		os.Exit(runRuns(rest))
 	case "reconcile":
 		os.Exit(runReconcile(rest))
 	case "mcp":
