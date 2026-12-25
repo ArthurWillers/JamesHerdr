@@ -439,20 +439,16 @@ export default class WorkspaceStatus extends View {
     const space = spaces().find((s) => s.active);
     const proj = this.activeProjectForSpace(space);
     const parts = [
-      `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
-      `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md`,
+      `Context: \`jh --agent context\` (or MCP \`herdr_project_context\`) | Guide: ${dir}/HERDR_AGENT.md`,
     ];
     if (proj) {
       const folders = (proj.folders ?? [])
-        .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
-        .join("\n");
+        .map((f) => `${f.path}${f.role ? ` (${f.role})` : ""}`)
+        .join(", ");
       const extra = proj.instructions?.trim();
-      parts.push(
-        `You are working on project "${proj.name}".\n` +
-          `Project context & instructions: ${dir}/projects/${proj.id}.md` +
-          (folders ? `\nProject folders:\n${folders}` : "") +
-          (extra ? `\n\nInstructions:\n${extra}` : "")
-      );
+      parts.push(`Project: ${proj.name}`);
+      if (folders) parts.push(`Folders: ${folders}`);
+      if (extra) parts.push("", extra);
     }
     cx.write_to_clipboard(parts.join("\n"));
     this.copied = true;

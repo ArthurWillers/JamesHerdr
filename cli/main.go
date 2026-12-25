@@ -2259,22 +2259,12 @@ func runTodo(args []string) int {
 func runSetupRules() int {
 	ensureDirs()
 	binPath := filepath.Join(homeDir(), ".local", "bin", "jh")
-	guide := fmt.Sprintf(`# Herdr To-dos — Agent CLI Guide (`+"`jh todo`"+`)
-
-Manage the user's Herdr To-do list from any directory using `+"`%s todo`"+` (or `+"`jh todo`"+`):
-
-## Commands
-- `+"`jh [--agent] todo list [--pending|--done|--all|--general|--json]`"+` — list to-dos (auto-detects current git repo / folder; `+"`--general`"+` for global to-dos; `+"`--all`"+` for every space; `+"`--agent`"+` for compact JSON)
-- `+"`jh [--agent] todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+` — create a new to-do
-- `+"`jh [--agent] todo done <id-or-text>`"+` — mark a to-do completed (searches current repo, General, and all other spaces)
-- `+"`jh [--agent] todo reopen <id-or-text>`"+` — reopen a completed to-do
-- `+"`jh [--agent] todo note <id-or-text> \"<note>\"`"+` — set or update a to-do's note
-- `+"`jh [--agent] todo rm <id-or-text>`"+` — delete a to-do
-
-## Workflow
-- Always run `+"`jh todo done <id>`"+` once you finish a task assigned from Herdr To-dos.
-- If a task reveals follow-up work, add it with `+"`jh todo add \"<follow-up>\"`"+`.
-- For full workspace context (project, git status, to-dos, notes, running agents, `+"`ai-memory`"+`), run `+"`jh --agent context`"+`.
+	guide := fmt.Sprintf(`# Herdr To-dos (`+"`jh todo`"+`)
+- `+"`jh [--agent] todo list [--pending|--done|--all|--general|--json]`"+`
+- `+"`jh [--agent] todo add \"<task>\" [--prio high|medium|low] [--note \"...\"] [--general]`"+`
+- `+"`jh [--agent] todo done|reopen|rm <id-or-text>`"+`
+- `+"`jh [--agent] todo note <id-or-text> \"<note>\"`"+`
+Run `+"`jh todo done <id>`"+` when finished; `+"`jh todo add`"+` for follow-ups. Full guide: `+"`HERDR_AGENT.md`"+`. Bin: `+"`%s`"+`.
 `, binPath)
 	_ = os.WriteFile(filepath.Join(dataDir(), "AGENT_GUIDE.md"), []byte(guide), 0o644)
 
@@ -3532,24 +3522,23 @@ func runPrompt(args []string) int {
 	}
 	dir := dataDir()
 	lines := []string{
-		fmt.Sprintf("Live workspace context (git, to-dos, notes, agents): run `jh --agent context`"),
-		fmt.Sprintf("Workspace CLI guide (`jh`): %s/HERDR_AGENT.md", dir),
+		fmt.Sprintf("Context: `jh --agent context` (or MCP `herdr_project_context`) | Guide: %s/HERDR_AGENT.md", dir),
 	}
 	if proj != nil {
-		lines = append(lines, fmt.Sprintf("You are working on project \"%s\".", proj.Name))
-		lines = append(lines, fmt.Sprintf("Project context & instructions: %s/projects/%s.md", dir, proj.ID))
+		lines = append(lines, fmt.Sprintf("Project: %s", proj.Name))
 		if len(proj.Folders) > 0 {
-			lines = append(lines, "Project folders:")
+			parts := make([]string, 0, len(proj.Folders))
 			for _, f := range proj.Folders {
-				role := ""
-				if strings.TrimSpace(f.Role) != "" {
-					role = " (" + strings.TrimSpace(f.Role) + ")"
+				if r := strings.TrimSpace(f.Role); r != "" {
+					parts = append(parts, fmt.Sprintf("%s (%s)", f.Path, r))
+				} else {
+					parts = append(parts, f.Path)
 				}
-				lines = append(lines, fmt.Sprintf("- %s%s", f.Path, role))
 			}
+			lines = append(lines, "Folders: "+strings.Join(parts, ", "))
 		}
 		if strings.TrimSpace(proj.Instructions) != "" {
-			lines = append(lines, "", "Instructions:", strings.TrimSpace(proj.Instructions))
+			lines = append(lines, "", strings.TrimSpace(proj.Instructions))
 		}
 	}
 	text := strings.Join(lines, "\n")

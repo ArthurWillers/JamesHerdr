@@ -555,16 +555,13 @@ export default class JamesTodos extends View {
       : null;
     const parts = [body];
     if (this.agentCliReady) {
-      parts.push(`(Herdr To-do ID: ${shortId} — run \`jh todo done ${shortId}\` when completed. CLI guide: ${GUIDE_FILE})`);
+      parts.push(`To-do: ${shortId} (run \`jh todo done ${shortId}\` when done).`);
     }
     if (proj && (proj.instructions?.trim() || (proj.folders?.length ?? 0) > 0)) {
       const linked = (proj.folders ?? [])
         .map((f) => `${f.path}${f.role ? ` (${f.role})` : ""}`)
         .join(", ");
-      parts.push(
-        `Project "${proj.name}" context: ${STORE_DIR}/projects/${proj.id}.md` +
-          (linked ? ` | Linked folders: ${linked}` : "")
-      );
+      parts.push(`Project: ${proj.name}${linked ? ` | ${linked}` : ""} | ${STORE_DIR}/projects/${proj.id}.md`);
     }
     return parts.join("\n\n");
   }

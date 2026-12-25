@@ -356,31 +356,29 @@ export class Lists {
   buildProjectPrompt(proj) {
     const dir = `${home()}/.local/share/james-herdr`;
     const folders = (proj?.folders ?? [])
-      .map((f) => `- ${f.path}${f.role ? ` (${f.role})` : ""}`)
-      .join("\n");
+      .map((f) => `${f.path}${f.role ? ` (${f.role})` : ""}`)
+      .join(", ");
     const extra = proj?.instructions?.trim();
     const lines = [
-      `You are working on project "${proj?.name || "Workspace"}".`,
-      `Live workspace context (git, to-dos, notes, agents): run \`jh --agent context\``,
-      `Workspace CLI guide (\`jh\`): ${dir}/HERDR_AGENT.md`,
-      ...(proj?.id ? [`Project context & instructions: ${dir}/projects/${proj.id}.md`] : []),
-      ...(folders ? ["Project folders:", folders] : []),
-      ...(extra ? [`\nInstructions:\n${extra}`] : []),
+      `Context: \`jh --agent context\` (or MCP \`herdr_project_context\`) | Guide: ${dir}/HERDR_AGENT.md`,
+      `Project: ${proj?.name || "Workspace"}`,
+      ...(folders ? [`Folders: ${folders}`] : []),
+      ...(extra ? ["", extra] : []),
     ];
     return lines.join("\n");
   }
 
   buildProjectLeadPrompt(proj) {
     const base = this.buildProjectPrompt(proj);
-    const gate = proj?.defaultQualityGate ? `Default quality gate: \`${proj.defaultQualityGate}\`.` : "";
-    const integ = proj?.integrationBranch ? `Integration branch: \`${proj.integrationBranch}\`.` : "";
+    const meta = [
+      proj?.defaultQualityGate ? `Gate: \`${proj.defaultQualityGate}\`` : "",
+      proj?.integrationBranch ? `Integration: \`${proj.integrationBranch}\`` : "",
+    ].filter(Boolean).join(" | ");
     return [
       base,
       "",
-      "You are acting as the **Project Lead** (`JAMES_AGENT_ROLE=lead`).",
-      "Coordinate work by delegating isolated tasks to workers via `jh --agent agent delegate`, tracking them with `jh --agent agent workers`, integrating verified branches via `jh --agent agent merge-worker`, and keeping the lead ledger updated (`jh --agent lead status`).",
-      ...(gate ? [gate] : []),
-      ...(integ ? [integ] : []),
+      "Role: **Project Lead** (`JAMES_AGENT_ROLE=lead`). Delegate via MCP `herdr_delegate`/`herdr_workers`/`herdr_merge_worker` (or `jh --agent agent ...`); track ledger via `jh --agent lead status`.",
+      ...(meta ? [meta] : []),
     ].join("\n");
   }
 

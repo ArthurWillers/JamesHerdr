@@ -136,7 +136,6 @@ export const diffTabMethods = {
     this.splitOffset = 0;
     this.diffToken = 0;
     this.lastRaw = null;
-    this.hoverKey = null;
     this.draft = null; // { path, root, start, end, snippet }
     this.reviewError = null;
     this.commentInput = InputState.new({ placeholder: "Comment… (Enter adds, Esc cancels)" });
@@ -786,36 +785,16 @@ export const diffTabMethods = {
     return Boolean(d && line && d.path === this.target?.path && line >= d.start && line <= d.end);
   },
 
-  commentGutter(key, line, text, t) {
-    const show = Boolean(line) && this.hoverKey === key;
+  commentGutter(line, t) {
     return div()
-      .id(`sc-cm-${key}`)
       .w(codeSize() + 4)
       .h_full()
       .flex_none()
       .flex()
       .items_center()
       .justify_center()
-      .text_color(t.accent)
-      .when(show, (el) =>
-        el
-          .cursor_pointer()
-          .rounded(4)
-          .hover((s) => s.bg(t.hover))
-          .on_mouse_down("left", (ev, cx) => {
-            cx.stop_propagation();
-            this.startComment(line, text, Boolean(ev.modifiers?.shift), cx);
-          })
-          .child("+")
-      );
-  },
-
-  hoverable(el, key) {
-    return el.id(`sc-row-${key}`).on_hover((hovered, cx) => {
-      if (hovered) this.hoverKey = key;
-      else if (this.hoverKey === key) this.hoverKey = null;
-      cx.notify();
-    });
+      .text_color(this.inDraft(line) ? t.accent : t.dim)
+      .when(Boolean(line), (el) => el.child("+"));
   },
 
   renderDraftBox(t) {
@@ -1046,19 +1025,11 @@ export const diffTabMethods = {
       .when(n >= 0 && this.canStageHunks(), (el) =>
         el.child(
           div()
-            .id(`sc-hunk-stage-${n}`)
             .flex_none()
             .px(6)
             .rounded(4)
-            .cursor_pointer()
             .text_size(11)
             .text_color(t.muted)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_mouse_down("left", (_ev, cx) => {
-              cx.stop_propagation();
-              this.hunkAt = n;
-              this.stageHunk(row, cx);
-            })
             .child(this.hunkBusy ? "…" : this.target?.staged ? "Unstage hunk" : "Stage hunk")
         )
       );
@@ -1069,16 +1040,16 @@ export const diffTabMethods = {
     const { color, background } = this.rowLook(row.kind, t);
     const sign = row.kind === "+" || row.kind === "-" ? row.kind : "";
     const line = row.next ?? row.old;
-    const key = `i${row.old ?? ""}-${row.next ?? ""}`;
-    return this.hoverable(h_flex(), key)
+    return h_flex()
       .h(rowHeight())
       .w_full()
       .gap(8)
       .items_center()
+      .cursor_pointer()
       .when(Boolean(background), (el) => el.bg(background))
       .when(Boolean(this.matchBg(row, t)), (el) => el.bg(this.matchBg(row, t)))
       .when(this.inDraft(line), (el) => el.bg(t.selected))
-      .child(this.commentGutter(key, line, row.text, t))
+      .child(this.commentGutter(line, t))
       .child(this.gutter(row.old, t))
       .child(this.gutter(row.next, t))
       .child(div().w(codeSize()).flex_none().text_color(color).child(sign))
@@ -1117,15 +1088,14 @@ export const diffTabMethods = {
             )
         );
     };
-    const entry = row.right ?? row.left;
     const line = row.right?.next ?? row.left?.old;
-    const key = `s${row.left?.old ?? ""}-${row.right?.next ?? ""}`;
-    return this.hoverable(h_flex(), key)
+    return h_flex()
       .h(rowHeight())
       .w_full()
+      .cursor_pointer()
       .when(Boolean(this.matchBg(row, t)), (el) => el.bg(this.matchBg(row, t)))
       .when(this.inDraft(line), (el) => el.bg(t.selected))
-      .child(this.commentGutter(key, line, entry?.text, t))
+      .child(this.commentGutter(line, t))
       .child(side(row.left, row.left?.old, false))
       .child(side(row.right, row.right?.next, true));
   },
@@ -1362,6 +1332,23 @@ export const diffTabMethods = {
           .slice(range.start, range.end)
           .map((row) => (split ? this.splitRow(row, t) : this.inlineRow(row, t)))
     )
+      // A single handler for the whole list: Herdr's virtual lists throw if a row registers one.
+      .on_item_click((key, cx) => {
+        const row = rows[Number(key)];
+        if (!row) return;
+        if (row.kind === "@") {
+          const n = (this.hunkRows ?? []).indexOf(row);
+          if (n >= 0 && this.canStageHunks()) {
+            this.hunkAt = n;
+            this.stageHunk(row, cx);
+          }
+          return;
+        }
+        if (row.kind === "") return;
+        const entry = split ? row.right ?? row.left : row;
+        const line = split ? row.right?.next ?? row.left?.old : row.next ?? row.old;
+        if (line) this.startComment(line, entry?.text, false, cx);
+      })
       .track_scroll(this.diffScroll)
       .size_full();
 

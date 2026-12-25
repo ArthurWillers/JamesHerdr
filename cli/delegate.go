@@ -595,34 +595,29 @@ func writeInitialProgressFile(progressPath string, rec WorkerRecord) error {
 
 func buildWorkerSpawnPrompt(rec WorkerRecord, projectName, boundary string) string {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("You are an ephemeral %s worker (`%s`).\n", rec.Role, rec.WorkerKey))
+	b.WriteString(fmt.Sprintf("Worker %s (`%s`)", rec.Role, rec.WorkerKey))
 	if projectName != "" {
-		b.WriteString(fmt.Sprintf("Project: %s (%s)\n", projectName, rec.ProjectID))
+		b.WriteString(fmt.Sprintf(" | Project: %s (%s)", projectName, rec.ProjectID))
 	}
-	b.WriteString(fmt.Sprintf("Task: %s\n", rec.Task))
-	b.WriteString(fmt.Sprintf("Worktree: %s\n", rec.WorktreePath))
-	b.WriteString(fmt.Sprintf("Branch: %s (base SHA: %s)\n", rec.Branch, rec.BaseSHA))
+	b.WriteString(fmt.Sprintf("\nTask: %s\nWorktree: %s\nBranch: %s (base: %s)\n", rec.Task, rec.WorktreePath, rec.Branch, rec.BaseSHA))
 	if boundary != "" {
-		b.WriteString(fmt.Sprintf("Boundary (allowed files/paths): %s\n", boundary))
+		b.WriteString(fmt.Sprintf("Boundary: %s\n", boundary))
 	}
 	if rec.Gate != "" {
-		b.WriteString(fmt.Sprintf("Quality Gate (must pass before finishing): `%s`\n", rec.Gate))
+		b.WriteString(fmt.Sprintf("Gate: `%s`\n", rec.Gate))
 	}
-	b.WriteString(fmt.Sprintf("Progress file: %s\n", rec.ProgressPath))
-	b.WriteString("\nRules:\n")
+	b.WriteString(fmt.Sprintf("Progress: %s\nRules:\n", rec.ProgressPath))
 	if rec.NoWorktree {
-		b.WriteString("- Read-only task (--no-worktree): do NOT modify repository files, branches, or commits.\n")
+		b.WriteString("- Read-only (`--no-worktree`): no file, branch, or commit changes.\n")
 	} else {
-		b.WriteString("- Verify you are starting at the exact base SHA above before making changes.\n")
-		b.WriteString("- Edit files ONLY inside your worktree and commit ONLY on your assigned branch.\n")
-		b.WriteString("- NEVER run `git stash`, `git commit --amend`, `git push`, `git add .`, `git add -A`, `git commit -a`, or `--no-verify`.\n")
-		b.WriteString("- NEVER create symlinks, touch files outside your boundary/worktree, or commit `PROGRESS.md` or state files.\n")
+		b.WriteString("- Start at exact base SHA; edit only inside worktree/boundary; commit only on assigned branch.\n")
+		b.WriteString("- No `git stash`, `--amend`, `push`, `add .`/`-A`, `commit -a`, `--no-verify`, symlinks, or committing `PROGRESS.md`/state files.\n")
 	}
-	b.WriteString("- NEVER message other agents or delegate sub-workers; report out-of-scope discoveries in your final summary.\n")
+	b.WriteString("- No messaging agents or sub-delegation; report out-of-scope findings in summary.\n")
 	if rec.Gate != "" {
-		b.WriteString("- Run the Quality Gate command and ensure it exits 0 before reporting completion.\n")
+		b.WriteString("- Gate must exit 0 before completion.\n")
 	}
-	b.WriteString("- Update the Progress file atomically with status `DONE` (plus final commit SHA and structured summary: STATUS, FILES, VERIFICATION, DECISIONS, RISKS, POINTERS) when complete, or `NEEDS_INPUT` / `BLOCKED` if blocked.\n")
+	b.WriteString("- Atomically update Progress file with `DONE` (commit SHA + STATUS/FILES/VERIFICATION/DECISIONS/RISKS/POINTERS) or `NEEDS_INPUT`/`BLOCKED`.\n")
 	return b.String()
 }
 

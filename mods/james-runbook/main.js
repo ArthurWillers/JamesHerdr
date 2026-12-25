@@ -150,7 +150,7 @@ export default class JamesRunbook extends View {
     this.newKind = "shell"; // "shell" | "agent" | "split"
     this.newCwd = "";
     this.newAgentKey = "__default__";
-    this.splitDir = "right"; // "right" | "down"
+    this.splitDir = "right"; // "right" | "down" | "grid"
     this.splitInputs = [
       InputState.new({ placeholder: `${tr("runbook.terminal")} 1…` }),
       InputState.new({ placeholder: `${tr("runbook.terminal")} 2…` }),
@@ -404,7 +404,7 @@ export default class JamesRunbook extends View {
     this.nameInput.set_value(item.name || "");
     this.newKind = item.kind === "split" ? "split" : item.kind === "agent" ? "agent" : "shell";
     if (this.newKind === "split") {
-      this.splitDir = item.splitDir === "down" ? "down" : "right";
+      this.splitDir = item.splitDir === "down" || item.splitDir === "grid" ? item.splitDir : "right";
       const cmds = Array.isArray(item.cmds) && item.cmds.length > 0 ? item.cmds : [item.cmd || ""];
       while (cmds.length < 2) cmds.push("");
       this.splitInputs = cmds.map((c, idx) =>
@@ -559,7 +559,52 @@ export default class JamesRunbook extends View {
       ...(targetFolder ? { folder: targetFolder } : {}),
       argv: interactiveShellArgv(cmds[0], targetFolder),
     });
-    const dir = item.splitDir === "down" ? "down" : "right";
+    const dir = item.splitDir === "down" ? "down" : item.splitDir === "grid" ? "grid" : "right";
+    if (dir === "grid") {
+      // pane.go does not reliably move focus between splits, so split explicit
+      // pane ids instead: after each split, the one new pane in panes() is the
+      // next column/row anchor. Columns are built right-to-left so the binary
+      // split tree aligns into rows (4 commands -> 2x2), in reading order.
+      const cols = Math.ceil(Math.sqrt(cmds.length));
+      const rows = Math.ceil(cmds.length / cols);
+      const at = (r, c) => r * cols + c;
+      const ops = [];
+      for (let c = 1; c < cols; c++) ops.push({ split: "right", col: c - 1, dest: c, idx: at(0, c) });
+      for (let c = cols - 1; c >= 0; c--) {
+        for (let r = 1; r < rows; r++) {
+          if (at(r, c) < cmds.length) ops.push({ split: "down", col: c, dest: c, idx: at(r, c) });
+        }
+      }
+      cx.timer.after(180, (timerCx) => {
+        const tabId = focused()?.tab;
+        const inTab = () => panes().filter((p) => p.tab === tabId && p.terminal);
+        const known = new Set(inTab().map((p) => p.pane));
+        const anchors = [inTab()[0]?.pane];
+        let pending = null;
+        let i = 0;
+        const tick = (tickCx) => {
+          if (pending) {
+            const fresh = inTab().filter((p) => !known.has(p.pane));
+            if (fresh.length > 0) {
+              known.add(fresh[0].pane);
+              anchors[pending.dest] = fresh[0].pane;
+              pending = null;
+            }
+          }
+          if (i >= ops.length) return;
+          const op = ops[i++];
+          pending = op;
+          run("pane.split", {
+            direction: op.split,
+            pane: anchors[op.col],
+            argv: interactiveShellArgv(cmds[op.idx], targetFolder),
+          });
+          tickCx.timer.after(180, (nextCx) => tick(nextCx));
+        };
+        tick(timerCx);
+      });
+      return;
+    }
     const rest = cmds.slice(1);
     const step = (idx, timerCx) => {
       if (idx >= rest.length) return;
@@ -732,7 +777,7 @@ export default class JamesRunbook extends View {
                     .text_size(9.5)
                     .text_color(t.accent)
                     .child(
-                      `${(item.cmds ?? []).length}× ${tr("runbook.split_label")} ${item.splitDir === "down" ? "↓" : "→"}`
+                      `${(item.cmds ?? []).length}× ${tr("runbook.split_label")} ${item.splitDir === "down" ? "↓" : item.splitDir === "grid" ? "▦" : "→"}`
                     )
                 )
               )
@@ -1397,6 +1442,27 @@ export default class JamesRunbook extends View {
                             cx.notify();
                           })
                           .child("↓")
+                      )
+                      .child(
+                        h_flex()
+                          .id("rb-split-dir-grid")
+                          .h(22)
+                          .px(7)
+                          .rounded(5)
+                          .items_center()
+                          .cursor_pointer()
+                          .border_1()
+                          .border_color(this.splitDir === "grid" ? t.accent : t.border)
+                          .bg(this.splitDir === "grid" ? t.selected : t.raised)
+                          .tooltip("Grid (2×2)")
+                          .text_size(10.5)
+                          .text_color(this.splitDir === "grid" ? t.foreground : t.muted)
+                          .on_mouse_down("left", (_ev, cx) => {
+                            cx.stop_propagation();
+                            this.splitDir = "grid";
+                            cx.notify();
+                          })
+                          .child("▦")
                       )
                   )
                   .when(pickables.length > 0, (box) =>
