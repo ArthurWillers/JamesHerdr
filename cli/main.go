@@ -4003,6 +4003,8 @@ func main() {
 		os.Exit(runLead(rest))
 	case "runs":
 		os.Exit(runRuns(rest))
+	case "events":
+		os.Exit(runEvents(rest))
 	case "reconcile":
 		os.Exit(runReconcile(rest))
 	case "mcp":
