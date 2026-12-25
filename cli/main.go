@@ -4007,6 +4007,8 @@ func main() {
 		os.Exit(runEvents(rest))
 	case "check":
 		os.Exit(runCheck(rest))
+	case "worker":
+		os.Exit(runWorkerProtocol(rest))
 	case "reconcile":
 		os.Exit(runReconcile(rest))
 	case "mcp":

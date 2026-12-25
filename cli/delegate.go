@@ -614,10 +614,11 @@ func buildWorkerSpawnPrompt(rec WorkerRecord, projectName, boundary string) stri
 		b.WriteString("- No `git stash`, `--amend`, `push`, `add .`/`-A`, `commit -a`, `--no-verify`, symlinks, or committing `PROGRESS.md`/state files.\n")
 	}
 	b.WriteString("- No messaging agents or sub-delegation; report out-of-scope findings in summary.\n")
+	b.WriteString("- Never guess silently when blocked: emit `jh worker ask --run <id> --task <tid> --question \"...\"` for questions, or `jh worker escalate --run <id> --task <tid> --reason \"...\" --tried \"...\"` when stuck (escalating is protocol success, not failure).\n")
 	if rec.Gate != "" {
 		b.WriteString("- Gate must exit 0 before completion.\n")
 	}
-	b.WriteString("- Atomically update Progress file with `DONE` (commit SHA + STATUS/FILES/VERIFICATION/DECISIONS/RISKS/POINTERS) or `NEEDS_INPUT`/`BLOCKED`.\n")
+	b.WriteString("- On completion, run `jh worker done --run <id> --task <tid> --summary \"...\" --tests \"...\" --tests-passed` and atomically update Progress file with `DONE`.\n")
 	return b.String()
 }
 
