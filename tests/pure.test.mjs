@@ -499,3 +499,21 @@ test("events-inbox parses append-only jsonl, filters resolved items, and derives
   const needs = needsYouEvents(inbox);
   assert.deepEqual(needs.map((e) => e.id), ["ev_3"]);
 });
+
+test("matchWorkerProjectForSpace groups 4 simultaneous run workers under the same project", () => {
+  const projects = [{ id: "proj_orca", name: "Orca", machine: null, spaceIds: ["sp_main"] }];
+  const workers = [1, 2, 3, 4].map((n) => ({
+    workerKey: `run_abc-t${n}`,
+    projectId: "proj_orca",
+    worktreePath: `/home/u/.local/share/james-herdr/worktrees/orca/run_abc-t${n}`,
+  }));
+  for (let n = 1; n <= 4; n++) {
+    const matched = matchWorkerProjectForSpace(
+      { id: `sp_w${n}`, folder: `/home/u/.local/share/james-herdr/worktrees/orca/run_abc-t${n}`, machine: null },
+      workers,
+      projects,
+      "/home/u"
+    );
+    assert.equal(matched?.id, "proj_orca");
+  }
+});

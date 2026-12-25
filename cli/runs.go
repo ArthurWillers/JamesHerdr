@@ -730,6 +730,8 @@ func runRuns(rest []string) int {
 		return runRunsCancel(args)
 	case "reconcile":
 		return runRunsReconcile(args)
+	case "dispatch":
+		return runRunsDispatch(args)
 	case "scoreboard":
 		return runRunsScoreboard(args)
 	default:
