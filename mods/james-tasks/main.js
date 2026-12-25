@@ -1059,6 +1059,135 @@ export default class JamesTasks extends View {
       );
   }
 
+  renderEventInbox(t, inboxItems) {
+    const labelOf = (type) => {
+      switch (type) {
+        case "worker_pergunta":
+          return { label: "Question", color: t.blocked ?? "#f14c4c" };
+        case "worker_escalacao":
+          return { label: "Escalation", color: t.blocked ?? "#f14c4c" };
+        case "task_falhou":
+          return { label: "Failed", color: t.blocked ?? "#f14c4c" };
+        case "run_concluida":
+          return { label: "Run complete", color: t.done ?? t.ansi2 ?? "#73c991" };
+        default:
+          return { label: type, color: t.accent };
+      }
+    };
+    return v_flex()
+      .id("tasks-event-inbox")
+      .gap(6)
+      .p(10)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.raised)
+      .child(
+        h_flex()
+          .items_center()
+          .justify_between()
+          .child(
+            div()
+              .text_size(11.5)
+              .font_weight(600)
+              .text_color(t.foreground)
+              .child(`Event Inbox (${inboxItems.length})`),
+          ),
+      )
+      .children(
+        inboxItems.map((ev) => {
+          const meta = labelOf(ev.type);
+          const target = `${ev.runId || ""}${ev.taskId ? "/" + ev.taskId : ""}`;
+          return v_flex()
+            .id(`tasks-inbox-${ev.id}`)
+            .p(8)
+            .gap(4)
+            .rounded(6)
+            .border_1()
+            .border_color(t.border)
+            .bg(t.background)
+            .child(
+              h_flex()
+                .items_center()
+                .justify_between()
+                .gap(6)
+                .child(
+                  h_flex()
+                    .items_center()
+                    .gap(6)
+                    .child(
+                      div()
+                        .px(5)
+                        .py(1)
+                        .rounded(4)
+                        .bg(meta.color + "24")
+                        .text_size(9.5)
+                        .font_weight(600)
+                        .text_color(meta.color)
+                        .child(meta.label),
+                    )
+                    .child(div().text_size(10.5).font_weight(600).text_color(t.foreground).child(target)),
+                )
+                .child(div().text_size(10).text_color(t.dim).child(relTime(ev.at))),
+            )
+            .child(
+              div()
+                .text_size(11)
+                .text_color(t.foreground)
+                .child(String(ev.summary || ev.detail || ev.type)),
+            )
+            .when(Boolean(ev.detail && ev.detail !== ev.summary), (el) =>
+              el.child(div().text_size(10).text_color(t.dim).child(String(ev.detail).slice(0, 200))),
+            )
+            .child(
+              h_flex()
+                .gap(6)
+                .pt(2)
+                .when(Boolean(ev.address || ev.spaceId), (el) =>
+                  el.child(
+                    div()
+                      .id(`tasks-inbox-open-${ev.id}`)
+                      .px(7)
+                      .py(3)
+                      .rounded(5)
+                      .bg(t.selected ?? t.hover)
+                      .cursor_pointer()
+                      .text_size(10)
+                      .text_color(t.foreground)
+                      .on_click(() => {
+                        if (ev.spaceId) run("space.select", { id: ev.spaceId });
+                        if (ev.address) run("terminal.focus", { address: ev.address });
+                      })
+                      .child(ev.type === "worker_pergunta" ? "Open & Reply" : "Open Session"),
+                  ),
+                )
+                .child(
+                  div()
+                    .id(`tasks-inbox-dismiss-${ev.id}`)
+                    .px(7)
+                    .py(3)
+                    .rounded(5)
+                    .border_1()
+                    .border_color(t.border)
+                    .cursor_pointer()
+                    .text_size(10)
+                    .text_color(t.dim)
+                    .on_click((_e, icx) => {
+                      icx.spawn(async () => {
+                        await runJHRaw(["events", "resolve", ev.id, "--reason", "dismissed"]);
+                        const cur = shared("james.events.inbox");
+                        if (Array.isArray(cur)) {
+                          setShared("james.events.inbox", cur.filter((x) => x.id !== ev.id));
+                        }
+                      });
+                    })
+                    .child("Dismiss"),
+                ),
+            );
+        }),
+      );
+  }
+
   renderLeadWorkersSection(t) {
     const workers = Array.isArray(shared("james.snapshot.workers")) ? shared("james.snapshot.workers") : [];
     const lead = shared("james.snapshot.lead") ?? null;
@@ -1442,6 +1571,7 @@ export default class JamesTasks extends View {
     const taskCount = this.items.filter((i) => i.kind === "task" || i.kind === "schedule").length;
     const visible = this.filter === "worker" ? [] : this.filteredItems();
     const workersList = Array.isArray(shared("james.snapshot.workers")) ? shared("james.snapshot.workers") : [];
+    const inboxItems = Array.isArray(shared("james.events.inbox")) ? shared("james.events.inbox") : [];
     const liveAgents = this.liveWorkspaceAgents();
     const parentPane = this.findParentAgentPane();
     const leadSection = this.renderLeadWorkersSection(t);
@@ -1608,7 +1738,8 @@ export default class JamesTasks extends View {
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(pill("all", "All", this.items.length + workersList.length, this.filter === "all"))
+          .child(pill("all", "All", this.items.length + workersList.length + inboxItems.length, this.filter === "all"))
+          .child(pill("inbox", "Inbox", inboxItems.length, this.filter === "inbox"))
           .child(pill("active", "Active", activeCount, this.filter === "active"))
           .child(pill("subagent", "Subagents", subCount, this.filter === "subagent"))
           .child(pill("worker", "Workers", workersList.length, this.filter === "worker"))
@@ -1643,6 +1774,9 @@ export default class JamesTasks extends View {
           .overflow_y_scrollbar()
           .p(10)
           .gap(8)
+          .when((this.filter === "all" || this.filter === "inbox") && inboxItems.length > 0, (el) =>
+            el.child(this.renderEventInbox(t, inboxItems)),
+          )
           .when(Boolean(leadSection), (el) =>
             el.child(leadSection),
           )

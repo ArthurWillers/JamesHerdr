@@ -39,6 +39,7 @@ import {
   reconcileSessionLifecycle,
   partitionProjectSessions,
 } from "../mods/better-sidebar/session-lifecycle.js";
+import { parseEventInbox, needsYouEvents } from "../mods/better-sidebar/events-inbox.js";
 
 test("diff-parse parses hunks, skips headers, expands tabs, and pairs replacements", () => {
   const rows = diffRows([
@@ -483,4 +484,18 @@ test("summarizeProjectStates, filterQuickSearch, and matchProjectHotkey work cle
   assert.equal(matchProjectHotkey("2", projects)?.id, "p2");
   assert.equal(matchProjectHotkey("o", projects)?.id, "p2");
   assert.equal(matchProjectHotkey("z", projects), null);
+});
+
+test("events-inbox parses append-only jsonl, filters resolved items, and derives Needs you", () => {
+  const raw = [
+    JSON.stringify({ seq: 1, id: "ev_1", type: "run_criada", runId: "run_1", summary: "Created" }),
+    JSON.stringify({ seq: 2, id: "ev_2", type: "worker_pergunta", runId: "run_1", taskId: "t1", summary: "Need API key?" }),
+    JSON.stringify({ seq: 3, id: "ev_3", type: "worker_escalacao", runId: "run_1", taskId: "t2", summary: "Stuck on build" }),
+    JSON.stringify({ seq: 4, id: "ev_4", type: "run_concluida", runId: "run_0", summary: "Run 0 done" }),
+    JSON.stringify({ seq: 5, id: "ev_5", type: "event_resolvido", data: { targetEventId: "ev_2" } }),
+  ].join("\n");
+  const inbox = parseEventInbox(raw);
+  assert.deepEqual(inbox.map((e) => e.id), ["ev_4", "ev_3"]);
+  const needs = needsYouEvents(inbox);
+  assert.deepEqual(needs.map((e) => e.id), ["ev_3"]);
 });

@@ -29,6 +29,7 @@ import { TEXT, RADIUS, Badge, Rail } from "./ui.js";
 import { writeJsonAtomic } from "../state-io.js";
 import { stripProjectCollapsed, mergeMigratedPrefs } from "../project-prefs.js";
 import { matchWorkerProjectForSpace, resolvePendingAttaches, normalizePath } from "../worker-sweep.js";
+import { parseEventInbox, needsYouEvents } from "../events-inbox.js";
 import { fetchLaunchSpec } from "../launch-spec.js";
 import {
   SESSION_STATES,
@@ -1087,7 +1088,7 @@ export class Lists {
         if (needRunbookWrite) {
           await writeJsonAtomic(`${dir}/runbook.json`, runbookObj);
         }
-        const [projRaw, projPrefsRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, workersRaw, leadsRes, queueRes] = await Promise.all([
+        const [projRaw, projPrefsRaw, cfgRaw, notesRaw, routinesRaw, runbookRaw, workersRaw, eventsRaw, runsRaw, leadsRes, queueRes] = await Promise.all([
           readTextFile(`${dir}/projects.json`).catch(() => null),
           readTextFile(`${dir}/project-prefs.json`).catch(() => null),
           readTextFile(`${dir}/config.json`).catch(() => null),
@@ -1095,6 +1096,8 @@ export class Lists {
           readTextFile(`${dir}/routines.json`).catch(() => null),
           readTextFile(`${dir}/runbook.json`).catch(() => null),
           readTextFile(`${dir}/workers.json`).catch(() => null),
+          readTextFile(`${dir}/events.jsonl`).catch(() => null),
+          readTextFile(`${dir}/runs.json`).catch(() => null),
           exec("sh", [
             "-c",
             'd="$1/leads"; [ -d "$d" ] || exit 0; first=1; printf "{"; for f in "$d"/*/ledger.json; do [ -f "$f" ] || continue; k=$(basename "$(dirname "$f")"); [ $first -eq 0 ] && printf ","; first=0; printf "\"%s\":" "$k"; cat "$f"; done; printf "}"',
@@ -1114,6 +1117,38 @@ export class Lists {
             const parsed = JSON.parse(workersRaw);
             if (Array.isArray(parsed?.workers)) {
               setShared("james.workers", parsed.workers);
+              changed = true;
+            }
+          } catch {}
+        }
+        if (eventsRaw != null && eventsRaw !== this.lastEventsRaw) {
+          const isInitial = this.lastEventsRaw === undefined;
+          this.lastEventsRaw = eventsRaw;
+          const inbox = parseEventInbox(eventsRaw);
+          setShared("james.events.inbox", inbox);
+          if (!this.seenInboxIds) this.seenInboxIds = new Set();
+          if (isInitial) {
+            for (const ev of inbox) this.seenInboxIds.add(ev.id);
+          } else {
+            const fresh = needsYouEvents(inbox).filter((ev) => !this.seenInboxIds.has(ev.id));
+            for (const ev of fresh) this.seenInboxIds.add(ev.id);
+            if (fresh.length > 0) {
+              const first = fresh[0];
+              const label = first.type === "worker_pergunta" ? "Worker question" : first.type === "worker_escalacao" ? "Worker escalation" : "Task failed";
+              notify({
+                title: fresh.length === 1 ? label : `${fresh.length} worker alerts`,
+                body: `${first.runId || ""}${first.taskId ? "/" + first.taskId : ""}: ${first.summary || first.detail || ""}`.slice(0, 180),
+              });
+            }
+          }
+          changed = true;
+        }
+        if (runsRaw && runsRaw !== this.lastRunsRaw) {
+          this.lastRunsRaw = runsRaw;
+          try {
+            const parsed = JSON.parse(runsRaw);
+            if (Array.isArray(parsed?.runs)) {
+              setShared("james.runs", parsed.runs);
               changed = true;
             }
           } catch {}
